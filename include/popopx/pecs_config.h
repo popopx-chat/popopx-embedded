@@ -1,0 +1,93 @@
+/*
+ * PECS v1.0 - Popopx Embedded Communication Standard
+ * Resource configuration macros. Every macro can be overridden at build time
+ * (compiler -D flags or a project-wide config header included first).
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 POPOPX
+ */
+#ifndef POPOPX_PECS_CONFIG_H
+#define POPOPX_PECS_CONFIG_H
+
+/* ---- Version ----------------------------------------------------------- */
+#define PECS_VERSION_MAJOR 1
+#define PECS_VERSION_MINOR 0
+#define PECS_VERSION_PATCH 0
+#define PECS_VERSION_STRING "1.0.0"
+
+/* ---- Wire sizes (normative, do not tune) ------------------------------- */
+#define PECS_NODE_ID_LEN 8          /* truncated SHA-256 of Ed25519 pubkey   */
+#define PECS_HASH_LEN 32            /* SHA-256                               */
+#define PECS_AEAD_TAG_LEN 16        /* Poly1305 tag                          */
+#define PECS_AEAD_KEY_LEN 32
+#define PECS_AEAD_NONCE_LEN 12
+#define PECS_SESSION_SEQ_LEN 8      /* explicit transport sequence (LE u64)  */
+#define PECS_D2D_HEADER_SIZE 34     /* magic(2) ver(1) type(1) flags(1)      */
+                                    /* ttl(1) rsv(2) src(8) dst(8) seq(8)    */
+                                    /* plen(2)                               */
+#define PECS_ED25519_PUB_LEN 32
+#define PECS_ED25519_SIG_LEN 64
+#define PECS_BIND_PACKET_LEN 97     /* 0xb7 | ed_pub(32) | sig(64)           */
+
+/* ---- Credential layout ------------------------------------------------- */
+#define PECS_CRED_MAGIC0 'P'
+#define PECS_CRED_MAGIC1 'C'
+#define PECS_CRED_VERSION 1
+/* Fixed part 0..96 (label_len byte included), then label, then signature. */
+#define PECS_CRED_HEADER_SIZE 97
+#define PECS_CRED_MAX_LABEL 32
+#define PECS_CRED_MAX_SIZE \
+    (PECS_CRED_HEADER_SIZE + PECS_CRED_MAX_LABEL + PECS_ED25519_SIG_LEN)
+
+/* Capability bits carried by a credential. */
+#define PECS_CAP_MESSAGE (1u << 0) /* send/receive encrypted messages      */
+#define PECS_CAP_ROUTE (1u << 1)   /* act as a forwarding node             */
+#define PECS_CAP_RELAY (1u << 2)   /* accept multi-hop traffic             */
+#define PECS_CAP_PAIR (1u << 3)    /* issue pairing credentials            */
+
+/* ---- Tunables ---------------------------------------------------------- */
+#ifndef PECS_MAX_FRAME_SIZE
+#define PECS_MAX_FRAME_SIZE 1024
+#endif
+
+#ifndef PECS_MAX_PAYLOAD
+#define PECS_MAX_PAYLOAD (PECS_MAX_FRAME_SIZE - PECS_D2D_HEADER_SIZE)
+#endif
+
+/* Largest plaintext a D2D encrypted frame can carry:
+ * frame = header + seq(8) + ct + tag(16). */
+#ifndef PECS_MAX_ENCRYPTED_PAYLOAD
+#define PECS_MAX_ENCRYPTED_PAYLOAD \
+    (PECS_MAX_PAYLOAD - PECS_SESSION_SEQ_LEN - PECS_AEAD_TAG_LEN)
+#endif
+
+#ifndef PECS_RX_QUEUE_BYTES
+#define PECS_RX_QUEUE_BYTES 8192
+#endif
+
+#ifndef PECS_MAX_ROUTES
+#define PECS_MAX_ROUTES 16
+#endif
+
+#ifndef PECS_MAX_LINKS
+#define PECS_MAX_LINKS 4
+#endif
+
+/* Anti-replay sliding window, in frames. Fixed at 64 (one u64 bitmap). */
+#ifndef PECS_REPLAY_WINDOW
+#define PECS_REPLAY_WINDOW 64
+#endif
+
+#ifndef PECS_NOISE_MAX_HS_PAYLOAD
+#define PECS_NOISE_MAX_HS_PAYLOAD 256
+#endif
+
+#ifndef PECS_MAX_TTL
+#define PECS_MAX_TTL 16
+#endif
+
+/* Broadcast destination node id. */
+#define PECS_NODE_BROADCAST ((uint64_t)0xFFFFFFFFFFFFFFFFULL)
+
+/* Compile-time sanity checks (C11 _Static_assert is used in the core). */
+#endif /* POPOPX_PECS_CONFIG_H */

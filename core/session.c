@@ -1,0 +1,578 @@
+/*
+ * PECS v1.0 - Noise_XX_25519_ChaChaPoly_SHA256 sessions (rev. 34) with
+ * post-handshake Ed25519 identity binding.
+ *
+ * Wire format of the three handshake messages (empty handshake payloads):
+ *   -> e                        32 bytes
+ *   <- e, ee, s, es             80 bytes
+ *   -> s, se                    48 bytes
+ *
+ * A non-empty caller payload is appended with EncryptAndHash semantics
+ * (plaintext with hash-mixing before the first MixKey, AEAD afterwards).
+ * Identity proof: 0xb7 | ed_pub(32) | sig(64), signed in the clear over
+ * label(32) || handshake_hash(32) || ed_pub(32).
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 POPOPX
+ */
+#include "internal.h"
+
+#define PX_PROTOCOL_NAME "Noise_XX_25519_ChaChaPoly_SHA256"
+#define PX_BIND_LABEL "POPOPX-PECS-BIND-v1"
+#define PX_BIND_MAGIC 0xb7u
+
+static void mix_hash_bytes(popopx_session *s, const uint8_t *data, size_t len)
+{
+    px_sha256_ctx ctx;
+
+    px_sha256_init(&ctx);
+    px_sha256_update(&ctx, s->px_h, PECS_HASH_LEN);
+    px_sha256_update(&ctx, data, len);
+    px_sha256_final(&ctx, s->px_h);
+}
+
+static void mix_key_bytes(popopx_session *s, const uint8_t ikm[32])
+{
+    uint8_t ck[32], k[32];
+
+    px_hkdf2(ck, k, s->px_ck, ikm, 32);
+    memcpy(s->px_ck, ck, 32);
+    memcpy(s->px_k, k, 32);
+    s->px_k_set = 1;
+    s->px_n = 0;
+    popopx_wipe(ck, sizeof(ck));
+    popopx_wipe(k, sizeof(k));
+}
+
+static void make_nonce(uint8_t nonce[12], uint64_t seq)
+{
+    nonce[0] = 0;
+    nonce[1] = 0;
+    nonce[2] = 0;
+    nonce[3] = 0;
+    px_st64le(nonce + 4, seq);
+}
+
+static int session_dh(popopx_session *s, uint8_t out[32],
+                      const uint8_t priv[32], const uint8_t pub[32])
+{
+    if (popopx_x25519(out, priv, pub) != POPOPX_OK) {
+        s->phase = POPOPX_SESSION_PHASE_FAILED;
+        return POPOPX_ERR_CRYPTO;
+    }
+    return POPOPX_OK;
+}
+
+/* EncryptAndHash for a non-empty chunk. */
+static int hs_encrypt(popopx_session *s, uint8_t *out, const uint8_t *pt,
+                      size_t len, size_t *written)
+{
+    uint8_t nonce[12];
+    int rc;
+
+    if (!s->px_k_set) {
+        memcpy(out, pt, len);
+        mix_hash_bytes(s, out, len);
+        *written = len;
+        return POPOPX_OK;
+    }
+    make_nonce(nonce, s->px_n);
+    rc = popopx_aead_encrypt(s->px_k, nonce, s->px_h, PECS_HASH_LEN, pt, len,
+                             out, out + len);
+    if (rc != POPOPX_OK) {
+        s->phase = POPOPX_SESSION_PHASE_FAILED;
+        return rc;
+    }
+    s->px_n++;
+    mix_hash_bytes(s, out, len + PECS_AEAD_TAG_LEN);
+    *written = len + PECS_AEAD_TAG_LEN;
+    return POPOPX_OK;
+}
+
+/* DecryptAndHash for a non-empty chunk. */
+static int hs_decrypt(popopx_session *s, const uint8_t *in, size_t len,
+                      uint8_t *pt, size_t *written)
+{
+    uint8_t nonce[12];
+    size_t ct_len;
+    int rc;
+
+    if (!s->px_k_set) {
+        memcpy(pt, in, len);
+        mix_hash_bytes(s, in, len);
+        *written = len;
+        return POPOPX_OK;
+    }
+    if (len < PECS_AEAD_TAG_LEN)
+        return POPOPX_ERR_AUTH;
+    ct_len = len - PECS_AEAD_TAG_LEN;
+    make_nonce(nonce, s->px_n);
+    rc = popopx_aead_decrypt(s->px_k, nonce, s->px_h, PECS_HASH_LEN, in,
+                             ct_len, in + ct_len, pt);
+    if (rc != POPOPX_OK) {
+        s->phase = POPOPX_SESSION_PHASE_FAILED;
+        return POPOPX_ERR_AUTH;
+    }
+    s->px_n++;
+    mix_hash_bytes(s, in, len);
+    *written = ct_len;
+    return POPOPX_OK;
+}
+
+static void split_transport(popopx_session *s)
+{
+    uint8_t k1[32], k2[32];
+
+    px_hkdf2(k1, k2, s->px_ck, NULL, 0);
+    if (s->role == POPOPX_ROLE_INITIATOR) {
+        memcpy(s->px_tx_key, k1, 32);
+        memcpy(s->px_rx_key, k2, 32);
+    } else {
+        memcpy(s->px_tx_key, k2, 32);
+        memcpy(s->px_rx_key, k1, 32);
+    }
+    s->px_tx_seq = 0;
+    popopx_replay_init(&s->px_rx_window);
+    s->phase = POPOPX_SESSION_PHASE_BIND;
+    popopx_wipe(k1, sizeof(k1));
+    popopx_wipe(k2, sizeof(k2));
+}
+
+static int verify_bind(popopx_session *s, const uint8_t *in, size_t len)
+{
+    uint8_t label[32] = {0};
+    uint8_t msg[96];
+    uint8_t x[32];
+
+    if (len != PECS_BIND_PACKET_LEN || in[0] != PX_BIND_MAGIC)
+        return POPOPX_ERR_BINDING;
+    if (!s->px_have_rs)
+        return POPOPX_ERR_BINDING;
+    if (popopx_ed25519_to_x25519_pub(in + 1, x) != POPOPX_OK)
+        return POPOPX_ERR_BINDING;
+    if (!popopx_ct_compare(x, s->px_rs, sizeof(x)))
+        return POPOPX_ERR_BINDING;
+
+    memcpy(label, PX_BIND_LABEL, sizeof(PX_BIND_LABEL) - 1);
+    memcpy(msg, label, sizeof(label));
+    memcpy(msg + 32, s->px_h, PECS_HASH_LEN);
+    memcpy(msg + 64, in + 1, PECS_ED25519_PUB_LEN);
+    if (popopx_ed25519_verify(in + 1, msg, sizeof(msg),
+                              in + 1 + PECS_ED25519_PUB_LEN) != POPOPX_OK)
+        return POPOPX_ERR_BINDING;
+
+    memcpy(s->px_remote_ed, in + 1, PECS_ED25519_PUB_LEN);
+    s->px_bind_verified = 1;
+    s->phase = POPOPX_SESSION_PHASE_ESTABLISHED;
+    return POPOPX_OK;
+}
+
+static int write_bind(popopx_session *s, uint8_t *out, size_t cap,
+                      size_t *out_len)
+{
+    uint8_t label[32] = {0};
+    uint8_t msg[96];
+    int rc;
+
+    if (cap < PECS_BIND_PACKET_LEN)
+        return POPOPX_ERR_BUFFER;
+    memcpy(label, PX_BIND_LABEL, sizeof(PX_BIND_LABEL) - 1);
+    memcpy(msg, label, sizeof(label));
+    memcpy(msg + 32, s->px_h, PECS_HASH_LEN);
+    memcpy(msg + 64, s->px_local_ed, PECS_ED25519_PUB_LEN);
+    out[0] = PX_BIND_MAGIC;
+    memcpy(out + 1, s->px_local_ed, PECS_ED25519_PUB_LEN);
+    rc = popopx_ed25519_sign(out + 1 + PECS_ED25519_PUB_LEN, s->px_local_seed,
+                             msg, sizeof(msg));
+    if (rc != POPOPX_OK)
+        return rc;
+    s->px_bind_sent = 1;
+    *out_len = PECS_BIND_PACKET_LEN;
+    return POPOPX_OK;
+}
+
+int popopx_session_init_ex(popopx_session *s, popopx_role role,
+                           const popopx_identity *local,
+                           const uint8_t eph_priv[32])
+{
+    uint8_t base[32] = {9};
+
+    if (!s || !local ||
+        (role != POPOPX_ROLE_INITIATOR && role != POPOPX_ROLE_RESPONDER))
+        return POPOPX_ERR_ARG;
+
+    memset(s, 0, sizeof(*s));
+    s->role = role;
+    s->phase = POPOPX_SESSION_PHASE_HANDSHAKE;
+    memcpy(s->px_local_seed, local->seed, 32);
+    memcpy(s->px_local_ed, local->pub, 32);
+
+    if (popopx_identity_to_x25519(local, s->px_s_priv, s->px_s_pub) !=
+        POPOPX_OK)
+        return POPOPX_ERR_CRYPTO;
+
+    popopx_sha256(s->px_h, PX_PROTOCOL_NAME, strlen(PX_PROTOCOL_NAME));
+    memcpy(s->px_ck, s->px_h, 32);
+
+    popopx_replay_init(&s->px_rx_window);
+
+    if (eph_priv)
+        memcpy(s->px_e_priv, eph_priv, 32);
+    else if (popopx_random(s->px_e_priv, 32) != POPOPX_OK)
+        return POPOPX_ERR_CRYPTO;
+    px_x25519_scalarmult(s->px_e_pub, s->px_e_priv, base);
+    return POPOPX_OK;
+}
+
+int popopx_session_init(popopx_session *s, popopx_role role,
+                        const popopx_identity *local)
+{
+    return popopx_session_init_ex(s, role, local, NULL);
+}
+
+static int write_msg1(popopx_session *s, uint8_t *out, size_t cap,
+                      const uint8_t *payload, size_t payload_len,
+                      size_t *out_len)
+{
+    size_t w = 32;
+
+    if (cap < w + payload_len)
+        return POPOPX_ERR_BUFFER;
+    memcpy(out, s->px_e_pub, 32);
+    mix_hash_bytes(s, s->px_e_pub, 32);
+    if (payload_len) {
+        size_t pw;
+
+        if (hs_encrypt(s, out + w, payload, payload_len, &pw) != POPOPX_OK)
+            return POPOPX_ERR_CRYPTO;
+        w += pw;
+    }
+    s->px_step = 1;
+    *out_len = w;
+    return POPOPX_OK;
+}
+
+static int read_msg1(popopx_session *s, const uint8_t *in, size_t len,
+                     uint8_t *payload, size_t payload_cap, size_t *payload_len)
+{
+    size_t rest;
+
+    if (len < 32)
+        return POPOPX_ERR_AUTH;
+    memcpy(s->px_re, in, 32);
+    mix_hash_bytes(s, s->px_re, 32);
+    rest = len - 32;
+    if (rest && !payload)
+        return POPOPX_ERR_ARG;
+    if (rest > payload_cap)
+        return POPOPX_ERR_BUFFER;
+    if (rest) {
+        size_t w;
+        if (hs_decrypt(s, in + 32, rest, payload, &w) != POPOPX_OK)
+            return POPOPX_ERR_AUTH;
+        *payload_len = w;
+    } else {
+        *payload_len = 0;
+    }
+    s->px_step = 1;
+    return POPOPX_OK;
+}
+
+static int write_msg2(popopx_session *s, uint8_t *out, size_t cap,
+                      const uint8_t *payload, size_t payload_len,
+                      size_t *out_len)
+{
+    uint8_t dh[32];
+    size_t w = 32, pw;
+    int rc;
+
+    if (cap < 32 + 48 + (payload_len ? payload_len + 16 : 0))
+        return POPOPX_ERR_BUFFER;
+    memcpy(out, s->px_e_pub, 32);
+    mix_hash_bytes(s, s->px_e_pub, 32);
+    rc = session_dh(s, dh, s->px_e_priv, s->px_re);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    if (hs_encrypt(s, out + w, s->px_s_pub, 32, &pw) != POPOPX_OK)
+        return POPOPX_ERR_CRYPTO;
+    w += pw;
+    rc = session_dh(s, dh, s->px_s_priv, s->px_re);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    if (payload_len) {
+        if (hs_encrypt(s, out + w, payload, payload_len, &pw) != POPOPX_OK)
+            return POPOPX_ERR_CRYPTO;
+        w += pw;
+    }
+    popopx_wipe(dh, sizeof(dh));
+    s->px_step = 2;
+    *out_len = w;
+    return POPOPX_OK;
+}
+
+static int read_msg2(popopx_session *s, const uint8_t *in, size_t len,
+                     uint8_t *payload, size_t payload_cap, size_t *payload_len)
+{
+    uint8_t dh[32];
+    size_t rest, w;
+    int rc;
+
+    if (len < 80)
+        return POPOPX_ERR_AUTH;
+    memcpy(s->px_re, in, 32);
+    mix_hash_bytes(s, s->px_re, 32);
+    rc = session_dh(s, dh, s->px_e_priv, s->px_re);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    if (hs_decrypt(s, in + 32, 48, s->px_rs, &w) != POPOPX_OK)
+        return POPOPX_ERR_AUTH;
+    s->px_have_rs = 1;
+    rc = session_dh(s, dh, s->px_e_priv, s->px_rs);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    popopx_wipe(dh, sizeof(dh));
+
+    rest = len - 80;
+    if (rest) {
+        size_t pt_len;
+
+        if (!payload)
+            return POPOPX_ERR_ARG;
+        pt_len = rest - PECS_AEAD_TAG_LEN;
+        if (pt_len > payload_cap)
+            return POPOPX_ERR_BUFFER;
+        if (hs_decrypt(s, in + 80, rest, payload, &w) != POPOPX_OK)
+            return POPOPX_ERR_AUTH;
+        *payload_len = w;
+    } else {
+        *payload_len = 0;
+    }
+    s->px_step = 2;
+    return POPOPX_OK;
+}
+
+static int write_msg3(popopx_session *s, uint8_t *out, size_t cap,
+                      const uint8_t *payload, size_t payload_len,
+                      size_t *out_len)
+{
+    uint8_t dh[32];
+    size_t w = 0, pw;
+    int rc;
+
+    if (cap < 48 + (payload_len ? payload_len + 16 : 0))
+        return POPOPX_ERR_BUFFER;
+    if (hs_encrypt(s, out, s->px_s_pub, 32, &pw) != POPOPX_OK)
+        return POPOPX_ERR_CRYPTO;
+    w += pw;
+    rc = session_dh(s, dh, s->px_s_priv, s->px_re);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    popopx_wipe(dh, sizeof(dh));
+    if (payload_len) {
+        if (hs_encrypt(s, out + w, payload, payload_len, &pw) != POPOPX_OK)
+            return POPOPX_ERR_CRYPTO;
+        w += pw;
+    }
+    s->px_step = 3;
+    split_transport(s);
+    *out_len = w;
+    return POPOPX_OK;
+}
+
+static int read_msg3(popopx_session *s, const uint8_t *in, size_t len,
+                     uint8_t *payload, size_t payload_cap, size_t *payload_len)
+{
+    uint8_t dh[32];
+    size_t rest, w;
+    int rc;
+
+    if (len < 48)
+        return POPOPX_ERR_AUTH;
+    if (hs_decrypt(s, in, 48, s->px_rs, &w) != POPOPX_OK)
+        return POPOPX_ERR_AUTH;
+    s->px_have_rs = 1;
+    /* se: DH(responder ephemeral, initiator static). */
+    rc = session_dh(s, dh, s->px_e_priv, s->px_rs);
+    if (rc != POPOPX_OK)
+        return rc;
+    mix_key_bytes(s, dh);
+    popopx_wipe(dh, sizeof(dh));
+
+    rest = len - 48;
+    if (rest) {
+        size_t pt_len;
+
+        if (!payload)
+            return POPOPX_ERR_ARG;
+        pt_len = rest - PECS_AEAD_TAG_LEN;
+        if (pt_len > payload_cap)
+            return POPOPX_ERR_BUFFER;
+        if (hs_decrypt(s, in + 48, rest, payload, &w) != POPOPX_OK)
+            return POPOPX_ERR_AUTH;
+        *payload_len = w;
+    } else {
+        *payload_len = 0;
+    }
+    s->px_step = 3;
+    split_transport(s);
+    return POPOPX_OK;
+}
+
+int popopx_session_write(popopx_session *s, uint8_t *out, size_t cap,
+                         const uint8_t *payload, size_t payload_len,
+                         size_t *out_len)
+{
+    if (!s || !out || !out_len || (payload_len && !payload))
+        return POPOPX_ERR_ARG;
+    *out_len = 0;
+    if (s->phase == POPOPX_SESSION_PHASE_FAILED)
+        return POPOPX_ERR_STATE;
+    if (payload_len > PECS_NOISE_MAX_HS_PAYLOAD)
+        return POPOPX_ERR_BUFFER;
+
+    /* The identity proof may still be outstanding after the peer's proof has
+     * already promoted us to ESTABLISHED, so allow sending it in both phases
+     * as long as it has not been sent yet. */
+    if (s->phase == POPOPX_SESSION_PHASE_BIND ||
+        s->phase == POPOPX_SESSION_PHASE_ESTABLISHED) {
+        if (s->px_bind_sent)
+            return s->phase == POPOPX_SESSION_PHASE_BIND
+                       ? POPOPX_ERR_WAIT
+                       : POPOPX_ERR_STATE;
+        return write_bind(s, out, cap, out_len);
+    }
+
+    if (s->role == POPOPX_ROLE_INITIATOR) {
+        if (s->px_step == 0)
+            return write_msg1(s, out, cap, payload, payload_len, out_len);
+        if (s->px_step == 2)
+            return write_msg3(s, out, cap, payload, payload_len, out_len);
+    } else {
+        if (s->px_step == 1)
+            return write_msg2(s, out, cap, payload, payload_len, out_len);
+    }
+    return POPOPX_ERR_WAIT;
+}
+
+int popopx_session_read(popopx_session *s, const uint8_t *in, size_t len,
+                        uint8_t *payload, size_t payload_cap,
+                        size_t *payload_len)
+{
+    if (!s || !in || !payload_len)
+        return POPOPX_ERR_ARG;
+    *payload_len = 0;
+    if (s->phase == POPOPX_SESSION_PHASE_FAILED ||
+        s->phase == POPOPX_SESSION_PHASE_ESTABLISHED)
+        return POPOPX_ERR_STATE;
+
+    if (s->phase == POPOPX_SESSION_PHASE_BIND)
+        return verify_bind(s, in, len);
+
+    if (s->role == POPOPX_ROLE_INITIATOR) {
+        if (s->px_step == 1)
+            return read_msg2(s, in, len, payload, payload_cap, payload_len);
+    } else {
+        if (s->px_step == 0)
+            return read_msg1(s, in, len, payload, payload_cap, payload_len);
+        if (s->px_step == 2)
+            return read_msg3(s, in, len, payload, payload_cap, payload_len);
+    }
+    return POPOPX_ERR_WAIT;
+}
+
+int popopx_session_established(const popopx_session *s)
+{
+    return s && s->phase == POPOPX_SESSION_PHASE_ESTABLISHED;
+}
+
+int popopx_session_remote_identity(const popopx_session *s, uint8_t ed_pk[32])
+{
+    if (!s || !ed_pk)
+        return POPOPX_ERR_ARG;
+    if (!s->px_bind_verified)
+        return POPOPX_ERR_STATE;
+    memcpy(ed_pk, s->px_remote_ed, 32);
+    return POPOPX_OK;
+}
+
+int popopx_session_handshake_hash(const popopx_session *s, uint8_t h[32])
+{
+    if (!s || !h)
+        return POPOPX_ERR_ARG;
+    if (s->px_step < 3)
+        return POPOPX_ERR_STATE;
+    memcpy(h, s->px_h, 32);
+    return POPOPX_OK;
+}
+
+uint64_t popopx_session_next_tx_seq(const popopx_session *s)
+{
+    return s ? s->px_tx_seq : 0;
+}
+
+int popopx_session_seal(popopx_session *s, const uint8_t *aad, size_t aad_len,
+                        const uint8_t *pt, size_t pt_len, uint8_t *out,
+                        size_t cap, size_t *out_len)
+{
+    uint8_t nonce[12];
+    int rc;
+
+    if (!s || !out || !out_len || (pt_len && !pt) || (aad_len && !aad))
+        return POPOPX_ERR_ARG;
+    if (s->phase != POPOPX_SESSION_PHASE_ESTABLISHED)
+        return POPOPX_ERR_STATE;
+    if (cap < pt_len + PECS_AEAD_TAG_LEN)
+        return POPOPX_ERR_BUFFER;
+
+    make_nonce(nonce, s->px_tx_seq);
+    rc = popopx_aead_encrypt(s->px_tx_key, nonce, aad, aad_len, pt, pt_len,
+                             out, out + pt_len);
+    if (rc != POPOPX_OK)
+        return rc;
+    s->px_tx_seq++;
+    *out_len = pt_len + PECS_AEAD_TAG_LEN;
+    return POPOPX_OK;
+}
+
+int popopx_session_open(popopx_session *s, uint64_t seq, const uint8_t *aad,
+                        size_t aad_len, const uint8_t *in, size_t len,
+                        uint8_t *pt, size_t cap, size_t *pt_len)
+{
+    uint8_t nonce[12];
+    size_t ct_len;
+    int rc;
+
+    if (!s || !in || !pt || !pt_len || (aad_len && !aad))
+        return POPOPX_ERR_ARG;
+    if (s->phase != POPOPX_SESSION_PHASE_ESTABLISHED)
+        return POPOPX_ERR_STATE;
+    if (len < PECS_AEAD_TAG_LEN)
+        return POPOPX_ERR_AUTH;
+    ct_len = len - PECS_AEAD_TAG_LEN;
+    if (cap < ct_len)
+        return POPOPX_ERR_BUFFER;
+    if (!popopx_replay_check(&s->px_rx_window, seq))
+        return POPOPX_ERR_REPLAY;
+
+    make_nonce(nonce, seq);
+    rc = popopx_aead_decrypt(s->px_rx_key, nonce, aad, aad_len, in, ct_len,
+                             in + ct_len, pt);
+    if (rc != POPOPX_OK) {
+        s->phase = POPOPX_SESSION_PHASE_FAILED;
+        return POPOPX_ERR_AUTH;
+    }
+    popopx_replay_commit(&s->px_rx_window, seq);
+    *pt_len = ct_len;
+    return POPOPX_OK;
+}
+
+void popopx_session_wipe(popopx_session *s)
+{
+    if (s)
+        popopx_wipe(s, sizeof(*s));
+}
