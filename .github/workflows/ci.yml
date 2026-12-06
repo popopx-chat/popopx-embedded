@@ -1,4 +1,4 @@
-# PECS v1.0 - host tests, ESP32-S3 firmware and STM32 cross-builds.
+# PECS v1.2 - host tests, ESP32-S3 firmware and STM32 cross-builds.
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 POPOPX
 name: CI
@@ -46,6 +46,31 @@ jobs:
           cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
           cmake --build build-sanitize -j"$(nproc)"
           ctest --test-dir build-sanitize --output-on-failure
+
+      - name: Build and test (variant limits)
+        run: |
+          cmake -S . -B build-variant -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8"
+          cmake --build build-variant -j"$(nproc)"
+          ctest --test-dir build-variant --output-on-failure
+
+      - name: Fuzz smoke (200k mutations)
+        run: |
+          cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Release \
+            -DPECS_BUILD_TOOLS=OFF -DPECS_FUZZ_ITERATIONS=200000
+          cmake --build build-fuzz --target test_fuzz -j"$(nproc)"
+          ctest --test-dir build-fuzz -R '^test_fuzz$' --output-on-failure
+
+      - name: Coverage floor (gcovr)
+        run: |
+          # Pin the reporter: gcovr 8 renamed flags, apt versions vary.
+          pipx install 'gcovr==8.5' || python3 -m pip install --user \
+            --break-system-packages 'gcovr==8.5'
+          cmake -S . -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DPECS_COVERAGE=ON
+          cmake --build build-coverage -j"$(nproc)"
+          ctest --test-dir build-coverage --output-on-failure
+          gcovr --root . --filter 'core/' --fail-under-line 60 \
+            --print-summary --txt | tee coverage.log
 
       - name: Package release
         run: |
@@ -97,6 +122,14 @@ jobs:
             cat size.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce size budget
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          python3 scripts/check-size.py --board esp32s3 \
+            --elf examples/esp32/build/pecs_thermostat.elf \
+            --size-tool xtensa-esp32s3-elf-size
 
       - name: Upload firmware image
         uses: actions/upload-artifact@v4
@@ -153,6 +186,12 @@ jobs:
               build-${{ matrix.board }}/pecs_stm32_demo.elf
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce size budget
+        run: |
+          python3 scripts/check-size.py --board stm32-${{ matrix.board }} \
+            --elf build-${{ matrix.board }}/pecs_stm32_demo.elf \
+            --size-tool arm-none-eabi-size
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
@@ -237,6 +276,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Enforce size budget
+        shell: bash
+        run: |
+          SIZE=$(command -v arm-zephyr-eabi-size ||
+                 find /opt/toolchains -name arm-zephyr-eabi-size -type f |
+                 head -1)
+          python3 scripts/check-size.py --board zephyr-nrf52840 \
+            --elf "$WORKSPACE/build-nrf52/zephyr/zephyr.elf" \
+            --size-tool "$SIZE"
+
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
@@ -286,6 +335,11 @@ jobs:
             arm-none-eabi-size -A build-rp2040/pecs_rp2040.elf
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce size budget
+        run: |
+          python3 scripts/check-size.py --board rp2040 \
+            --elf build-rp2040/pecs_rp2040.elf --size-tool arm-none-eabi-size
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4

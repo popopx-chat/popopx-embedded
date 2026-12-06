@@ -1,0 +1,10 @@
+{
+  "_comment": "Flash = text + data, RAM = data + bss from `<toolchain>-size -B` on the demo ELF. The initial limits give the v1.1 reference measurements 5x headroom for the v1.2 feature growth; the calibration commit re-pins them to the CI-measured values + 3%.",
+  "boards": {
+    "esp32s3": {"flash": 319300, "ram": 33200},
+    "stm32-f407": {"flash": 22300, "ram": 5800},
+    "stm32-h563": {"flash": 22200, "ram": 5800},
+    "zephyr-nrf52840": {"flash": 49000, "ram": 51200},
+    "rp2040": {"flash": 94500, "ram": 36400}
+  }
+}
