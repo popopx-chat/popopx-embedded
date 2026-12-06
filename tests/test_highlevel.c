@@ -498,6 +498,368 @@ static void test_pair_api(const popopx_identity *phone)
     popopx_deinit(&device.h);
 }
 
+static uint32_t hl_clock_now(void *ctx)
+{
+    return (uint32_t)(*(uint64_t *)ctx);
+}
+
+static void test_timeout_highlevel(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la;
+    node_fix a, b;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0;
+    popopx_config cfg;
+    popopx_event ev;
+    uint64_t clock = 0;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    node_start(&b, phone);
+
+    /* A configured deadline without a clock is refused outright. */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &a.id;
+    cfg.transport = &a.tx;
+    cfg.storage = &a.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    cfg.session_timeout_ms = 1000;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_ERR_TIME);
+
+    /* With a clock the handshake may stall for at most one window. */
+    cfg.time_ms = hl_clock_now;
+    cfg.time_ms_ctx = &clock;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FREE);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_HANDSHAKE);
+    /* The handshake write counts as progress: the first tick slides the
+     * deadline to now + timeout instead of expiring. */
+    clock = 900;
+    CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+    clock = 1800;
+    CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_HANDSHAKE);
+    /* Stalled past the slid deadline: the slot dies. A handshake-stage
+     * death is silent (PEER_DOWN is reserved for active peers). */
+    clock = 1900;
+    log_drain(&a.h, &la);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FAILED);
+    CHECK_INT(log_count(&la, POPOPX_EVENT_PEER_DOWN), 0);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_HANDSHAKE);
+
+    popopx_deinit(&a.h);
+    popopx_deinit(&b.h);
+}
+
+static void test_rekey_highlevel(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la, lb;
+    node_fix a, b;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE], cred_b[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0, cred_b_len = 0;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    make_cred(phone, &b.id, PECS_CAP_MESSAGE, 2, cred_b, sizeof(cred_b),
+              &cred_b_len);
+    CHECK_INT(b.storage.write(b.storage.ctx, PECS_STORE_KEY_PAIR, cred_b,
+                              cred_b_len),
+              POPOPX_OK);
+    node_start(&a, phone);
+    node_start(&b, phone);
+
+    /* Nothing to rotate before a session exists. */
+    CHECK_INT(popopx_rekey(&a.h), POPOPX_ERR_NOTFOUND);
+
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_ACTIVE);
+
+    CHECK_INT(popopx_subscribe(&b.h, "lamp"), POPOPX_OK);
+    CHECK_INT(popopx_publish(&a.h, "lamp", "pre", 3), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 2);
+    CHECK_INT(log_has_message(&lb, "lamp", "pre", 3), 1);
+
+    /* Rotate the live session: both sides converge on fresh keys without
+     * dropping the peer. */
+    log_reset(&la);
+    log_reset(&lb);
+    CHECK_INT(popopx_rekey(&a.h), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 4);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(log_count(&la, POPOPX_EVENT_PEER_DOWN), 0);
+    CHECK_INT(log_count(&lb, POPOPX_EVENT_PEER_DOWN), 0);
+
+    /* The new keys carry real traffic. */
+    log_reset(&lb);
+    CHECK_INT(popopx_publish(&a.h, "lamp", "post", 4), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 2);
+    CHECK_INT(log_has_message(&lb, "lamp", "post", 4), 1);
+
+    /* The responder side has no initiator role to start a round from. */
+    CHECK_INT(popopx_rekey(&b.h), POPOPX_ERR_NOTFOUND);
+
+    popopx_deinit(&a.h);
+    popopx_deinit(&b.h);
+}
+
+static int64_t hl_time_now(void *ctx)
+{
+    return (int64_t)(*(uint64_t *)ctx);
+}
+
+static void make_windowed_cred(const popopx_identity *issuer,
+                               const popopx_identity *subject, uint64_t serial,
+                               int64_t not_before, int64_t not_after,
+                               uint8_t *buf, size_t cap, size_t *len)
+{
+    popopx_credential cred;
+
+    memset(&cred, 0, sizeof(cred));
+    memcpy(cred.subject, subject->pub, 32);
+    cred.capabilities = PECS_CAP_MESSAGE;
+    cred.serial = serial;
+    cred.not_before = not_before;
+    cred.not_after = not_after;
+    cred.label_len = 3;
+    memcpy(cred.label, "win", 3);
+    CHECK_INT(popopx_credential_issue(issuer, &cred, buf, cap, len),
+              POPOPX_OK);
+}
+
+static void test_gate_and_stats(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la, lb, lc;
+    node_fix a, b, c;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE], cred_a2[PECS_CRED_MAX_SIZE];
+    uint8_t cred_b[PECS_CRED_MAX_SIZE], cred_c[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0, cred_a2_len = 0, cred_b_len = 0, cred_c_len = 0;
+    popopx_crl crl;
+    uint8_t crl_buf[PECS_CRL_MAX_SIZE];
+    size_t crl_len = 0;
+    popopx_signer signer;
+    popopx_stats_snapshot st;
+    int r;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 9, cred_a2, sizeof(cred_a2),
+              &cred_a2_len);
+    make_cred(phone, &b.id, PECS_CAP_MESSAGE, 2, cred_b, sizeof(cred_b),
+              &cred_b_len);
+
+    /* b bans a's serial 1 before boot. */
+    popopx_signer_software(&signer, phone);
+    memset(&crl, 0, sizeof(crl));
+    crl.epoch = 5;
+    crl.count = 1;
+    memcpy(crl.entries[0].subject, a.id.pub, 32);
+    crl.entries[0].serial = 1;
+    CHECK_INT(popopx_crl_sign(&crl, &signer, crl_buf, sizeof(crl_buf),
+                              &crl_len),
+              POPOPX_OK);
+    CHECK_INT(popopx_crl_store(&b.storage, phone->pub, crl_buf, crl_len, 0),
+              POPOPX_OK);
+    CHECK_INT(b.storage.write(b.storage.ctx, PECS_STORE_KEY_PAIR, cred_b,
+                              cred_b_len),
+              POPOPX_OK);
+    node_start(&a, phone);
+    node_start(&b, phone);
+    CHECK_INT(b.h.crl_valid, 1);
+    CHECK(b.h.own_cred_len == cred_b_len); /* adoption passed the gate */
+
+    /* Revoked serial, subject mismatch, then the unrevoked serial. */
+    CHECK_INT(popopx_authorization_check(&b.h, cred_a, cred_a_len,
+                                         a.id.pub),
+              POPOPX_ERR_CREDENTIAL);
+    CHECK_INT(popopx_authorization_check(&b.h, cred_a2, cred_a2_len,
+                                         b.id.pub),
+              POPOPX_ERR_CREDENTIAL);
+    CHECK_INT(popopx_authorization_check(&b.h, cred_a2, cred_a2_len,
+                                         a.id.pub),
+              POPOPX_OK);
+    CHECK_INT(popopx_stats(&b.h, &st), POPOPX_OK);
+    CHECK_INT(st.authz_denied, 2);
+    CHECK_INT(st.events_posted, 0);
+    CHECK_INT(st.events_dropped, 0);
+    CHECK_INT(st.pending, 0);
+    CHECK_INT(st.peers_active, 0);
+
+    /* End to end: a's revoked credential is refused inside the handshake. */
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(log_count(&lb, POPOPX_EVENT_PEER_UP), 0);
+    CHECK_INT(popopx_stats(&b.h, &st), POPOPX_OK);
+    CHECK(st.authz_denied >= 3);
+    CHECK_INT(st.peers_active, 0);
+
+    /* c presents an unrevoked credential and activates. */
+    node_prepare(&c, 0x80, &qb);
+    make_cred(phone, &c.id, PECS_CAP_MESSAGE, 9, cred_c, sizeof(cred_c),
+              &cred_c_len);
+    node_start(&c, phone);
+    q_reset(&qb);
+    log_reset(&lb);
+    log_reset(&lc);
+    CHECK_INT(popopx_connect(&c.h, b.id.pub, cred_c, cred_c_len), POPOPX_OK);
+    for (r = 0; r < 8; r++) {
+        deliver_all(&qb, &b.h);
+        deliver_all(&qa, &c.h);
+        log_drain(&b.h, &lb);
+        log_drain(&c.h, &lc);
+    }
+    CHECK_INT(log_count(&lb, POPOPX_EVENT_PEER_UP), 1);
+    CHECK_INT(popopx_stats(&b.h, &st), POPOPX_OK);
+    CHECK_INT(st.peers_active, 1);
+    CHECK(st.events_posted >= 1);
+    CHECK_INT(st.events_dropped, 0);
+    CHECK_INT(st.pending, 0);
+
+    popopx_deinit(&a.h);
+    popopx_deinit(&b.h);
+    popopx_deinit(&c.h);
+
+    /* A revoked stored credential is not adopted at init. */
+    {
+        node_fix f;
+        uint8_t cred_f[PECS_CRED_MAX_SIZE];
+        size_t cred_f_len = 0;
+        popopx_crl crl_f;
+        uint8_t crl_f_buf[PECS_CRL_MAX_SIZE];
+        size_t crl_f_len = 0;
+
+        node_prepare(&f, 0xa0, &qa);
+        make_cred(phone, &f.id, PECS_CAP_MESSAGE, 4, cred_f, sizeof(cred_f),
+                  &cred_f_len);
+        memset(&crl_f, 0, sizeof(crl_f));
+        crl_f.epoch = 3;
+        crl_f.count = 1;
+        memcpy(crl_f.entries[0].subject, f.id.pub, 32);
+        crl_f.entries[0].serial = 0; /* every serial of f */
+        CHECK_INT(popopx_crl_sign(&crl_f, &signer, crl_f_buf,
+                                  sizeof(crl_f_buf), &crl_f_len),
+                  POPOPX_OK);
+        CHECK_INT(popopx_crl_store(&f.storage, phone->pub, crl_f_buf,
+                                   crl_f_len, 0),
+                  POPOPX_OK);
+        CHECK_INT(f.storage.write(f.storage.ctx, PECS_STORE_KEY_PAIR, cred_f,
+                                  cred_f_len),
+                  POPOPX_OK);
+        node_start(&f, phone);
+        CHECK_INT((int)f.h.own_cred_len, 0);
+        CHECK_INT(popopx_stats(&f.h, &st), POPOPX_OK);
+        CHECK_INT(st.authz_denied, 1); /* the adoption probe was refused */
+        popopx_deinit(&f.h);
+    }
+}
+
+static void test_signer_binding(const popopx_identity *phone)
+{
+    static frame_q qa;
+    node_fix n;
+    popopx_identity mallory;
+    popopx_signer bad_signer, good_signer, broken;
+    popopx_config cfg;
+
+    q_reset(&qa);
+    make_identity(&mallory, 0xe0);
+    node_prepare(&n, 0x60, &qa);
+    popopx_signer_software(&bad_signer, &mallory);
+    popopx_signer_software(&good_signer, &n.id);
+    memset(&broken, 0, sizeof(broken));
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &n.id;
+    cfg.transport = &n.tx;
+    cfg.storage = &n.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+
+    cfg.signer = &bad_signer;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_BINDING);
+    cfg.signer = &broken;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    cfg.signer = &good_signer;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_OK);
+    popopx_deinit(&n.h);
+}
+
+static void test_time_trust(const popopx_identity *phone)
+{
+    static frame_q qq;
+    node_fix w;
+    uint8_t cred_w[PECS_CRED_MAX_SIZE], cred_w2[PECS_CRED_MAX_SIZE];
+    size_t cred_w_len = 0, cred_w2_len = 0;
+    popopx_config cfg;
+    uint64_t wall = 1000;
+
+    q_reset(&qq);
+    node_prepare(&w, 0x20, &qq);
+    node_start(&w, phone);
+
+    make_windowed_cred(phone, &w.id, 3, 500, 2000, cred_w, sizeof(cred_w),
+                       &cred_w_len);
+    make_windowed_cred(phone, &w.id, 4, 0, 2000, cred_w2, sizeof(cred_w2),
+                       &cred_w2_len);
+
+    /* Without a wall clock a windowed credential is denied outright; in
+     * particular not_after alone must not read as "never expires". */
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w, cred_w_len, w.id.pub),
+              POPOPX_ERR_TIME);
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w2, cred_w2_len,
+                                         w.id.pub),
+              POPOPX_ERR_TIME);
+
+    /* With a trusted clock the window is enforced normally. */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &w.id;
+    cfg.transport = &w.tx;
+    cfg.storage = &w.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    cfg.time = hl_time_now;
+    cfg.time_ctx = &wall;
+    CHECK_INT(popopx_init(&w.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w, cred_w_len, w.id.pub),
+              POPOPX_OK);
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w2, cred_w2_len,
+                                         w.id.pub),
+              POPOPX_OK);
+    wall = 3000;
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w, cred_w_len, w.id.pub),
+              POPOPX_ERR_TIME);
+    wall = 100;
+    CHECK_INT(popopx_authorization_check(&w.h, cred_w, cred_w_len, w.id.pub),
+              POPOPX_ERR_TIME);
+
+    popopx_deinit(&w.h);
+}
+
 int main(void)
 {
     popopx_identity phone;
@@ -509,6 +871,11 @@ int main(void)
     test_fanout(&phone);
     test_authorization(&phone);
     test_pair_api(&phone);
+    test_timeout_highlevel(&phone);
+    test_rekey_highlevel(&phone);
+    test_gate_and_stats(&phone);
+    test_signer_binding(&phone);
+    test_time_trust(&phone);
 
     return test_report("test_highlevel");
 }

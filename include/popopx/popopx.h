@@ -1,5 +1,5 @@
 /*
- * PECS v1.1 - high-level developer API.
+ * PECS v1.2 - high-level developer API.
  *
  * Five calls from reset to an encrypted, credential-authorized pub/sub link:
  *
@@ -62,7 +62,15 @@ typedef struct popopx_config {
     uint8_t link;                      /* D2D link index this node uses      */
     int64_t (*time)(void *ctx);        /* unix seconds, NULL = no time policy*/
     void *time_ctx;
+    uint32_t session_timeout_ms;       /* handshake/bind deadline, 0 = off   */
+    uint32_t (*time_ms)(void *ctx);    /* monotonic ms; required if timeout  */
+    void *time_ms_ctx;
 } popopx_config;
+
+/* Internal CONTROL payload kinds carried in D2D CONTROL frames. */
+#define POPOPX_CTRL_HANDSHAKE 0x01u
+#define POPOPX_CTRL_CREDENTIAL 0x02u
+#define POPOPX_CTRL_REKEY 0x03u
 
 typedef enum popopx_event_type {
     POPOPX_EVENT_NONE = 0,
@@ -118,6 +126,9 @@ typedef struct popopx {
     uint8_t link;
     int64_t (*time)(void *ctx);
     void *time_ctx;
+    uint32_t session_timeout_ms;
+    uint32_t (*time_ms)(void *ctx);
+    void *time_ms_ctx;
     uint8_t own_cred[PECS_CRED_MAX_SIZE];
     size_t own_cred_len;
     popopx_router router;
@@ -126,6 +137,9 @@ typedef struct popopx {
     popopx_pairing pairing;
     popopx_crl crl;
     int crl_valid;
+    uint32_t stat_posted;
+    uint32_t stat_dropped;
+    uint32_t stat_authz_denied;
     uint8_t frame_buf[PECS_MAX_FRAME_SIZE];
     uint8_t rx_plain[PECS_MAX_FRAME_SIZE];
     uint8_t tx_scratch[PECS_MAX_FRAME_SIZE];
@@ -163,8 +177,52 @@ int popopx_subscribe(popopx *h, const char *topic);
 
 /* Drive handshakes and return the next queued event. Returns POPOPX_OK with
  * ev->type == POPOPX_EVENT_NONE when idle; payload pointers stay valid until
- * the next call. */
+ * the next call. Also services session deadlines (cfg.session_timeout_ms)
+ * and route advertisements. */
 int popopx_poll(popopx *h, popopx_event *ev);
+
+/* Lifecycle of the slot tracking one peer identity. */
+typedef enum popopx_peer_lifecycle {
+    POPOPX_PEER_FREE = 0,
+    POPOPX_PEER_HANDSHAKE = 1,
+    POPOPX_PEER_WAIT_CRED = 2,
+    POPOPX_PEER_ACTIVE = 3,
+    POPOPX_PEER_FAILED = 4
+} popopx_peer_lifecycle;
+
+int popopx_peer_state(popopx *h, const uint8_t peer_pub[32]);
+
+/* Rotate the session keys with every ACTIVE peer we initiated to. The round
+ * completes asynchronously inside subsequent popopx_poll() calls; until then
+ * the old keys stay valid. Returns POPOPX_OK if at least one round started,
+ * POPOPX_ERR_NOTFOUND when no ACTIVE initiator slot exists. */
+int popopx_rekey(popopx *h);
+
+/* Unified authorization gate. Verifies cred_buf against the pinned trust
+ * anchor, binds it to expected_subject, applies the time-trust rule
+ * (a validity-windowed credential without a wall clock is denied), and
+ * consults the loaded CRL. With fail_closed=1 a missing or invalid list
+ * is a hard denial (POPOPX_ERR_NOTFOUND); with fail_closed=0 the gate is
+ * fail-open on CRL availability only — revocation of a known subject is
+ * always denied. Returns POPOPX_OK, POPOPX_ERR_CREDENTIAL (verify,
+ * subject mismatch or revoked serial), POPOPX_ERR_TIME, or
+ * POPOPX_ERR_NOTFOUND. */
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t expected_subject[32]);
+
+/* Runtime counters. events_dropped counts pending-queue overflows (the
+ * newest event is dropped); authz_denied counts authorization_check
+ * refusals; pending/peers_active are snapshots taken at call time. */
+typedef struct popopx_stats_snapshot {
+    uint32_t events_posted;
+    uint32_t events_dropped;
+    uint32_t authz_denied;
+    uint32_t pending;
+    uint32_t peers_active;
+} popopx_stats_snapshot;
+
+int popopx_stats(const popopx *h, popopx_stats_snapshot *out);
 
 /* Ingress hook for transport adapters: inject one complete D2D frame. */
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,

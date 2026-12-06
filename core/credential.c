@@ -206,14 +206,68 @@ int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
     return POPOPX_OK;
 }
 
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const uint8_t *const *chain,
+                                   const size_t *chain_lens, size_t depth,
+                                   const uint8_t trust_anchor[32],
+                                   const popopx_time_info *time_info)
+{
+    popopx_credential parent;
+    const uint8_t *anchor;
+    int64_t now_s;
+    int wall;
+    size_t i;
+    int rc;
+
+    if (!chain || !chain_lens || !trust_anchor || !chain[0] || depth == 0 ||
+        depth > PECS_CRED_MAX_CHAIN)
+        return POPOPX_ERR_ARG;
+    for (i = 0; i < depth; i++)
+        if (!chain[i])
+            return POPOPX_ERR_ARG;
+    wall = time_info && time_info->trust == POPOPX_TIME_WALL;
+    now_s = wall ? time_info->now_s : 0;
+
+    anchor = trust_anchor;
+    for (i = 0; i < depth; i++) {
+        popopx_credential child;
+
+        rc = popopx_credential_decode(&child, chain[i], chain_lens[i]);
+        if (rc != POPOPX_OK)
+            return rc;
+        /* No wall clock: a windowed credential cannot be validated, and
+         * treating now_s==0 as "no window" would silently extend it. */
+        if (!wall && (child.not_before != 0 || child.not_after != 0))
+            return POPOPX_ERR_TIME;
+        rc = popopx_credential_verify(&child, chain[i], chain_lens[i], anchor,
+                                      now_s);
+        if (rc != POPOPX_OK)
+            return rc;
+        if (i > 0) {
+            if (child.flags & PECS_CRED_FLAG_SELF_ISSUED)
+                return POPOPX_ERR_CREDENTIAL;
+            if (child.capabilities & (uint16_t)~parent.capabilities)
+                return POPOPX_ERR_CREDENTIAL;
+            if (child.not_before < parent.not_before)
+                return POPOPX_ERR_TIME;
+            if (parent.not_after != 0 &&
+                (child.not_after == 0 || child.not_after > parent.not_after))
+                return POPOPX_ERR_TIME;
+        }
+        parent = child;
+        anchor = parent.subject;
+    }
+    if (leaf)
+        *leaf = parent;
+    return POPOPX_OK;
+}
+
 int popopx_credential_has_cap(const popopx_credential *cred, uint16_t cap)
 {
     if (!cred)
         return 0;
     return (cred->capabilities & cap) == cap;
-}
-
-uint16_t popopx_credential_effective_caps(const popopx_credential *cred,
+}uint16_t popopx_credential_effective_caps(const popopx_credential *cred,
                                           uint16_t local_policy)
 {
     if (!cred)

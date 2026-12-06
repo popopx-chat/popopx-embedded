@@ -175,17 +175,31 @@ int popopx_crl_contains(const popopx_crl *crl, const popopx_credential *cred)
     return 0;
 }
 
-static uint32_t stored_epoch(const popopx_storage *storage)
+/* Strict epoch read: distinguishes absent, malformed and backend failure so
+ * callers can map them to NOTFOUND / CORRUPT / IO instead of collapsing to
+ * epoch 0 (which would silently accept a rolled-back list). */
+static int read_stored_epoch(const popopx_storage *storage, uint32_t *out,
+                             int *present)
 {
-    uint8_t buf[8];
+    uint8_t buf[4];
     size_t len = 0;
+    int rc;
 
-    if (storage->read(storage->ctx, PECS_STORE_KEY_CRL_EPOCH, buf,
-                      sizeof(buf), &len) != POPOPX_OK)
-        return 0;
+    *out = 0;
+    *present = 0;
+    rc = storage->read(storage->ctx, PECS_STORE_KEY_CRL_EPOCH, buf,
+                       sizeof(buf), &len);
+    if (rc == POPOPX_ERR_NOTFOUND)
+        return POPOPX_OK;
+    if (rc == POPOPX_ERR_BUFFER)
+        return POPOPX_ERR_CORRUPT; /* stored value is not a 4-byte epoch */
+    if (rc != POPOPX_OK)
+        return POPOPX_ERR_IO;
     if (len != 4)
-        return 0;
-    return px_ld32le(buf);
+        return POPOPX_ERR_CORRUPT;
+    *out = px_ld32le(buf);
+    *present = 1;
+    return POPOPX_OK;
 }
 
 int popopx_crl_store(const popopx_storage *storage,
@@ -194,6 +208,8 @@ int popopx_crl_store(const popopx_storage *storage,
 {
     popopx_crl crl;
     uint8_t epoch_buf[4];
+    uint32_t stored = 0;
+    int present = 0;
     int rc;
 
     if (!storage || !storage->read || !storage->write || !trust_anchor || !buf)
@@ -201,19 +217,27 @@ int popopx_crl_store(const popopx_storage *storage,
     rc = popopx_crl_verify(&crl, buf, len, trust_anchor, now_s, 0);
     if (rc != POPOPX_OK)
         return rc;
+    rc = read_stored_epoch(storage, &stored, &present);
+    if (rc != POPOPX_OK)
+        return rc;
     /* A replayed list must never overwrite a newer one. */
-    if (crl.epoch <= stored_epoch(storage))
+    if (crl.epoch <= stored)
         return POPOPX_ERR_VERSION;
 
     rc = storage->write(storage->ctx, PECS_STORE_KEY_CRL, buf, len);
     if (rc != POPOPX_OK)
-        return rc;
+        return rc == POPOPX_ERR_FULL ? rc : POPOPX_ERR_IO;
     px_st32le(epoch_buf, crl.epoch);
     rc = storage->write(storage->ctx, PECS_STORE_KEY_CRL_EPOCH, epoch_buf,
                         sizeof(epoch_buf));
-    if (rc != POPOPX_OK)
-        storage->erase(storage->ctx, PECS_STORE_KEY_CRL);
-    return rc;
+    if (rc != POPOPX_OK) {
+        /* Keep the pair consistent: without a durable epoch the list must
+         * not stay behind. Erase failures are reported as IO. */
+        if (storage->erase(storage->ctx, PECS_STORE_KEY_CRL) != POPOPX_OK)
+            return POPOPX_ERR_IO;
+        return rc == POPOPX_ERR_FULL ? rc : POPOPX_ERR_IO;
+    }
+    return POPOPX_OK;
 }
 
 int popopx_crl_load(const popopx_storage *storage,
@@ -223,6 +247,8 @@ int popopx_crl_load(const popopx_storage *storage,
 {
     uint8_t buf[PECS_CRL_MAX_SIZE];
     size_t len = 0;
+    uint32_t stored = 0;
+    int present = 0;
     int rc;
 
     if (!storage || !storage->read || !trust_anchor || !crl || !valid)
@@ -233,10 +259,25 @@ int popopx_crl_load(const popopx_storage *storage,
     if (rc == POPOPX_ERR_NOTFOUND)
         return fail_closed ? POPOPX_ERR_NOTFOUND : POPOPX_OK;
     if (rc != POPOPX_OK)
-        return rc;
-    rc = popopx_crl_verify(crl, buf, len, trust_anchor, now_s, max_age_s);
+        return POPOPX_ERR_IO;
+
+    /* Load-time anti-rollback: a flash image whose CRL blob was restored to
+     * an older epoch while crl_epoch stayed current must not be trusted. */
+    rc = read_stored_epoch(storage, &stored, &present);
+    if (rc == POPOPX_ERR_IO)
+        return POPOPX_ERR_IO;
     if (rc != POPOPX_OK)
         return fail_closed ? rc : POPOPX_OK;
+
+    rc = popopx_crl_verify(crl, buf, len, trust_anchor, now_s, max_age_s);
+    if (rc == POPOPX_ERR_CREDENTIAL || rc == POPOPX_ERR_ARG)
+        rc = POPOPX_ERR_CORRUPT;
+    if (rc != POPOPX_OK)
+        return fail_closed ? rc : POPOPX_OK;
+    if (present && crl->epoch < stored) {
+        memset(crl, 0, sizeof(*crl));
+        return fail_closed ? POPOPX_ERR_CORRUPT : POPOPX_OK;
+    }
     *valid = 1;
     return POPOPX_OK;
 }

@@ -19,12 +19,21 @@ extern "C" {
 #endif
 
 typedef struct popopx_storage {
-    /* Read a value. Returns POPOPX_OK and sets *len; POPOPX_ERR_NOTFOUND
-     * when the key does not exist; POPOPX_ERR_BUFFER when cap is too small. */
+    /* Read a value. Returns:
+     *   POPOPX_OK            value copied, *len set;
+     *   POPOPX_ERR_NOTFOUND  key never written or already erased;
+     *   POPOPX_ERR_BUFFER    cap is too small for the stored value;
+     *   POPOPX_ERR_IO        backend read failure (bus/flash error).
+     * Anything else is a backend bug and is treated as IO by the SDK. */
     int (*read)(void *ctx, const char *key, uint8_t *buf, size_t cap,
                 size_t *len);
-    /* Write/replace a value. Returns POPOPX_OK on success. */
+    /* Write/replace a value. Returns POPOPX_OK only when the new bytes are
+     * durable; POPOPX_ERR_FULL when the backend has no room; POPOPX_ERR_IO
+     * on a backend failure (the previous value may or may not survive). */
     int (*write)(void *ctx, const char *key, const uint8_t *buf, size_t len);
+    /* Erase a key. Returns POPOPX_OK only when the key is now absent,
+     * POPOPX_ERR_NOTFOUND when it was already absent (callers treat both as
+     * success) and POPOPX_ERR_IO on a backend failure. */
     int (*erase)(void *ctx, const char *key);
     void *ctx;
 } popopx_storage;

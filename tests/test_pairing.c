@@ -178,5 +178,60 @@ int main(void)
     /* Credential URI rejects a foreign prefix and trailing garbage. */
     CHECK_INT(popopx_pair_cred_from_uri(&cred, "popopx://pair?v=1&d=AAAA"),
               POPOPX_ERR_ARG);
+
+    /* Replay matrix. */
+    {
+        popopx_pairing stale;
+        popopx_pairing p1, p2;
+        popopx_pair_offer o1, o2;
+        char uri_a[PECS_PAIR_URI_MAX], uri_b[PECS_PAIR_URI_MAX];
+
+        /* A stale offer is refused at accept time. */
+        popopx_pairing_init(&stale);
+        CHECK_INT(popopx_pair_offer_create(&offer, &device_signer, nonce,
+                                           2000, offer_buf),
+                  POPOPX_OK);
+        CHECK_INT(popopx_pairing_accept(&stale, &offer, 2001),
+                  POPOPX_ERR_TIME);
+        CHECK_INT(stale.state, POPOPX_PAIR_FAILED);
+
+        /* A credential issued for another device must not complete this
+         * pairing even though the anchor signature is valid. */
+        {
+            popopx_pairing other;
+            popopx_signer stranger_signer;
+
+            popopx_signer_software(&stranger_signer, &stranger);
+            popopx_pairing_init(&other);
+            CHECK_INT(popopx_pairing_begin(&other, &stranger_signer, NULL, 0,
+                                           0, uri_a, sizeof(uri_a)),
+                      POPOPX_OK);
+            /* cred_buf holds the credential issued to `device` above. */
+            CHECK_INT(popopx_pairing_complete(&other, phone.pub, cred_buf,
+                                              cred_len, 0),
+                      POPOPX_ERR_CREDENTIAL);
+            CHECK_INT(other.state, POPOPX_PAIR_FAILED);
+        }
+
+        /* A completed pairing is terminal: replaying the same credential
+         * is a state error, not a second success. */
+        CHECK_INT(popopx_pairing_complete(&device_pair, phone.pub, cred_buf,
+                                          cred_len, 0),
+                  POPOPX_ERR_STATE);
+
+        /* Fresh offers use fresh nonces. */
+        popopx_pairing_init(&p1);
+        popopx_pairing_init(&p2);
+        CHECK_INT(popopx_pairing_begin(&p1, &device_signer, NULL, 0, 0, uri_a,
+                                       sizeof(uri_a)),
+                  POPOPX_OK);
+        CHECK_INT(popopx_pairing_begin(&p2, &device_signer, NULL, 0, 0, uri_b,
+                                       sizeof(uri_b)),
+                  POPOPX_OK);
+        CHECK_INT(popopx_pair_offer_from_uri(&o1, uri_a, 0), POPOPX_OK);
+        CHECK_INT(popopx_pair_offer_from_uri(&o2, uri_b, 0), POPOPX_OK);
+        CHECK(memcmp(o1.nonce, o2.nonce, PECS_PAIR_NONCE_LEN) != 0);
+    }
+
     return test_report("test_pairing");
 }

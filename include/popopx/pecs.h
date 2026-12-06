@@ -1,5 +1,5 @@
 /*
- * PECS v1.0 - unified C API for the Popopx Embedded Communication Standard.
+ * PECS v1.2 - unified C API for the Popopx Embedded Communication Standard.
  *
  * A dependency-free (no libc beyond freestanding basics, no heap, no OS)
  * implementation of self-sovereign device identity, authorization
@@ -11,6 +11,8 @@
  */
 #ifndef POPOPX_PECS_H
 #define POPOPX_PECS_H
+
+#include <stdint.h>
 
 #include "popopx/pecs_config.h"
 
@@ -35,8 +37,28 @@ enum {
     POPOPX_ERR_CREDENTIAL = -12,/* credential malformed or untrusted       */
     POPOPX_ERR_BINDING = -13,   /* identity proof does not match session   */
     POPOPX_ERR_WAIT = -14,      /* peer input needed before next step      */
-    POPOPX_ERR_VERSION = -15    /* image/version policy rejected the input */
+    POPOPX_ERR_VERSION = -15,   /* image/version policy rejected the input */
+    POPOPX_ERR_ERASED = -16,    /* context destroyed after integrity failure*/
+    POPOPX_ERR_TIMEOUT = -17,   /* handshake/bind deadline expired          */
+    POPOPX_ERR_CORRUPT = -18,   /* persisted data failed integrity checks  */
+    POPOPX_ERR_IO = -19         /* storage backend I/O failure             */
 };
+
+/* ---- Time trust. ------------------------------------------------
+ * Devices without an RTC can only prove monotonic uptime. Time-windowed
+ * credentials and CRL freshness checks need a wall clock, so callers state
+ * the trust level explicitly instead of letting now_s == 0 silently mean
+ * "no time policy". UNTRUSTED with a time-windowed credential is a denial
+ * (POPOPX_ERR_TIME), never a bypass. */
+typedef enum popopx_time_trust {
+    POPOPX_TIME_UNTRUSTED = 0,  /* no wall clock; uptime only               */
+    POPOPX_TIME_WALL = 1        /* RTC / network-anchored wall clock        */
+} popopx_time_trust;
+
+typedef struct popopx_time_info {
+    int64_t now_s;              /* valid only when trust == WALL            */
+    uint8_t trust;              /* popopx_time_trust                        */
+} popopx_time_info;
 
 #ifdef __cplusplus
 }

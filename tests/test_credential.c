@@ -256,6 +256,172 @@ int main(void)
                   0);
     }
 
+    /* v1.2: full delegation-chain verification. */
+    {
+        popopx_signer alice_signer, bob_signer;
+        popopx_identity dave;
+        popopx_credential parent, child, evil, leaf;
+        popopx_time_info info;
+        uint8_t pbuf[PECS_CRED_MAX_SIZE], cbuf[PECS_CRED_MAX_SIZE];
+        uint8_t ebuf[PECS_CRED_MAX_SIZE];
+        size_t plen = 0, clen = 0, elen = 0;
+        const uint8_t *chain[PECS_CRED_MAX_CHAIN];
+        size_t lens[PECS_CRED_MAX_CHAIN];
+
+        make_identity(&dave, 0xd0);
+        popopx_signer_software(&alice_signer, &alice);
+        popopx_signer_software(&bob_signer, &bob);
+
+        memset(&parent, 0, sizeof(parent));
+        memcpy(parent.subject, bob.pub, 32);
+        parent.capabilities = PECS_CAP_MESSAGE | PECS_CAP_ROUTE;
+        parent.serial = 60;
+        parent.not_before = 1024;
+        parent.not_after = 2048;
+        parent.label_len = 4;
+        memcpy(parent.label, "boss", 4);
+        CHECK_INT(popopx_credential_issue(&alice, &parent, pbuf,
+                                          sizeof(pbuf), &plen),
+                  POPOPX_OK);
+
+        memset(&child, 0, sizeof(child));
+        memcpy(child.subject, dave.pub, 32);
+        child.capabilities = PECS_CAP_MESSAGE;
+        child.serial = 61;
+        child.not_before = 1100;
+        child.not_after = 2000;
+        child.label_len = 4;
+        memcpy(child.label, "leaf", 4);
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_OK);
+
+        info.now_s = 1500;
+        info.trust = POPOPX_TIME_WALL;
+        chain[0] = pbuf;
+        lens[0] = plen;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                 alice.pub, &info),
+                  POPOPX_OK);
+        CHECK(memcmp(leaf.subject, bob.pub, 32) == 0);
+        chain[1] = cbuf;
+        lens[1] = clen;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_OK);
+        CHECK(memcmp(leaf.subject, dave.pub, 32) == 0);
+        CHECK_INT(leaf.serial, 61);
+        CHECK_INT(popopx_credential_verify_chain(NULL, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_OK);
+
+        /* No wall clock: windowed chain links are refused, not extended. */
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, NULL),
+                  POPOPX_ERR_TIME);
+        info.trust = POPOPX_TIME_UNTRUSTED;
+        info.now_s = 1500;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_TIME);
+        info.trust = POPOPX_TIME_WALL;
+        info.now_s = 2100;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_TIME);
+        info.now_s = 1500;
+
+        /* Structure and anchoring errors. */
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 0,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 5,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_ARG);
+        chain[1] = NULL;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_ARG);
+        chain[0] = NULL;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_ARG);
+        chain[0] = cbuf; /* child first: issuer bob != anchor alice */
+        lens[0] = clen;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* A self-issued root is legal only at the root. */
+        {
+            popopx_credential root;
+            uint8_t rbuf[PECS_CRED_MAX_SIZE];
+            size_t rlen = 0;
+
+            memset(&root, 0, sizeof(root));
+            memcpy(root.subject, alice.pub, 32);
+            root.capabilities = PECS_CAP_MESSAGE;
+            root.label_len = 4;
+            memcpy(root.label, "root", 4);
+            CHECK_INT(popopx_credential_issue(&alice, &root, rbuf,
+                                              sizeof(rbuf), &rlen),
+                      POPOPX_OK);
+            chain[0] = rbuf;
+            lens[0] = rlen;
+            CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                     alice.pub, &info),
+                      POPOPX_OK);
+        }
+
+        /* Attenuation is re-enforced at verify time: a validly signed child
+         * that escalates capabilities, drops the parent's expiry, or starts
+         * before the parent is refused. */
+        memset(&evil, 0, sizeof(evil));
+        memcpy(evil.subject, dave.pub, 32);
+        evil.capabilities = PECS_CAP_RELAY; /* parent has no RELAY */
+        evil.serial = 62;
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &evil, ebuf,
+                                                 sizeof(ebuf), &elen),
+                  POPOPX_OK);
+        chain[0] = pbuf;
+        lens[0] = plen;
+        chain[1] = ebuf;
+        lens[1] = elen;
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_CREDENTIAL);
+
+        evil.capabilities = PECS_CAP_MESSAGE;
+        evil.not_after = 0; /* parent expires; the child would not */
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &evil, ebuf,
+                                                 sizeof(ebuf), &elen),
+                  POPOPX_OK);
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_TIME);
+
+        evil.not_after = 2000;
+        evil.not_before = 1000; /* parent starts at 1024 */
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &evil, ebuf,
+                                                 sizeof(ebuf), &elen),
+                  POPOPX_OK);
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_TIME);
+
+        /* A self-issued link below the root is refused even when the
+         * signature checks out. */
+        evil.not_before = 0;
+        memcpy(evil.subject, bob.pub, 32);
+        CHECK_INT(popopx_credential_issue(&bob, &evil, ebuf, sizeof(ebuf),
+                                          &elen),
+                  POPOPX_OK);
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
+                                                 alice.pub, &info),
+                  POPOPX_ERR_CREDENTIAL);
+    }
+
     (void)i;
     return test_report("test_credential");
 }

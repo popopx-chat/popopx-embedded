@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "popopx/pecs.h"
 #include "popopx/pecs_config.h"
 #include "popopx/pecs_identity.h"
 #include "popopx/secure_storage.h"
@@ -92,6 +93,26 @@ int popopx_credential_issue_delegated(const popopx_signer *signer,
 int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
                              size_t len, const uint8_t trust_anchor[32],
                              int64_t now_s);
+
+/* Maximum delegation depth accepted by popopx_credential_verify_chain(). */
+#define PECS_CRED_MAX_CHAIN 4
+
+/* Verify a full delegation chain, root-first: chain[0] is signed by the
+ * pinned trust anchor, chain[i] by chain[i-1].subject. Every link must
+ * attenuate exactly as popopx_credential_issue_delegated() enforces at
+ * issuance: capabilities are a subset of the parent's and the validity
+ * window lies inside the parent's. Self-issued credentials are accepted
+ * only at the root. time_info distinguishes wall-clock targets from no-RTC
+ * targets: with UNTRUSTED time a credential that carries a validity window
+ * is rejected (POPOPX_ERR_TIME) instead of being silently accepted.
+ * `leaf` (optional, may be NULL) receives the final credential.
+ * Returns POPOPX_ERR_ARG when depth is outside [1, PECS_CRED_MAX_CHAIN]
+ * or the pointer arrays are NULL. */
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const uint8_t *const *chain,
+                                   const size_t *chain_lens, size_t depth,
+                                   const uint8_t trust_anchor[32],
+                                   const popopx_time_info *time_info);
 
 /* Capability test at the credential layer: returns 1 if all bits in cap are
  * granted. */

@@ -15,9 +15,6 @@
 #define SLOT_ACTIVE 3u
 #define SLOT_FAILED 4u
 
-#define CTRL_HANDSHAKE 0x01u
-#define CTRL_CREDENTIAL 0x02u
-
 static int64_t now_of(const popopx *h)
 {
     return h->time ? h->time(h->time_ctx) : 0;
@@ -48,17 +45,21 @@ static void push_pending(popopx *h, uint8_t type, size_t slot)
 {
     size_t tail;
 
-    if (h->pending_count >= sizeof(h->pending) / sizeof(h->pending[0]))
+    if (h->pending_count >= sizeof(h->pending) / sizeof(h->pending[0])) {
+        h->stat_dropped++;
         return;
+    }
     tail = (h->pending_head + h->pending_count) %
            (sizeof(h->pending) / sizeof(h->pending[0]));
     h->pending[tail].type = type;
     h->pending[tail].slot = (uint8_t)slot;
     h->pending_count++;
+    h->stat_posted++;
 }
 
-static int send_control(popopx *h, uint64_t dst, uint8_t kind,
-                        const uint8_t *body, size_t body_len)
+static int send_control_ex(popopx *h, uint64_t dst, uint8_t kind,
+                           uint8_t flags, uint64_t seq, const uint8_t *body,
+                           size_t body_len)
 {
     popopx_d2d_frame f;
     uint8_t hdr[PECS_D2D_HEADER_SIZE];
@@ -74,9 +75,11 @@ static int send_control(popopx *h, uint64_t dst, uint8_t kind,
 
     memset(&f, 0, sizeof(f));
     f.type = PECS_FRAME_CONTROL;
+    f.flags = flags;
     f.ttl = PECS_MAX_TTL;
     f.src = h->router.self_id;
     f.dst = dst;
+    f.seq = seq;
     f.payload_len = (uint16_t)plen;
     if (popopx_d2d_header_write(hdr, &f) != PECS_D2D_HEADER_SIZE)
         return POPOPX_ERR_ARG;
@@ -84,6 +87,12 @@ static int send_control(popopx *h, uint64_t dst, uint8_t kind,
     memcpy(h->tx_scratch + PECS_D2D_HEADER_SIZE, h->rx_plain, plen);
     return popopx_router_handle(&h->router, -1, h->tx_scratch,
                                 PECS_D2D_HEADER_SIZE + plen);
+}
+
+static int send_control(popopx *h, uint64_t dst, uint8_t kind,
+                        const uint8_t *body, size_t body_len)
+{
+    return send_control_ex(h, dst, kind, 0, 0, body, body_len);
 }
 
 static void slot_fail(popopx *h, popopx_peer_slot *slot)
@@ -108,7 +117,7 @@ static void drive_slot(popopx *h, popopx_peer_slot *slot)
                                       0, &len);
 
         if (rc == POPOPX_OK) {
-            rc = send_control(h, slot->node_id, CTRL_HANDSHAKE, msg, len);
+            rc = send_control(h, slot->node_id, POPOPX_CTRL_HANDSHAKE, msg, len);
             if (rc != POPOPX_OK) {
                 slot_fail(h, slot);
                 return;
@@ -126,7 +135,7 @@ static void send_credential(popopx *h, popopx_peer_slot *slot)
 {
     if (slot->own_cred_len == 0)
         return;
-    if (send_control(h, slot->node_id, CTRL_CREDENTIAL, slot->own_cred,
+    if (send_control(h, slot->node_id, POPOPX_CTRL_CREDENTIAL, slot->own_cred,
                      slot->own_cred_len) != POPOPX_OK)
         slot_fail(h, slot);
 }
@@ -159,25 +168,100 @@ static void on_established(popopx *h, popopx_peer_slot *slot)
     maybe_activate(h, slot);
 }
 
+static int authz_check(const popopx *h, const uint8_t *cred_buf,
+                       size_t cred_len, const uint8_t expected_subject[32])
+{
+    popopx_credential cred;
+    int64_t now;
+    int rc;
+
+    if (!h->have_anchor)
+        return POPOPX_ERR_CREDENTIAL;
+    now = now_of(h);
+    rc = popopx_credential_verify(&cred, cred_buf, cred_len, h->anchor, now);
+    if (rc != POPOPX_OK)
+        return rc == POPOPX_ERR_TIME ? POPOPX_ERR_TIME
+                                     : POPOPX_ERR_CREDENTIAL;
+    if (!popopx_ct_compare(cred.subject, expected_subject,
+                           PECS_ED25519_PUB_LEN))
+        return POPOPX_ERR_CREDENTIAL;
+    /* No wall clock: a windowed credential cannot be validated, and
+     * treating now_s==0 as "no window" would silently extend it. */
+    if (now == 0 && (cred.not_before != 0 || cred.not_after != 0))
+        return POPOPX_ERR_TIME;
+    if (h->crl_valid) {
+        if (popopx_crl_contains(&h->crl, &cred))
+            return POPOPX_ERR_CREDENTIAL;
+    } else if (h->fail_closed) {
+        return POPOPX_ERR_NOTFOUND;
+    }
+    return POPOPX_OK;
+}
+
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t expected_subject[32])
+{
+    int rc;
+
+    if (!h || !cred_buf || !expected_subject)
+        return POPOPX_ERR_ARG;
+    rc = authz_check(h, cred_buf, cred_len, expected_subject);
+    if (rc != POPOPX_OK)
+        h->stat_authz_denied++;
+    return rc;
+}
+
 static int verify_peer_cred(popopx *h, popopx_peer_slot *slot,
                             const uint8_t *buf, size_t len)
 {
     popopx_credential cred;
     int rc;
 
-    if (!h->have_anchor)
-        return POPOPX_ERR_CREDENTIAL;
-    rc = popopx_credential_verify(&cred, buf, len, h->anchor, now_of(h));
+    rc = popopx_authorization_check(h, buf, len, slot->ed_pub);
     if (rc != POPOPX_OK)
         return rc;
-    if (!popopx_ct_compare(cred.subject, slot->ed_pub, PECS_ED25519_PUB_LEN))
-        return POPOPX_ERR_CREDENTIAL;
-    if (!popopx_credential_permits(&cred, PECS_CAP_MESSAGE,
-                                   h->policy_caps))
+    if (popopx_credential_decode(&cred, buf, len) != POPOPX_OK ||
+        !popopx_credential_permits(&cred, PECS_CAP_MESSAGE, h->policy_caps))
         return POPOPX_ERR_AUTH;
     memcpy(slot->peer_cred, buf, len);
     slot->peer_cred_len = len;
     slot->cred_verified = 1;
+    return POPOPX_OK;
+}
+
+static int slot_arm(popopx *h, popopx_peer_slot *slot, uint64_t node_id,
+                    int role)
+{
+    int rc;
+
+    popopx_session_wipe(&slot->session);
+    memset(slot, 0, sizeof(*slot));
+    slot->node_id = node_id;
+    slot->role = (uint8_t)role;
+    slot->state = SLOT_HS;
+    if (h->own_cred_len) {
+        memcpy(slot->own_cred, h->own_cred, h->own_cred_len);
+        slot->own_cred_len = h->own_cred_len;
+    }
+    rc = popopx_session_init(&slot->session,
+                             role == POPOPX_ROLE_INITIATOR
+                                 ? POPOPX_ROLE_INITIATOR
+                                 : POPOPX_ROLE_RESPONDER,
+                             &h->identity);
+    if (rc != POPOPX_OK) {
+        slot->state = SLOT_FREE;
+        return rc;
+    }
+    if (h->session_timeout_ms && h->time_ms)
+        popopx_session_set_timeout(&slot->session, h->session_timeout_ms,
+                                   (uint64_t)h->time_ms(h->time_ms_ctx));
+    if (popopx_router_route_add(&h->router, node_id, h->link, 1) !=
+        POPOPX_OK) {
+        popopx_session_wipe(&slot->session);
+        slot->state = SLOT_FREE;
+        return POPOPX_ERR_FULL;
+    }
     return POPOPX_OK;
 }
 
@@ -186,35 +270,12 @@ static popopx_peer_slot *slot_alloc(popopx *h, uint64_t node_id, int role)
     size_t i;
 
     for (i = 0; i < POPOPX_MAX_PEERS; i++) {
-        popopx_peer_slot *slot;
+        popopx_peer_slot *slot = &h->peers[i];
 
-        if (h->peers[i].state != SLOT_FREE &&
-            h->peers[i].state != SLOT_FAILED)
+        if (slot->state != SLOT_FREE && slot->state != SLOT_FAILED)
             continue;
-        slot = &h->peers[i];
-        popopx_session_wipe(&slot->session);
-        memset(slot, 0, sizeof(*slot));
-        slot->node_id = node_id;
-        slot->role = (uint8_t)role;
-        slot->state = SLOT_HS;
-        if (h->own_cred_len) {
-            memcpy(slot->own_cred, h->own_cred, h->own_cred_len);
-            slot->own_cred_len = h->own_cred_len;
-        }
-        if (popopx_session_init(&slot->session,
-                                role == POPOPX_ROLE_INITIATOR
-                                    ? POPOPX_ROLE_INITIATOR
-                                    : POPOPX_ROLE_RESPONDER,
-                                &h->identity) != POPOPX_OK) {
-            slot->state = SLOT_FREE;
+        if (slot_arm(h, slot, node_id, role) != POPOPX_OK)
             return NULL;
-        }
-        if (popopx_router_route_add(&h->router, node_id, h->link, 1) !=
-            POPOPX_OK) {
-            popopx_session_wipe(&slot->session);
-            slot->state = SLOT_FREE;
-            return NULL;
-        }
         return slot;
     }
     return NULL;
@@ -266,6 +327,76 @@ static void handle_data(popopx *h, popopx_peer_slot *slot,
     push_pending(h, POPOPX_EVENT_MESSAGE, (size_t)(slot - h->peers));
 }
 
+static void send_rekey_reply(popopx *h, popopx_peer_slot *slot,
+                             uint64_t reply_seq, const uint8_t *ct,
+                             size_t ct_len)
+{
+    if (send_control_ex(h, slot->node_id, POPOPX_CTRL_REKEY,
+                        PECS_FRAME_FLAG_REKEY, reply_seq, ct,
+                        ct_len) != POPOPX_OK) {
+        popopx_session_rekey_abort(&slot->session);
+        return;
+    }
+    (void)popopx_session_rekey_commit(&slot->session);
+}
+
+static void handle_rekey_frame(popopx *h, popopx_peer_slot *slot,
+                               const popopx_d2d_frame *f, const uint8_t *frame)
+{
+    uint8_t aad[PECS_D2D_HEADER_SIZE];
+    size_t body_len;
+    int rc;
+
+    if (!slot || slot->state != SLOT_ACTIVE || !f->payload ||
+        f->payload_len < 1)
+        return;
+    body_len = (size_t)f->payload_len - 1;
+    memcpy(aad, frame, PECS_D2D_HEADER_SIZE);
+    aad[5] = 0;
+
+    if (slot->role == POPOPX_ROLE_RESPONDER &&
+        body_len == 32 + PECS_AEAD_TAG_LEN) {
+        uint8_t ct[64 + PECS_AEAD_TAG_LEN];
+        uint8_t reply_aad[PECS_D2D_HEADER_SIZE];
+        popopx_d2d_frame rf;
+        uint64_t reply_seq = 0;
+        size_t ct_len = 0;
+
+        /* The reply header cannot echo the start header, so build it from
+         * the next tx sequence before sealing. */
+        memset(&rf, 0, sizeof(rf));
+        rf.type = PECS_FRAME_CONTROL;
+        rf.flags = PECS_FRAME_FLAG_REKEY;
+        rf.ttl = PECS_MAX_TTL;
+        rf.src = h->router.self_id;
+        rf.dst = slot->node_id;
+        rf.seq = popopx_session_next_tx_seq(&slot->session);
+        rf.payload_len = (uint16_t)(1 + 64 + PECS_AEAD_TAG_LEN);
+        if (popopx_d2d_header_write(reply_aad, &rf) != PECS_D2D_HEADER_SIZE)
+            return;
+        reply_aad[5] = 0;
+
+        rc = popopx_session_rekey_respond(&slot->session, f->seq, aad,
+                                          sizeof(aad), reply_aad,
+                                          sizeof(reply_aad), f->payload + 1,
+                                          body_len, ct, sizeof(ct), &ct_len,
+                                          &reply_seq);
+        if (rc != POPOPX_OK) {
+            if (rc == POPOPX_ERR_AUTH || rc == POPOPX_ERR_CRYPTO)
+                slot_fail(h, slot);
+            return;
+        }
+        send_rekey_reply(h, slot, reply_seq, ct, ct_len);
+    } else if (slot->role == POPOPX_ROLE_INITIATOR &&
+               body_len == 64 + PECS_AEAD_TAG_LEN) {
+        rc = popopx_session_rekey_finish(&slot->session, f->seq, aad,
+                                         sizeof(aad), f->payload + 1,
+                                         body_len);
+        if (rc == POPOPX_ERR_AUTH || rc == POPOPX_ERR_CRYPTO)
+            slot_fail(h, slot);
+    }
+}
+
 static void handle_frame(popopx *h, const uint8_t *frame, size_t len)
 {
     popopx_d2d_frame f;
@@ -278,7 +409,11 @@ static void handle_frame(popopx *h, const uint8_t *frame, size_t len)
     if (f.type == PECS_FRAME_CONTROL) {
         if (f.payload_len < 1)
             return;
-        if (f.payload[0] == CTRL_HANDSHAKE) {
+        if (f.payload[0] == POPOPX_CTRL_REKEY) {
+            handle_rekey_frame(h, slot, &f, frame);
+            return;
+        }
+        if (f.payload[0] == POPOPX_CTRL_HANDSHAKE) {
             size_t plen = 0;
             int rc;
 
@@ -297,7 +432,7 @@ static void handle_frame(popopx *h, const uint8_t *frame, size_t len)
                 on_established(h, slot);
             else
                 drive_slot(h, slot);
-        } else if (f.payload[0] == CTRL_CREDENTIAL) {
+        } else if (f.payload[0] == POPOPX_CTRL_CREDENTIAL) {
             if (!slot || !popopx_session_established(&slot->session) ||
                 slot->cred_verified)
                 return;
@@ -344,6 +479,8 @@ int popopx_init(popopx *h, const popopx_config *cfg)
 
     if (!h || !cfg || !cfg->identity || cfg->link >= PECS_MAX_LINKS)
         return POPOPX_ERR_ARG;
+    if (cfg->session_timeout_ms && !cfg->time_ms)
+        return POPOPX_ERR_TIME;
     memset(h, 0, sizeof(*h));
     h->identity = *cfg->identity;
     h->transport = cfg->transport;
@@ -354,12 +491,25 @@ int popopx_init(popopx *h, const popopx_config *cfg)
     h->link = cfg->link;
     h->time = cfg->time;
     h->time_ctx = cfg->time_ctx;
+    h->session_timeout_ms = cfg->session_timeout_ms;
+    h->time_ms = cfg->time_ms;
+    h->time_ms_ctx = cfg->time_ms_ctx;
     if (cfg->trust_anchor) {
         memcpy(h->anchor, cfg->trust_anchor, sizeof(h->anchor));
         h->have_anchor = 1;
     }
     if (cfg->signer) {
+        uint8_t signer_pub[PECS_ED25519_PUB_LEN];
+
+        if (!cfg->signer->pubkey || !cfg->signer->sign)
+            return POPOPX_ERR_ARG;
         h->signer = cfg->signer;
+        rc = h->signer->pubkey(h->signer->ctx, signer_pub);
+        if (rc != POPOPX_OK)
+            return rc;
+        if (!popopx_ct_compare(signer_pub, h->identity.pub,
+                               PECS_ED25519_PUB_LEN))
+            return POPOPX_ERR_BINDING;
     } else {
         popopx_signer_software(&h->soft_signer, &h->identity);
         h->signer = &h->soft_signer;
@@ -370,22 +520,6 @@ int popopx_init(popopx *h, const popopx_config *cfg)
         rc = popopx_router_link_set(&h->router, h->link, hl_link_send, h);
         if (rc != POPOPX_OK)
             return rc;
-    }
-
-    if (h->storage && h->storage->read) {
-        size_t len = 0;
-        popopx_credential cred;
-
-        if (h->storage->read(h->storage->ctx, PECS_STORE_KEY_PAIR,
-                             h->own_cred, sizeof(h->own_cred),
-                             &len) == POPOPX_OK &&
-            len > 0 && len <= sizeof(h->own_cred) &&
-            popopx_credential_decode(&cred, h->own_cred, len) == POPOPX_OK &&
-            h->have_anchor &&
-            popopx_credential_verify(&cred, h->own_cred, len, h->anchor,
-                                     now_of(h)) == POPOPX_OK) {
-            h->own_cred_len = len;
-        }
     }
 
     if (h->storage && h->have_anchor) {
@@ -400,6 +534,20 @@ int popopx_init(popopx *h, const popopx_config *cfg)
         return POPOPX_ERR_NOTFOUND;
     }
 
+    /* Adopt the persisted credential only after the CRL is loaded so the
+     * unified gate (anchor, subject, window, revocation) vouches for it. */
+    if (h->storage && h->storage->read && h->have_anchor) {
+        size_t len = 0;
+
+        if (h->storage->read(h->storage->ctx, PECS_STORE_KEY_PAIR,
+                             h->own_cred, sizeof(h->own_cred),
+                             &len) == POPOPX_OK &&
+            len > 0 && len <= sizeof(h->own_cred) &&
+            popopx_authorization_check(h, h->own_cred, len,
+                                       h->identity.pub) == POPOPX_OK)
+            h->own_cred_len = len;
+    }
+
     popopx_pairing_init(&h->pairing);
     return POPOPX_OK;
 }
@@ -409,6 +557,7 @@ int popopx_connect(popopx *h, const uint8_t peer_pub[32],
 {
     popopx_peer_slot *slot;
     uint64_t node_id;
+    int rc;
 
     if (!h || !peer_pub || (cred_len && !cred_buf))
         return POPOPX_ERR_ARG;
@@ -416,6 +565,13 @@ int popopx_connect(popopx *h, const uint8_t peer_pub[32],
     slot = slot_by_node(h, node_id);
     if (slot && slot->state == SLOT_ACTIVE)
         return POPOPX_OK;
+    if (slot && slot->state == SLOT_FAILED) {
+        /* Re-arm the failed slot so the application can retry; the peer
+         * otherwise stays unusable until the device reboots. */
+        rc = slot_arm(h, slot, node_id, POPOPX_ROLE_INITIATOR);
+        if (rc != POPOPX_OK)
+            return rc;
+    }
     if (!slot) {
         slot = slot_alloc(h, node_id, POPOPX_ROLE_INITIATOR);
         if (!slot)
@@ -425,14 +581,10 @@ int popopx_connect(popopx *h, const uint8_t peer_pub[32],
         return POPOPX_ERR_STATE;
     memcpy(slot->ed_pub, peer_pub, PECS_ED25519_PUB_LEN);
     if (cred_buf) {
-        popopx_credential cred;
-
-        if (!h->have_anchor ||
-            popopx_credential_verify(&cred, cred_buf, cred_len, h->anchor,
-                                     now_of(h)) != POPOPX_OK ||
-            !popopx_ct_compare(cred.subject, h->identity.pub,
-                               PECS_ED25519_PUB_LEN))
-            return POPOPX_ERR_CREDENTIAL;
+        rc = popopx_authorization_check(h, cred_buf, cred_len,
+                                        h->identity.pub);
+        if (rc != POPOPX_OK)
+            return rc;
         memcpy(slot->own_cred, cred_buf, cred_len);
         slot->own_cred_len = cred_len;
     } else if (h->own_cred_len) {
@@ -527,10 +679,35 @@ int popopx_subscribe(popopx *h, const char *topic)
     return POPOPX_ERR_FULL;
 }
 
+/* Slot deadlines and route maintenance must run even when no frame arrives,
+ * so they live at poll entry instead of the frame path. */
+static void housekeeping(popopx *h)
+{
+    uint64_t now_ms;
+    size_t i;
+
+    if (!h->time_ms)
+        return;
+    now_ms = (uint64_t)h->time_ms(h->time_ms_ctx);
+    if (h->session_timeout_ms) {
+        for (i = 0; i < POPOPX_MAX_PEERS; i++) {
+            popopx_peer_slot *slot = &h->peers[i];
+
+            if (slot->state == SLOT_FREE || slot->state == SLOT_FAILED)
+                continue;
+            if (popopx_session_tick(&slot->session, now_ms) != POPOPX_OK)
+                slot_fail(h, slot);
+        }
+    }
+    if (h->router.n_links >= 2)
+        (void)popopx_router_advertise(&h->router, now_ms);
+}
+
 int popopx_poll(popopx *h, popopx_event *ev)
 {
     if (!h || !ev)
         return POPOPX_ERR_ARG;
+    housekeeping(h);
     memset(ev, 0, sizeof(*ev));
     ev->type = POPOPX_EVENT_NONE;
     for (;;) {
@@ -603,6 +780,100 @@ int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
     if (h->storage && h->storage->write)
         return h->storage->write(h->storage->ctx, PECS_STORE_KEY_PAIR,
                                  cred_buf, cred_len);
+    return POPOPX_OK;
+}
+
+int popopx_peer_state(popopx *h, const uint8_t peer_pub[32])
+{
+    popopx_peer_slot *slot;
+
+    if (!h || !peer_pub)
+        return POPOPX_ERR_ARG;
+    slot = slot_by_node(h, popopx_node_id(peer_pub));
+    if (!slot)
+        return POPOPX_PEER_FREE;
+    switch (slot->state) {
+    case SLOT_HS:
+        return POPOPX_PEER_HANDSHAKE;
+    case SLOT_WAIT_CRED:
+        return POPOPX_PEER_WAIT_CRED;
+    case SLOT_ACTIVE:
+        return POPOPX_PEER_ACTIVE;
+    case SLOT_FAILED:
+        return POPOPX_PEER_FAILED;
+    default:
+        return POPOPX_PEER_FREE;
+    }
+}
+
+int popopx_rekey(popopx *h)
+{
+    size_t i;
+    int started = 0;
+    int first_rc = POPOPX_ERR_NOTFOUND;
+
+    if (!h)
+        return POPOPX_ERR_ARG;
+    for (i = 0; i < POPOPX_MAX_PEERS; i++) {
+        popopx_peer_slot *slot = &h->peers[i];
+        uint8_t aad[PECS_D2D_HEADER_SIZE];
+        popopx_d2d_frame f;
+        uint8_t ct[32 + PECS_AEAD_TAG_LEN];
+        size_t ct_len = 0;
+        uint64_t seq = 0;
+        int rc;
+
+        if (slot->state != SLOT_ACTIVE || slot->role != POPOPX_ROLE_INITIATOR)
+            continue;
+        memset(&f, 0, sizeof(f));
+        f.type = PECS_FRAME_CONTROL;
+        f.flags = PECS_FRAME_FLAG_REKEY;
+        f.ttl = PECS_MAX_TTL;
+        f.src = h->router.self_id;
+        f.dst = slot->node_id;
+        f.seq = popopx_session_next_tx_seq(&slot->session);
+        f.payload_len = (uint16_t)(1 + 32 + PECS_AEAD_TAG_LEN);
+        if (popopx_d2d_header_write(aad, &f) != PECS_D2D_HEADER_SIZE)
+            return POPOPX_ERR_ARG;
+        aad[5] = 0;
+        rc = popopx_session_rekey_seal_start(&slot->session, aad, sizeof(aad),
+                                             ct, sizeof(ct), &ct_len, &seq);
+        if (rc != POPOPX_OK) {
+            if (rc == POPOPX_ERR_CRYPTO)
+                slot_fail(h, slot);
+            if (first_rc == POPOPX_ERR_NOTFOUND)
+                first_rc = rc;
+            continue;
+        }
+        if (send_control_ex(h, slot->node_id, POPOPX_CTRL_REKEY,
+                            PECS_FRAME_FLAG_REKEY, seq, ct,
+                            ct_len) != POPOPX_OK) {
+            popopx_session_rekey_abort(&slot->session);
+            if (first_rc == POPOPX_ERR_NOTFOUND)
+                first_rc = POPOPX_ERR_STATE;
+            continue;
+        }
+        started++;
+    }
+    return started ? POPOPX_OK : first_rc;
+}
+
+int popopx_stats(const popopx *h, popopx_stats_snapshot *out)
+{
+    size_t i;
+    uint32_t active = 0;
+
+    if (!h || !out)
+        return POPOPX_ERR_ARG;
+    for (i = 0; i < POPOPX_MAX_PEERS; i++) {
+        if (h->peers[i].state == SLOT_ACTIVE)
+            active++;
+    }
+    out->events_posted = h->stat_posted;
+    out->events_dropped = h->stat_dropped;
+    out->authz_denied = h->stat_authz_denied;
+    out->pending = (uint32_t)h->pending_count;
+    out->peers_active = active;
     return POPOPX_OK;
 }
 
