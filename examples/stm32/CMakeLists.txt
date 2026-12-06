@@ -102,6 +102,7 @@ target_compile_options(pecs_stm32_demo PRIVATE
 )
 
 target_link_options(pecs_stm32_demo PRIVATE
+    ${PECS_CPU_FLAGS}
     -T${PECS_LINKER_SCRIPT}
     -nostartfiles
     -specs=nano.specs

@@ -205,7 +205,7 @@ static void cswap(px_gf p[4], px_gf q[4], int b)
         sel25519(p[i], q[i], b);
 }
 
-void px_ed_pack(uint8_t *r, px_gf p[4])
+void px_ed_pack(uint8_t r[32], px_gf p[4])
 {
     px_gf tx, ty, zi;
 
@@ -216,7 +216,7 @@ void px_ed_pack(uint8_t *r, px_gf p[4])
     r[31] ^= (uint8_t)(par25519(tx) << 7);
 }
 
-void px_ed_scalarmult(px_gf p[4], px_gf q[4], const uint8_t *s)
+void px_ed_scalarmult(px_gf p[4], px_gf q[4], const uint8_t s[32])
 {
     int i;
 
@@ -233,7 +233,7 @@ void px_ed_scalarmult(px_gf p[4], px_gf q[4], const uint8_t *s)
     }
 }
 
-void px_ed_scalarbase(px_gf p[4], const uint8_t *s)
+void px_ed_scalarbase(px_gf p[4], const uint8_t s[32])
 {
     px_gf q[4];
 
