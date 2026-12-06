@@ -6,7 +6,7 @@ The SDK follows semantic versioning. The version is defined once in
 `include/popopx/pecs_config.h`:
 
 ```c
-#define PECS_VERSION_STRING "1.1.0"
+#define PECS_VERSION_STRING "1.1.1"
 ```
 
 The ESP-IDF component declares the same version in `idf_component.yml`.

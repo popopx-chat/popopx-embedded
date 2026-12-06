@@ -50,6 +50,48 @@ static void build_crl(popopx_crl *crl, uint32_t epoch, int64_t issued_at,
     entries[1].serial = 0; /* every serial of `banned` */
 }
 
+/* Storage shim that can inject CORRUPT/IO on individual keys. */
+typedef struct fault_store {
+    popopx_memstore mem;
+    popopx_storage base;
+    popopx_storage storage;
+    int crl_read_status;
+    int epoch_read_status;
+    int epoch_write_fail;
+} fault_store;
+
+static int fault_read(void *ctx, const char *key, uint8_t *buf, size_t cap,
+                      size_t *len)
+{
+    fault_store *fs = (fault_store *)ctx;
+
+    if (strcmp(key, PECS_STORE_KEY_CRL) == 0 && fs->crl_read_status)
+        return fs->crl_read_status;
+    if (strcmp(key, PECS_STORE_KEY_CRL_EPOCH) == 0 && fs->epoch_read_status)
+        return fs->epoch_read_status;
+    return fs->base.read(fs->base.ctx, key, buf, cap, len);
+}
+
+static int fault_write(void *ctx, const char *key, const uint8_t *buf,
+                       size_t len)
+{
+    fault_store *fs = (fault_store *)ctx;
+
+    if (strcmp(key, PECS_STORE_KEY_CRL_EPOCH) == 0 && fs->epoch_write_fail)
+        return POPOPX_ERR_IO;
+    return fs->base.write(fs->base.ctx, key, buf, len);
+}
+
+static void fault_store_init(fault_store *fs)
+{
+    memset(fs, 0, sizeof(*fs));
+    popopx_memstore_init(&fs->mem, &fs->base);
+    fs->storage.read = fault_read;
+    fs->storage.write = fault_write;
+    fs->storage.erase = fs->base.erase;
+    fs->storage.ctx = fs;
+}
+
 int main(void)
 {
     popopx_identity authority, victim, other, mallory;
@@ -207,6 +249,138 @@ int main(void)
         CHECK_INT(popopx_crl_load(&empty, authority.pub, 0, 0, 1, &parsed,
                                   &valid),
                   POPOPX_ERR_NOTFOUND);
+    }
+
+    /* v1.1.1: status-aware persistence and epoch rollback. */
+    {
+        fault_store fs;
+        uint8_t old_buf[PECS_CRL_MAX_SIZE];
+        size_t old_len = 0;
+
+        build_crl(&crl, 10, 1000, 0, &victim, 5, &other);
+        CHECK_INT(popopx_crl_sign(&crl, &signer, old_buf, sizeof(old_buf),
+                                  &old_len),
+                  POPOPX_OK);
+
+        fault_store_init(&fs);
+        CHECK_INT(popopx_crl_store(&fs.storage, authority.pub, crl_buf,
+                                   crl_len, 1100),
+                  POPOPX_OK);
+
+        /* An attacker-supplied older list must not displace the newer
+         * one, even though it verifies: the epoch gate catches it. */
+        CHECK_INT(fs.base.write(fs.base.ctx, PECS_STORE_KEY_CRL, old_buf,
+                                old_len),
+                  POPOPX_OK);
+        valid = 7;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 0,
+                                  &parsed, &valid),
+                  POPOPX_OK);
+        CHECK_INT(valid, 0);
+        valid = 7;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_ERR_VERSION);
+        CHECK_INT(valid, 0);
+
+        /* Restoring the newer list is accepted again. */
+        CHECK_INT(fs.base.write(fs.base.ctx, PECS_STORE_KEY_CRL, crl_buf,
+                                crl_len),
+                  POPOPX_OK);
+        valid = 0;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_OK);
+        CHECK_INT(valid, 1);
+        CHECK_INT(parsed.epoch, 11);
+
+        /* Corrupt persisted CRL: fail-open skips, fail-closed reports. */
+        fs.crl_read_status = POPOPX_ERR_CORRUPT;
+        valid = 7;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 0,
+                                  &parsed, &valid),
+                  POPOPX_OK);
+        CHECK_INT(valid, 0);
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_ERR_CORRUPT);
+        CHECK_INT(valid, 0);
+
+        /* I/O faults are fatal in both modes. */
+        fs.crl_read_status = POPOPX_ERR_IO;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 0,
+                                  &parsed, &valid),
+                  POPOPX_ERR_IO);
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_ERR_IO);
+        fs.crl_read_status = 0;
+
+        /* A corrupt epoch record poisons the load (fail-open skips). */
+        fs.epoch_read_status = POPOPX_ERR_CORRUPT;
+        valid = 7;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 0,
+                                  &parsed, &valid),
+                  POPOPX_OK);
+        CHECK_INT(valid, 0);
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_ERR_CORRUPT);
+        CHECK_INT(valid, 0);
+        fs.epoch_read_status = POPOPX_ERR_IO;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 0,
+                                  &parsed, &valid),
+                  POPOPX_ERR_IO);
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_ERR_IO);
+        fs.epoch_read_status = 0;
+
+        /* Store propagates a corrupt epoch instead of overwriting it. */
+        fs.epoch_read_status = POPOPX_ERR_CORRUPT;
+        CHECK_INT(popopx_crl_store(&fs.storage, authority.pub, old_buf,
+                                   old_len, 1100),
+                  POPOPX_ERR_CORRUPT);
+        fs.epoch_read_status = POPOPX_ERR_IO;
+        CHECK_INT(popopx_crl_store(&fs.storage, authority.pub, old_buf,
+                                   old_len, 1100),
+                  POPOPX_ERR_IO);
+        fs.epoch_read_status = 0;
+
+        /* A short epoch record is corruption, not absence. */
+        CHECK_INT(fs.base.write(fs.base.ctx, PECS_STORE_KEY_CRL_EPOCH,
+                                (const uint8_t *)"\x01", 1),
+                  POPOPX_OK);
+        CHECK_INT(popopx_crl_store(&fs.storage, authority.pub, old_buf,
+                                   old_len, 1100),
+                  POPOPX_ERR_CORRUPT);
+    }
+
+    /* NULL erase callback: a failed epoch write must not crash and must
+     * report the original error. */
+    {
+        fault_store fs;
+        uint8_t newer_buf[PECS_CRL_MAX_SIZE];
+        size_t newer_len = 0;
+
+        build_crl(&crl, 12, 1000, 0, &victim, 5, &other);
+        CHECK_INT(popopx_crl_sign(&crl, &signer, newer_buf,
+                                  sizeof(newer_buf), &newer_len),
+                  POPOPX_OK);
+        fault_store_init(&fs);
+        fs.storage.erase = NULL;
+        fs.epoch_write_fail = 1;
+        CHECK_INT(popopx_crl_store(&fs.storage, authority.pub, newer_buf,
+                                   newer_len, 1100),
+                  POPOPX_ERR_IO);
+        /* The CRL bytes landed but the epoch did not; recovery still
+         * validates the list itself. */
+        valid = 0;
+        CHECK_INT(popopx_crl_load(&fs.storage, authority.pub, 0, 1100, 1,
+                                  &parsed, &valid),
+                  POPOPX_OK);
+        CHECK_INT(valid, 1);
+        CHECK_INT(parsed.epoch, 12);
     }
 
     (void)mallory;

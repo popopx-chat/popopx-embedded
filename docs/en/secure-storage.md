@@ -44,7 +44,9 @@ Two honest caveats:
   secure element at boot. `popopx_deinit()` wipes the handle.
 - a signer used as the *device's own* key must expose the same public key
   as `cfg->identity`: pairing offers and the credential-subject checks in
-  `popopx_connect()` compare against `identity.pub`.
+  `popopx_connect()` compare against `identity.pub`. `popopx_init()`
+  enforces this with a constant-time comparison and fails with
+  `POPOPX_ERR_BINDING` on a mismatch.
 
 The signer is the right boundary for the **authority** keys: the fleet
 issuer, the pairing responder on the phone side, the CRL signer.
@@ -109,6 +111,32 @@ Then pass `&signer` as `popopx_config.signer` or as the issuer argument of
 every use of the signer. Keep the vendor calls blocking and on the same
 thread that invokes the SDK; the core takes no locks around signing.
 
+## Loading identity and signer together
+
+A device that boots from a secure element needs both halves of its key
+material from the same place. `popopx_identity_provider` pairs the two
+loaders so they cannot drift apart:
+
+```c
+typedef struct popopx_identity_provider {
+    int (*load)(void *ctx, popopx_identity *identity);
+    int (*signer)(void *ctx, popopx_signer *signer);
+    void *ctx;
+} popopx_identity_provider;
+
+int popopx_identity_provider_load(const popopx_identity_provider *provider,
+                                  popopx_identity *identity,
+                                  popopx_signer *signer);
+```
+
+The helper loads both values into temporary storage, calls the signer's
+`pubkey()` and compares it with `identity.pub` in constant time before
+copying anything out. A mismatch returns `POPOPX_ERR_BINDING` and leaves
+the outputs untouched; missing callbacks or outputs return
+`POPOPX_ERR_ARG`. `popopx_init()` performs the same binding check on
+`cfg->signer` versus `cfg->identity`, so a handle cannot present one
+identity while signing with another.
+
 ## Storage adapter
 
 The storage interface persists the pairing credential and the CRL:
@@ -116,18 +144,30 @@ The storage interface persists the pairing credential and the CRL:
 ```c
 typedef struct popopx_storage {
     int (*read)(void *ctx, const char *key, uint8_t *buf, size_t cap,
-                size_t *len);       /* POPOPX_ERR_NOTFOUND if absent     */
+                size_t *len);
     int (*write)(void *ctx, const char *key, const uint8_t *buf, size_t len);
-    int (*erase)(void *ctx, const char *key);
+    int (*erase)(void *ctx, const char *key);   /* may be NULL */
     void *ctx;
 } popopx_storage;
 ```
 
 Keys are the short strings `pair`, `crl` and `crl_epoch`; values are at
-most 193 bytes (credential) and 760 bytes (CRL). `read()` returns
-`POPOPX_ERR_BUFFER` when `cap` is too small and `POPOPX_ERR_NOTFOUND` for
-a missing key. Writes must be durable before returning: the CRL epoch
-protocol assumes a written list and epoch survive power loss.
+most 193 bytes (credential) and 760 bytes (CRL). The callback status codes
+are part of the contract:
+
+- `POPOPX_ERR_NOTFOUND` — the key does not exist;
+- `POPOPX_ERR_CORRUPT` — the key exists but its bytes fail an integrity or
+  length check;
+- `POPOPX_ERR_IO` — the backend itself failed (bus, flash, permission);
+- `POPOPX_ERR_BUFFER` — `cap` is too small.
+
+CORRUPT and IO must not be collapsed into NOTFOUND: the SDK treats missing,
+corrupt and physically failing storage differently, and `popopx_crl_load()`
+only degrades on the first two. Writes must be durable and atomic enough
+that a power loss leaves either the previous value or the new one: the CRL
+epoch protocol assumes a written list and epoch cannot disagree. `erase()`
+may be `NULL`; when present it returns OK / NOTFOUND / CORRUPT / IO, and
+erasing a corrupt record returns OK once the key is gone.
 
 `popopx_memstore` is the reference RAM backend:
 

@@ -43,15 +43,21 @@ persists two values under fixed storage keys:
 | `crl` | the raw signed list |
 | `crl_epoch` | the epoch of the stored list, 4 bytes LE |
 
-`popopx_crl_store()` verifies the list first, then compares its epoch with
-the stored one and rejects anything that did not increase with
-`POPOPX_ERR_VERSION` — a replayed old CRL cannot resurrect a revoked
-credential. The list is written before the epoch; if the epoch write fails
-the list write is erased so the pair cannot disagree.
+`popopx_crl_store()` verifies the list first, then reads the stored epoch
+and rejects anything that did not increase with `POPOPX_ERR_VERSION` — a
+replayed old CRL cannot resurrect a revoked credential. The list is written
+before the epoch; if the epoch write fails, the list is erased when an
+`erase` callback is available, and the original error is returned either
+way. A corrupt or unreadable epoch aborts the store (`POPOPX_ERR_CORRUPT` /
+`POPOPX_ERR_IO`) rather than overwriting state whose integrity is unknown.
 
-`popopx_crl_load()` reads `crl` and re-verifies it against the anchor on
-every boot, so a corrupted flash sector degrades exactly like a missing
-list.
+`popopx_crl_load()` reads `crl`, re-verifies it against the anchor on every
+boot, then compares its epoch with the persisted `crl_epoch`. A list older
+than the persisted epoch is a rollback and is never adopted. The storage
+status codes are distinct: a missing list is `POPOPX_ERR_NOTFOUND`,
+malformed bytes or a failed signature is `POPOPX_ERR_CORRUPT`, and a
+backend failure is `POPOPX_ERR_IO`. An I/O error is fatal in both fail-open
+and fail-closed modes; the other two degrade according to the table below.
 
 ## Freshness policy (ttl and issued_at)
 
@@ -79,7 +85,11 @@ and `fail_closed`:
 | condition | `fail_closed == 0` | `fail_closed == 1` |
 |-----------|--------------------|--------------------|
 | no list stored | init succeeds, `crl_valid = 0` | `POPOPX_ERR_NOTFOUND`, init fails |
-| list invalid or stale | init succeeds, `crl_valid = 0` | the verify error (`POPOPX_ERR_TIME`, `POPOPX_ERR_CREDENTIAL`), init fails |
+| list malformed, tampered or anchor mismatch | init succeeds, `crl_valid = 0` | `POPOPX_ERR_CORRUPT`, init fails |
+| list stale (`ttl_s` or `crl_max_age_s`) | init succeeds, `crl_valid = 0` | `POPOPX_ERR_TIME`, init fails |
+| persisted epoch corrupt | init succeeds, `crl_valid = 0` | `POPOPX_ERR_CORRUPT`, init fails |
+| list older than the persisted epoch | init succeeds, `crl_valid = 0` (rollback ignored) | `POPOPX_ERR_VERSION`, init fails |
+| storage I/O error | `POPOPX_ERR_IO`, init fails | `POPOPX_ERR_IO`, init fails |
 | valid list | init succeeds, `crl_valid = 1` | same |
 | no storage or no anchor | init succeeds | `POPOPX_ERR_NOTFOUND`, init fails |
 
@@ -103,6 +113,22 @@ if (popopx_crl_contains(&crl, &cred))
 serial-0 wildcard. It is a pure predicate: it does not verify the list, so
 verify first (or use a list loaded by `popopx_init()`).
 
+At the high level there is a single entry point that performs every check,
+including containment:
+
+```c
+popopx_credential authorized;
+int rc = popopx_authorization_check(&h, cred_buf, cred_len, peer_pub,
+                                    PECS_CAP_MESSAGE, &authorized);
+```
+
+The handle verifies the credential against its pinned anchor, binds the
+subject to `peer_pub`, applies the local capability policy, and rejects the
+credential with `POPOPX_ERR_AUTH` when it appears in the loaded CRL. When
+no verified list is available and `fail_closed` is set, the call fails with
+`POPOPX_ERR_NOTFOUND` instead of authorizing unchecked. The peer handshake
+uses this same gate, so a revoked device cannot reach `PEER_UP`.
+
 ## Interaction with the two-layer permission model
 
 Authorization has two layers: the credential's capability bits (layer 1,
@@ -115,12 +141,12 @@ The intended order of checks for a peer credential is therefore
 2. `popopx_crl_contains()` — not revoked;
 3. `popopx_credential_permits()` — required bits survive the local policy.
 
-The high-level handle implements steps 1 and 3 for the `PECS_CAP_MESSAGE`
-bit when it accepts a peer. The loaded list is exposed on the public
-handle as `h.crl` / `h.crl_valid`; the application must call
-`popopx_crl_contains()` itself before treating a session as authorized —
-documented, not hidden. Distributing the list (over the air, at
-provisioning, or with a management frame) is likewise application work.
+The high-level handle implements all three steps for the `PECS_CAP_MESSAGE`
+bit when it accepts a peer, and exposes the same gate to applications as
+`popopx_authorization_check()`. The loaded list remains inspectable on the
+public handle as `h.crl` / `h.crl_valid`, but callers no longer have to
+remember a separate containment call. Distributing the list (over the air,
+at provisioning, or with a management frame) is still application work.
 
 ## Shipping status
 

@@ -145,6 +145,70 @@ int main(void)
         CHECK_INT(again.state, POPOPX_PAIR_FAILED);
     }
 
+    /* Replaying a completed exchange must not move the state. */
+    CHECK_INT(popopx_pairing_complete(&device_pair, phone.pub, cred_buf,
+                                      cred_len, 0),
+              POPOPX_ERR_STATE);
+    CHECK_INT(device_pair.state, POPOPX_PAIR_ACTIVE);
+
+    /* A credential bound to another device's offer cannot complete. */
+    {
+        popopx_identity device2;
+        popopx_signer device2_signer;
+        popopx_pairing pair2;
+
+        make_identity(&device2, 0x20);
+        popopx_signer_software(&device2_signer, &device2);
+        popopx_pairing_init(&pair2);
+        CHECK_INT(popopx_pairing_begin(&pair2, &device2_signer, nonce, 0, 0,
+                                       offer_uri, sizeof(offer_uri)),
+                  POPOPX_OK);
+        CHECK_INT(popopx_pairing_complete(&pair2, phone.pub, cred_buf,
+                                          cred_len, 0),
+                  POPOPX_ERR_CREDENTIAL);
+        CHECK_INT(pair2.state, POPOPX_PAIR_FAILED);
+    }
+
+    /* An expired offer is rejected and poisons the session. */
+    {
+        popopx_pairing expired;
+        popopx_pair_offer gone;
+
+        CHECK_INT(popopx_pair_offer_create(&gone, &device_signer, nonce, 100,
+                                           offer_buf),
+                  POPOPX_OK);
+        popopx_pairing_init(&expired);
+        CHECK_INT(popopx_pairing_accept(&expired, &gone, 101),
+                  POPOPX_ERR_TIME);
+        CHECK_INT(expired.state, POPOPX_PAIR_FAILED);
+    }
+
+    /* Accept cannot be replayed within a session. */
+    {
+        popopx_pairing phone_pair;
+        popopx_pair_offer fresh;
+
+        CHECK_INT(popopx_pair_offer_create(&fresh, &device_signer, nonce, 0,
+                                           offer_buf),
+                  POPOPX_OK);
+        popopx_pairing_init(&phone_pair);
+        CHECK_INT(popopx_pairing_accept(&phone_pair, &fresh, 0), POPOPX_OK);
+        CHECK_INT(popopx_pairing_accept(&phone_pair, &fresh, 0),
+                  POPOPX_ERR_STATE);
+    }
+
+    /* NULL-nonce offers must not repeat: the PAL RNG advances. */
+    {
+        popopx_pair_offer a, b;
+        uint8_t abuf[PECS_PAIR_OFFER_LEN], bbuf[PECS_PAIR_OFFER_LEN];
+
+        CHECK_INT(popopx_pair_offer_create(&a, &device_signer, NULL, 0, abuf),
+                  POPOPX_OK);
+        CHECK_INT(popopx_pair_offer_create(&b, &device_signer, NULL, 0, bbuf),
+                  POPOPX_OK);
+        CHECK(memcmp(a.nonce, b.nonce, PECS_PAIR_NONCE_LEN) != 0);
+    }
+
     /* Responding for the wrong subject is refused before signing. */
     {
         popopx_pairing phone_pair;

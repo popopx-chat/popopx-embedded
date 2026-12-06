@@ -15,10 +15,12 @@ in which relays forward ciphertext they cannot read.
 - Docs: [`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
   site route map: [`docs/DOCS-MAP.md`](docs/DOCS-MAP.md)
 - License: MIT
-- Status: v1.1.0 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
+- Status: v1.1.1 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
   Phase 2 (signed OTA, provisioning, ESP-IDF component, STM32 package, CI,
   bilingual docs), Phase 3 (high-level API, dynamic QR pairing, CRL
-  revocation, hardware signer abstraction, Zephyr nRF52 and RP2040 examples)
+  revocation, hardware signer abstraction, Zephyr nRF52 and RP2040
+  examples), Phase 3.1 (authorization gate with CRL closure, identity
+  binding, CRL anti-rollback, time trust, delegation chains)
 
 ## Features
 
@@ -227,10 +229,11 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
 - 文档：[`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
   站点路由表：[`docs/DOCS-MAP.md`](docs/DOCS-MAP.md)
 - 许可证：MIT
-- 状态：v1.1.0 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
+- 状态：v1.1.1 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
   Phase 2（签名 OTA、产线配对、ESP-IDF 组件、STM32 接入包、CI、双语文档）、
   Phase 3（高层 API、动态二维码配对、CRL 撤销、硬件签名抽象、Zephyr nRF52
-  与 RP2040 样例）
+  与 RP2040 样例）、Phase 3.1（含 CRL 闭环的授权入口、身份绑定、CRL 防
+  回滚、时间信任、委托链）
 
 ## 特性
 

@@ -38,7 +38,8 @@ Flash，或 MCU 上受保护的分区）保存私钥并在内部完成签名；S
   派生。`popopx_deinit()` 会擦除句柄。
 - 作为**设备自身**密钥使用的签名器，必须暴露与 `cfg->identity` 相同的
   公钥：配对 offer 与 `popopx_connect()` 中的凭证 subject 检查都会与
-  `identity.pub` 比对。
+  `identity.pub` 比对。`popopx_init()` 会用常数时间比较强制这一点，
+  不匹配时以 `POPOPX_ERR_BINDING` 失败。
 
 签名器更适合守**授权方**密钥：设备群的发行方、手机侧的配对响应方、
 CRL 签名方。
@@ -101,6 +102,29 @@ popopx_signer signer = { se_pubkey, se_sign, &se };
 并必须比签名器的每次使用存活更久。请让厂商调用保持阻塞、且与调用 SDK
 的线程相同；核心在签名前后不加锁。
 
+## 一并加载身份与签名器
+
+从安全元件启动的设备需要从同一处取得密钥材料的两个部分。
+`popopx_identity_provider` 把两个加载器成对绑定，避免二者漂移：
+
+```c
+typedef struct popopx_identity_provider {
+    int (*load)(void *ctx, popopx_identity *identity);
+    int (*signer)(void *ctx, popopx_signer *signer);
+    void *ctx;
+} popopx_identity_provider;
+
+int popopx_identity_provider_load(const popopx_identity_provider *provider,
+                                  popopx_identity *identity,
+                                  popopx_signer *signer);
+```
+
+该辅助函数先把两者读入临时存储，调用签名器的 `pubkey()` 并在复制输出
+之前用常数时间与 `identity.pub` 比较。不匹配返回 `POPOPX_ERR_BINDING`
+且不触碰输出；回调或输出缺失返回 `POPOPX_ERR_ARG`。`popopx_init()` 对
+`cfg->signer` 与 `cfg->identity` 执行同样的绑定检查，因此句柄无法以
+一个身份示人却用另一个身份签名。
+
 ## 存储适配器
 
 存储接口持久化配对凭证与 CRL：
@@ -108,17 +132,26 @@ popopx_signer signer = { se_pubkey, se_sign, &se };
 ```c
 typedef struct popopx_storage {
     int (*read)(void *ctx, const char *key, uint8_t *buf, size_t cap,
-                size_t *len);       /* POPOPX_ERR_NOTFOUND if absent     */
+                size_t *len);
     int (*write)(void *ctx, const char *key, const uint8_t *buf, size_t len);
-    int (*erase)(void *ctx, const char *key);
+    int (*erase)(void *ctx, const char *key);   /* 可为 NULL */
     void *ctx;
 } popopx_storage;
 ```
 
 键是短字符串 `pair`、`crl` 与 `crl_epoch`；值最长分别为 193 字节
-（凭证）与 760 字节（CRL）。`read()` 在 `cap` 不足时返回
-`POPOPX_ERR_BUFFER`，键不存在时返回 `POPOPX_ERR_NOTFOUND`。写入必须在
-返回前落盘持久：CRL epoch 协议假定已写入的列表与 epoch 能熬过掉电。
+（凭证）与 760 字节（CRL）。回调状态码是契约的一部分：
+
+- `POPOPX_ERR_NOTFOUND` —— 键不存在；
+- `POPOPX_ERR_CORRUPT` —— 键存在，但字节未通过完整性或长度检查；
+- `POPOPX_ERR_IO` —— 后端本身故障（总线、Flash、权限）；
+- `POPOPX_ERR_BUFFER` —— `cap` 不足。
+
+CORRUPT 与 IO 不得与 NOTFOUND 混为一谈：SDK 对缺失、损坏与物理故障的
+存储区别对待，`popopx_crl_load()` 只对前两者降级。写入必须足够持久且
+原子，使掉电后只会留下旧值或新值：CRL epoch 协议假定已写入的列表与
+epoch 不会互相矛盾。`erase()` 可以为 `NULL`；存在时返回 OK / NOTFOUND /
+CORRUPT / IO，擦除损坏记录在键消失后返回 OK。
 
 `popopx_memstore` 是参考 RAM 后端：
 

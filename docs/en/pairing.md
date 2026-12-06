@@ -84,6 +84,14 @@ Every failure latches `FAILED`; a retry starts with `popopx_pairing_begin()`
 or `popopx_pairing_accept()` again. A new pairing run replaces the stored
 credential.
 
+Wrong-state calls are rejected with `POPOPX_ERR_STATE` and leave the state
+unchanged: a second `popopx_pairing_complete()` on an `ACTIVE` session, a
+second `popopx_pairing_respond()`, or a `begin()` that interrupts an open
+`OFFERED` run all fail without advancing. Accepting a captured offer after
+its `not_after` fails with `POPOPX_ERR_TIME` and latches `FAILED`, so an old
+URI cannot restart a session. When no nonce is supplied, each offer still
+gets a fresh one from PAL entropy — two sessions never share a nonce.
+
 ## Bearer contract
 
 The pairing exchange only moves short text URIs, so the bearer is two

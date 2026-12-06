@@ -5,7 +5,7 @@
 SDK 遵循语义化版本。版本只在 `include/popopx/pecs_config.h` 中定义一次：
 
 ```c
-#define PECS_VERSION_STRING "1.1.0"
+#define PECS_VERSION_STRING "1.1.1"
 ```
 
 ESP-IDF 组件在 `idf_component.yml` 中声明同一版本号。

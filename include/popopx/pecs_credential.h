@@ -93,6 +93,25 @@ int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
                              size_t len, const uint8_t trust_anchor[32],
                              int64_t now_s);
 
+/* Borrowed wire slice for one credential of a delegation chain. */
+typedef struct popopx_credential_ref {
+    const uint8_t *buf;
+    size_t len;
+} popopx_credential_ref;
+
+/* Verify a root-first delegation chain. chain[0] must be issued by
+ * trust_anchor; chain[chain_len - 1] is the leaf. Every hop after the root
+ * must be signed by the previous credential's subject, may only narrow
+ * capabilities (CREDENTIAL on escalation) and may only narrow validity
+ * (TIME when a child window escapes its parent). The leaf credential is
+ * written to *leaf on success. Time policy is evaluated literally, exactly
+ * as in popopx_credential_verify(). */
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const popopx_credential_ref *chain,
+                                   size_t chain_len,
+                                   const uint8_t trust_anchor[32],
+                                   int64_t now_s);
+
 /* Capability test at the credential layer: returns 1 if all bits in cap are
  * granted. */
 int popopx_credential_has_cap(const popopx_credential *cred, uint16_t cap);

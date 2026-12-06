@@ -23,7 +23,7 @@ traffic:
 
 | Item | State |
 |------|-------|
-| Version | 1.1.0 |
+| Version | 1.1.1 |
 | License | MIT |
 | Host CI | Release + ASan/UBSan CTest (14 entries), constants check, docs parity, packaging |
 | ESP32 | ESP-IDF component (`popopx/pecs`) + ESP32-S3 thermostat firmware |

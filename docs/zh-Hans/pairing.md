@@ -77,6 +77,14 @@ typedef enum popopx_pair_state {
 任何失败都会锁定为 `FAILED`；重试需重新调用 `popopx_pairing_begin()`
 或 `popopx_pairing_accept()`。新的一轮配对会替换已存储的凭证。
 
+状态不符的调用以 `POPOPX_ERR_STATE` 拒绝且不推进也不重置状态机：对已
+`ACTIVE` 的会话再次调用 `popopx_pairing_complete()`、第二次
+`popopx_pairing_respond()`、或在 `OFFERED` 未结束时再次 `begin()`，都会
+失败而状态保持不变。`not_after` 已过的截获 offer 被接受时以
+`POPOPX_ERR_TIME` 失败并锁定 `FAILED`，旧 URI 无法重启会话。未提供
+nonce 时，每份 offer 仍会从 PAL 熵获得新的 nonce —— 两轮会话不会共享
+nonce。
+
 ## 承载契约
 
 配对交换只搬运短文本 URI，因此承载只有两个函数 —— 一个渲染器和一个读取器：

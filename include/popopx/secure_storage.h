@@ -42,6 +42,25 @@ void popopx_signer_software(popopx_signer *signer,
 int popopx_signer_sign_checked(const popopx_signer *signer, const void *msg,
                                size_t len, uint8_t sig[PECS_ED25519_SIG_LEN]);
 
+/* Hardware boundary for the node identity. Implementations load the public
+ * identity and expose a signer whose private key never enters the host.
+ * The public keys MUST agree; the SDK checks them in constant time before
+ * a handle is built. */
+typedef struct popopx_identity_provider {
+    /* Fill identity (public key and, for software-backed ports, the seed). */
+    int (*load)(void *ctx, popopx_identity *identity);
+    /* Fill signer with a vtable over the same key material. */
+    int (*signer)(void *ctx, popopx_signer *signer);
+    void *ctx;
+} popopx_identity_provider;
+
+/* Resolve a provider into identity + signer. Returns POPOPX_ERR_ARG when a
+ * callback or output is missing, POPOPX_ERR_BINDING when signer->pubkey()
+ * does not match identity->pub, and otherwise the callback's status. */
+int popopx_identity_provider_load(const popopx_identity_provider *provider,
+                                  popopx_identity *identity,
+                                  popopx_signer *signer);
+
 #ifdef __cplusplus
 }
 #endif

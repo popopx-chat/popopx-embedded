@@ -18,13 +18,32 @@
 extern "C" {
 #endif
 
+/* Status contract shared by the callbacks below:
+ *
+ *   POPOPX_OK            success
+ *   POPOPX_ERR_NOTFOUND  the key does not exist
+ *   POPOPX_ERR_CORRUPT   bytes exist but fail the adapter's integrity check
+ *                        (torn write, bad CRC, undecodable record)
+ *   POPOPX_ERR_IO        the medium or backend failed; state is unknown
+ *   POPOPX_ERR_BUFFER    read only: cap is too small for the stored value
+ *
+ * CORRUPT and IO must not be collapsed into NOTFOUND. The SDK treats a
+ * missing key (safe default), a corrupt record (attacker or torn write)
+ * and a dead backend (retry/diagnose) as distinct trust states.
+ */
 typedef struct popopx_storage {
-    /* Read a value. Returns POPOPX_OK and sets *len; POPOPX_ERR_NOTFOUND
-     * when the key does not exist; POPOPX_ERR_BUFFER when cap is too small. */
+    /* Read a value: OK / NOTFOUND / CORRUPT / IO / BUFFER. On OK, *len is
+     * the value length and must not exceed cap. Contents accessed through a
+     * failed read are undefined. */
     int (*read)(void *ctx, const char *key, uint8_t *buf, size_t cap,
                 size_t *len);
-    /* Write/replace a value. Returns POPOPX_OK on success. */
+    /* Write or replace a value atomically: OK / IO / FULL. A failed write
+     * must leave the previous value (if any) intact and readable. */
     int (*write)(void *ctx, const char *key, const uint8_t *buf, size_t len);
+    /* Remove a key. May be NULL: callers must not invoke it then. When
+     * present: OK, NOTFOUND (already absent), CORRUPT (record unusable but
+     * removal may still succeed), or IO. Erasing a corrupt record returns
+     * OK once the key is gone. */
     int (*erase)(void *ctx, const char *key);
     void *ctx;
 } popopx_storage;

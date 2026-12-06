@@ -79,10 +79,28 @@ parent while enforcing attenuation at issue time:
 
 The child is then signed through the signer vtable exactly like
 `popopx_credential_issue_signed()`, so the parent's private key can live in
-a secure element (see [Secure storage](secure-storage.md)). The child is
-always a normal credential: the parent's signature is not carried on the
-wire, so a verifier trusts the child because its issuer is the anchor, not
-because of a chain.
+a secure element (see [Secure storage](secure-storage.md)).
+
+A delegated credential can be verified on its own against its immediate
+issuer, or as part of a root-first chain:
+
+```c
+popopx_credential_ref chain[3] = {
+    { root_buf, root_len }, { mid_buf, mid_len }, { leaf_buf, leaf_len }
+};
+popopx_credential leaf;
+int rc = popopx_credential_verify_chain(&leaf, chain, 3, anchor_pub, now_unix);
+```
+
+`popopx_credential_verify_chain()` verifies `chain[0]` against the anchor
+with the same rules as `popopx_credential_verify()`, then walks every hop:
+the next credential must be issued by the previous subject (constant-time
+compare, `POPOPX_ERR_CREDENTIAL`), its capabilities must stay a subset
+(`POPOPX_ERR_CREDENTIAL`), and its validity window must stay inside the
+parent's (`POPOPX_ERR_TIME`). The last element must be the leaf; on success
+the decoded leaf is written to `*leaf`. A chain that skips, reorders or
+replays a hop fails; attenuation is re-checked at verification time so a
+delegate cannot widen what the root granted even if it signs directly.
 
 ## Two-layer permission model
 

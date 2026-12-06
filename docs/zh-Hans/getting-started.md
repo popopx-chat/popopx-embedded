@@ -81,5 +81,5 @@ CMSIS 头文件。见 [STM32 平台](platforms/stm32.md)。
 
 ```sh
 sh scripts/package-release.sh
-# -> dist/pecs-sdk-1.1.0.tar.gz、.zip、SHA256SUMS、release-manifest.json
+# -> dist/pecs-sdk-1.1.1.tar.gz、.zip、SHA256SUMS、release-manifest.json
 ```

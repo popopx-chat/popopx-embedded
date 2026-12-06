@@ -206,6 +206,71 @@ int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
     return POPOPX_OK;
 }
 
+static int verify_child(popopx_credential *cred, const uint8_t *buf,
+                        size_t len, const popopx_credential *parent,
+                        int64_t now_s)
+{
+    int rc = popopx_credential_decode(cred, buf, len);
+
+    if (rc != POPOPX_OK)
+        return rc;
+    if (!popopx_ct_compare(cred->issuer, parent->subject, 32))
+        return POPOPX_ERR_CREDENTIAL;
+    if (cred->flags & PECS_CRED_FLAG_SELF_ISSUED) {
+        if (!popopx_ct_compare(cred->issuer, cred->subject, 32))
+            return POPOPX_ERR_CREDENTIAL;
+    } else if (popopx_ct_compare(cred->issuer, cred->subject, 32)) {
+        return POPOPX_ERR_CREDENTIAL;
+    }
+    if (popopx_ed25519_verify(parent->subject, buf, encoded_prefix_len(cred),
+                              cred->signature) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
+    if (cred->capabilities & (uint16_t)~parent->capabilities)
+        return POPOPX_ERR_CREDENTIAL;
+    if (cred->not_before < parent->not_before)
+        return POPOPX_ERR_TIME;
+    if (parent->not_after != 0 &&
+        (cred->not_after == 0 || cred->not_after > parent->not_after))
+        return POPOPX_ERR_TIME;
+    if (now_s < cred->not_before)
+        return POPOPX_ERR_TIME;
+    if (cred->not_after != 0 && now_s > cred->not_after)
+        return POPOPX_ERR_TIME;
+    return POPOPX_OK;
+}
+
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const popopx_credential_ref *chain,
+                                   size_t chain_len,
+                                   const uint8_t trust_anchor[32],
+                                   int64_t now_s)
+{
+    popopx_credential current;
+    size_t i;
+    int rc;
+
+    if (!leaf || !chain || !trust_anchor || chain_len == 0)
+        return POPOPX_ERR_ARG;
+    for (i = 0; i < chain_len; i++) {
+        if (!chain[i].buf || chain[i].len == 0)
+            return POPOPX_ERR_ARG;
+    }
+    rc = popopx_credential_verify(&current, chain[0].buf, chain[0].len,
+                                  trust_anchor, now_s);
+    if (rc != POPOPX_OK)
+        return rc;
+    for (i = 1; i < chain_len; i++) {
+        popopx_credential next;
+
+        rc = verify_child(&next, chain[i].buf, chain[i].len, &current, now_s);
+        if (rc != POPOPX_OK)
+            return rc;
+        current = next;
+    }
+    *leaf = current;
+    return POPOPX_OK;
+}
+
 int popopx_credential_has_cap(const popopx_credential *cred, uint16_t cap)
 {
     if (!cred)

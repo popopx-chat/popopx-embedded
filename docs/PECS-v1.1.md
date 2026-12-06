@@ -1,7 +1,7 @@
 # PECS v1.1 — Popopx Embedded Communication Standard
 
 Status: **stable**. Normative delta on PECS v1.0.
-Reference implementation: this repository (MIT), SDK version `1.1.0`.
+Reference implementation: this repository (MIT), SDK version `1.1.1`.
 `docs/PECS-v1.0.md` stays normative for everything this delta does not
 change; where the two disagree, this document wins.
 
@@ -20,9 +20,16 @@ high-level pub/sub API (§7). These elements are frozen from v1.0 and
 | bind packet | 97 bytes, magic `0xb7`, label `POPOPX-PECS-BIND-v1`, signed 96 |
 | replay window | 64 frames, one u64 bitmap |
 
-`PECS_VERSION_STRING` is `"1.1.0"` (major/minor/patch `1/1/0`); CMake declares
-`project(pecs VERSION 1.1.0)`. The **D2D wire version remains 1**: no version
+`PECS_VERSION_STRING` is `"1.1.1"` (major/minor/patch `1/1/1`); CMake declares
+`project(pecs VERSION 1.1.1)`. The **D2D wire version remains 1**: no version
 byte is bumped and no negotiation exists that could downgrade.
+
+Patch releases within v1.1 (1.1.1) add APIs and error codes but no wire
+change: `POPOPX_ERR_CORRUPT` (`-18`) and `POPOPX_ERR_IO` (`-19`) join the
+error space; `popopx_authorization_check()`, `popopx_stats()`,
+`popopx_credential_verify_chain()` and `popopx_identity_provider_load()`
+are additive. The normative storage-status and CRL-rollback rules live in
+§5 and §6.
 
 ### Compatibility matrix
 
@@ -44,7 +51,7 @@ whatever issuer the blob named must pass a pinned anchor instead.
 ## 2. Constants registry
 
 `generated/pecs_constants.json` (schema `"popopx-pecs-constants/1"`,
-`sdk_version` `"1.1.0"`, `wire_version` 1) is the **cross-language source of
+`sdk_version` `"1.1.1"`, `wire_version` 1) is the **cross-language source of
 truth** for wire constants. `python3 scripts/gen_constants.py --check` is a
 CI gate (`.github/workflows/ci.yml`) that fails when any generated artifact is
 stale: `core/sha256_tables.h`, `core/sha512_tables.h`,
@@ -117,9 +124,19 @@ before emitting bytes:
 
 (The `ERR_*` names abbreviate `POPOPX_ERR_*`.) The child's issuer is the
 signing key — the parent's subject, not the root — and SELF_ISSUED is
-recomputed from `issuer == subject`. A chain MUST be walked by the
-application: each hop verified against the previous issuer, the first against
-the anchor. Verifying a child directly against the anchor fails by design.
+recomputed from `issuer == subject`. Verifying a child directly against the
+anchor fails by design.
+
+`popopx_credential_verify_chain(leaf, chain, count, anchor, now_s)` walks a
+root-first array of `popopx_credential_ref {buf, len}`: `chain[0]` is
+verified against the anchor with the §3 rules, then every hop must be
+issued by the previous hop's subject (constant-time, else `ERR_CREDENTIAL`),
+carry a capability subset (else `ERR_CREDENTIAL`) and keep its validity
+window inside the parent's (else `ERR_TIME`). The last element is the leaf;
+on success the decoded leaf is written to `*leaf`. Skipped, reordered or
+replayed hops fail, and attenuation is re-checked at verification time, so
+a delegated signer cannot widen what the root granted even when it signs
+directly.
 
 ### 3.3 Two-layer authorization
 
@@ -181,8 +198,11 @@ IDLE --begin/accept--> OFFERED --respond--> RESPONDED --complete--> ACTIVE
 
 `IDLE = 0`, `OFFERED = 1`, `RESPONDED = 2`, `ACTIVE = 3`, `FAILED = 4`.
 `begin`/`accept` are legal only in IDLE or FAILED, `respond` only in OFFERED,
-`complete` only in OFFERED or RESPONDED; anything else is `ERR_STATE`. Any
-failure inside those calls moves pairing to FAILED before returning, and
+`complete` only in OFFERED or RESPONDED; anything else is `ERR_STATE` and
+leaves the state unchanged — a second `complete` on ACTIVE, a second
+`respond`, or a `begin` interrupting an open OFFERED run cannot reset a
+session. A failure *after* the state guard (bad signature, expired offer,
+binding mismatch, I/O) moves pairing to FAILED before returning, and
 `popopx_pairing_fail` forces FAILED; only `begin`/`accept` leave FAILED. The
 device calls `begin` then `complete`; the phone calls `accept` then
 `respond`; each side owns its own `popopx_pairing` object.
@@ -264,21 +284,29 @@ entry serial is 0 or equals `cred.serial`.
 | `PECS_STORE_KEY_CRL_EPOCH` = `"crl_epoch"` | 4-byte LE u32 epoch |
 
 `popopx_crl_store` verifies first (`max_age_s = 0`; staleness is a read-time
-policy), reads the stored epoch, and rejects the update with `ERR_VERSION`
-unless `new_epoch > stored_epoch`, so a replayed list cannot overwrite a
-newer one, even across reboots. It writes the list then the epoch, erasing
-the list if the epoch write fails. A missing or corrupt epoch record reads as
-0, which makes **epoch 0 unusable**: issuers MUST start at epoch 1.
+policy), then reads the stored epoch. A missing epoch record reads as 0,
+which makes **epoch 0 unusable**: issuers MUST start at epoch 1. A corrupt
+record (length ≠ 4) is `ERR_CORRUPT` and a backend failure is `ERR_IO`; the
+store aborts with that error rather than overwriting state of unknown
+integrity. An update whose epoch did not increase is rejected with
+`ERR_VERSION`, so a replayed list cannot overwrite a newer one, even across
+reboots. It writes the list then the epoch; if the epoch write fails, the
+list is erased when the adapter provides an `erase` callback, and the
+original error is returned either way.
 
-`popopx_crl_load` sets `*valid = 1` only for a verified list. With
-`fail_closed != 0`, a missing list returns `ERR_NOTFOUND` and a stale or
-invalid list returns the verify error; with `fail_closed == 0` both collapse
-to `POPOPX_OK` with `*valid = 0` (fail-open). `popopx_init` applies the same
-policy at boot (and returns `ERR_NOTFOUND` when `fail_closed` is set without
-storage or anchor). Nodes with storage SHOULD run fail-closed with a non-zero
-`crl_max_age_s`; clockless nodes accept that time freshness is unenforceable
-locally. The CRL signature has **no label prefix**: domain separation relies
-on the `PR` magic at offset 0 and the strict parse.
+`popopx_crl_load` keeps the storage statuses distinct: a missing list is
+`ERR_NOTFOUND`, malformed bytes or a failed signature/anchor check is
+`ERR_CORRUPT`, and a backend failure is `ERR_IO`. **I/O is fatal in both
+modes.** With `fail_closed != 0`: NOTFOUND → `ERR_NOTFOUND`, corrupt or
+invalid → `ERR_CORRUPT`, stale → `ERR_TIME`, corrupt epoch → `ERR_CORRUPT`,
+and a list older than the persisted epoch (rollback) → `ERR_VERSION`. With
+`fail_closed == 0` every one of those except I/O yields `POPOPX_OK` with
+`*valid = 0`; a rollback is ignored, never adopted. `popopx_init` applies
+the same policy at boot (and returns `ERR_NOTFOUND` when `fail_closed` is
+set without storage or anchor). Nodes with storage SHOULD run fail-closed
+with a non-zero `crl_max_age_s`; clockless nodes accept that time freshness
+is unenforceable locally. The CRL signature has **no label prefix**: domain
+separation relies on the `PR` magic at offset 0 and the strict parse.
 
 ## 6. Secure key storage
 
@@ -305,6 +333,16 @@ SDK touches a private key **for credential, CRL and offer signatures**.
 Session static keys stay derived from `popopx_config.identity` (v1.0 §6); a
 hardware signer does not move the Noise static key in v1.1.
 
+`popopx_init` enforces key unity: when `cfg->signer` is set it calls the
+signer's `pubkey()` and compares it with `identity.pub` in constant time,
+failing with `ERR_BINDING` on a mismatch, so a handle cannot present one
+identity while signing with another. A secure-element boot path SHOULD use
+`popopx_identity_provider {load, signer, ctx}` with
+`popopx_identity_provider_load(provider, identity, signer)`, which loads
+both halves into temporaries, performs the same constant-time check and
+only then writes its outputs (`ERR_BINDING` on mismatch, `ERR_ARG` for
+missing callbacks or outputs).
+
 ## 7. High-level API
 
 `popopx/popopx.h` drives handshakes, presents and verifies credentials,
@@ -313,18 +351,20 @@ frames. Everything is caller-owned and heap-free.
 
 ### 7.1 Entry points
 
-Seven functions return a status code; `popopx_deinit` is the void destructor
-that wipes the context with `popopx_wipe`.
+The public functions return a status code; `popopx_deinit` is the void
+destructor that wipes the context with `popopx_wipe`.
 
 | function | contract |
 |----------|----------|
-| `popopx_init(h, cfg)` | `cfg->identity` required; `cfg->link < PECS_MAX_LINKS`; installs the signer (software over the identity when NULL) and transport send hook, reloads the stored pairing credential (decode + anchor verify), loads the CRL under policy, initializes pairing. |
+| `popopx_init(h, cfg)` | `cfg->identity` required; `cfg->link < PECS_MAX_LINKS`; installs the signer (software over the identity when NULL); a non-NULL `cfg->signer` must expose `identity.pub` (constant-time, else `ERR_BINDING`); installs the transport send hook, reloads the stored pairing credential (decode + anchor verify), loads the CRL under policy, initializes pairing. |
 | `popopx_pair(h, bearer, timeout_ms)` | first-boot pairing per §4.6; blocking. |
 | `popopx_connect(h, peer_pub, cred_buf, cred_len)` | allocates a peer slot, starts the initiator handshake; `cred_buf` MUST verify against the anchor **and** name the local identity (`ERR_CREDENTIAL`); NULL uses the stored pairing credential; no free slot is `ERR_FULL`. |
+| `popopx_authorization_check(h, cred_buf, cred_len, peer_pub, required_caps, out)` | the single authorization gate: anchor + signature + window, `subject == peer_pub`, `permits(required_caps, policy_caps)`, then CRL containment; `ERR_AUTH` on policy or revocation failure, `ERR_NOTFOUND` when `fail_closed` is set and no verified list exists; writes the decoded credential to `*out` on success. |
 | `popopx_publish(h, topic, payload, len)` | seals one topic record per ACTIVE peer, unicast; returns the first per-peer error. |
 | `popopx_subscribe(h, topic)` | 1..32-byte exact-match filter; idempotent; `ERR_FULL` beyond `POPOPX_MAX_SUBSCRIPTIONS` (8). |
-| `popopx_poll(h, ev)` | drains the router RX ring, drives handshakes, returns the next event; `POPOPX_EVENT_NONE` with `POPOPX_OK` when idle. |
-| `popopx_transport_receive(h, link, frame, len)` | ingress hook; injects one complete D2D frame on `link`. |
+| `popopx_poll(h, ev)` | pumps router frames into the event queue, drives handshakes, returns the next event; `POPOPX_EVENT_NONE` with `POPOPX_OK` when idle. |
+| `popopx_transport_receive(h, link, frame, len)` | ingress hook; injects one complete D2D frame on `link` and synchronously pumps the resulting events. |
+| `popopx_stats(h, out)` | snapshot of `pending_dropped`, `pending_depth` and `peers_active`. |
 
 ### 7.2 Configuration and events
 
@@ -332,14 +372,21 @@ that wipes the context with `popopx_wipe`.
 whole-frame `send(ctx, link, frame, len)`), `storage`, `signer` (NULL =
 software), `trust_anchor` (32-byte issuer key; NULL turns anchoring off and
 no peer can ever be authorized), `policy_caps` (layer-2 mask),
-`crl_max_age_s` (0 = no staleness gate), `fail_closed`, `link`, and
-`time(ctx)`/`time_ctx` returning Unix seconds (NULL = 0, i.e. no time policy).
+`crl_max_age_s` (0 = no staleness gate), `fail_closed`, `link`,
+`time(ctx)`/`time_ctx` returning Unix seconds (NULL = 0, i.e. no time
+policy), and the preferred `time_info(ctx, info)`/`time_info_ctx` filling a
+`popopx_time_info {unix_s, source, uncertainty_s}`. Only
+`POPOPX_TIME_RTC` and `POPOPX_TIME_TRUSTED` feed wall time into credential
+and CRL checks; `POPOPX_TIME_NONE`, `POPOPX_TIME_UPTIME` and a failing
+callback yield `now_s = 0` (time policy disabled) rather than trusting an
+uptime clock. Credential windows are still applied literally — see §3.
 
 `popopx_event`: `type` (`NONE` 0, `PEER_UP`, `PEER_DOWN`, `MESSAGE`), `peer`
 node id, `peer_pub` (32), `topic[33]` + `topic_len`, `payload` +
 `payload_len` (MESSAGE only, valid until the next `popopx_poll`). The pending
-ring holds `POPOPX_MAX_PEERS + 2` entries (6 by default); when full a new
-event is dropped silently rather than failing the poll.
+ring holds `POPOPX_MAX_PEERS + 2` entries (6 by default); when full the
+oldest pending event is dropped and counted in
+`popopx_stats().pending_dropped` rather than failing the poll.
 
 ### 7.3 Peer slots
 
@@ -349,9 +396,11 @@ role (`POPOPX_ROLE_INITIATOR` 0 / `POPOPX_ROLE_RESPONDER` 1), node id, peer
 Ed25519 key, Noise session, both encoded credentials (`PECS_CRED_MAX_SIZE`
 each) and the `cred_sent`/`cred_verified` flags; free and failed slots are
 reused. A peer becomes ACTIVE only when the session is ESTABLISHED (identity
-binding verified), its credential is anchor-verified with
-`subject == session static key`, and `permits(PECS_CAP_MESSAGE, policy_caps)`
-holds. Failure of an ACTIVE slot emits PEER_DOWN and wipes the session.
+binding verified) and its credential passes the §7.1 authorization gate:
+anchor-verified with `subject == session static key`, `permits(PECS_CAP_MESSAGE,
+policy_caps)`, and not present in the loaded CRL — and, with `fail_closed`
+set, only when a verified list exists. Failure of an ACTIVE slot emits
+PEER_DOWN and wipes the session.
 
 ### 7.4 Control payloads
 
@@ -392,10 +441,16 @@ on subscriptions before producing an event. `popopx_publish` enforces
 | `"crl"` | `popopx_crl_store` | `popopx_crl_load` |
 | `"crl_epoch"` | `popopx_crl_store` | `popopx_crl_store`, `popopx_crl_load` |
 
-The `popopx_storage` adapter is `read`/`write`/`erase`, with `ERR_NOTFOUND`
-for missing keys and `ERR_BUFFER` for short buffers. `popopx_memstore` is the
-RAM reference backend: `POPOPX_MEMSTORE_SLOTS` (4) slots, key length < 32,
-values up to `POPOPX_MEMSTORE_VALUE_MAX` (1024) bytes.
+The `popopx_storage` adapter is `read`/`write`/`erase` (`erase` may be
+NULL). Statuses are part of the contract: `ERR_NOTFOUND` for a missing key,
+`ERR_CORRUPT` for a key whose bytes fail an integrity or length check,
+`ERR_IO` for a backend failure, `ERR_BUFFER` for a short buffer. CORRUPT and
+IO MUST NOT be collapsed into NOTFOUND — CRL loading treats them differently
+(§5.1). Writes MUST be durable and atomic enough that power loss leaves the
+old value or the new one, never a `crl` paired with the wrong `crl_epoch`.
+`popopx_memstore` is the RAM reference backend: `POPOPX_MEMSTORE_SLOTS` (4)
+slots, key length < 32, values up to `POPOPX_MEMSTORE_VALUE_MAX` (1024)
+bytes.
 
 ## 8. Security considerations
 
@@ -404,7 +459,21 @@ values up to `POPOPX_MEMSTORE_VALUE_MAX` (1024) bytes.
   replay is not detected as such; it is harmless because the offer names the
   device key and the returned credential must chain to that device's anchor.
   Defaults are conservative (24 h); deployments SHOULD shorten the window
-  when the bearer is physical.
+  when the bearer is physical. The §4.3 state guards keep an ACTIVE session
+  from being reset by a stray complete/respond/begin, and an expired offer is
+  rejected with `ERR_TIME` and latches FAILED.
+- **Revoked peers.** The handshake and `popopx_authorization_check` share one
+  gate, so a credential present in the loaded CRL (serial match or serial-0
+  wildcard) cannot reach PEER_UP; with `fail_closed` and no verified list the
+  gate refuses (`ERR_NOTFOUND`) instead of authorizing unchecked. With
+  fail-open and no list, revocation is unenforceable — a conscious choice.
+- **Clock trust.** Devices that report only `POPOPX_TIME_UPTIME` (or no
+  clock) get `now_s = 0`, which disables CRL/offer time policy entirely;
+  such nodes SHOULD fail closed once they carry storage, since freshness
+  cannot be enforced locally.
+- **Queue overflow is observable.** A burst larger than the pending ring
+  drops the oldest event and increments `popopx_stats().pending_dropped`;
+  applications MUST treat a rising counter as data loss, not backpressure.
 - **Bearer trust.** The QR/BLE/chat channel moves text, not identity: device
   identity is proven by the offer self-signature, the grant by the anchor. A
   man-in-the-middle can relay, delay or drop URIs (DoS) but cannot obtain a
@@ -431,15 +500,23 @@ An implementation conforms to PECS v1.1 if it satisfies v1.0 §17 and:
 1. reproduces §2 and passes `gen_constants.py --check` against its headers;
 2. rejects NULL anchors and non-anchor issuers per §3 and enforces
    `anchor == issuer == subject` for self-issued credentials;
-3. enforces delegation attenuation (§3.2) and requires `permits()` (§3.3);
+3. enforces delegation attenuation (§3.2), verifies root-first chains with
+   `popopx_credential_verify_chain()` semantics (per-hop subject linkage,
+   capability subset, window subset) and requires `permits()` (§3.3);
 4. round-trips the 121-byte offer, both URI forms and the §4.3 state machine,
-   including the subject binding in both directions;
+   including the subject binding in both directions and the wrong-state /
+   expired-offer guards;
 5. parses, verifies, stores and loads CRLs per §5, including strict length,
-   the serial-0 wildcard and strictly increasing epochs persisted separately
-   from the list;
-6. routes every signer-backed signature through a checked signer (§6);
+   the serial-0 wildcard, strictly increasing epochs persisted separately
+   from the list, the NOTFOUND/CORRUPT/IO distinctions, and rollback
+   rejection per §5.1;
+6. routes every signer-backed signature through a checked signer (§6) and
+   rejects, at init, a signer whose `pubkey` differs from `identity.pub`
+   (`ERR_BINDING`);
 7. if the high-level API exists: uses CONTROL kinds `0x01`/`0x02`, the topic
-   envelope of §7.5, the slot gating of §7.3 and the keys of §7.6.
+   envelope of §7.5, the slot gating of §7.3 through the §7.1 authorization
+   gate (CRL containment and `fail_closed` included), the keys of §7.6, and
+   counts pending-queue overflow per §7.2.
 
 Build with `cmake -S . -B build -DPECS_SANITIZE=ON && cmake --build build`,
 run `ctest --output-on-failure` in the build directory, then

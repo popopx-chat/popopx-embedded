@@ -35,7 +35,9 @@ enum {
     POPOPX_ERR_CREDENTIAL = -12,/* credential malformed or untrusted       */
     POPOPX_ERR_BINDING = -13,   /* identity proof does not match session   */
     POPOPX_ERR_WAIT = -14,      /* peer input needed before next step      */
-    POPOPX_ERR_VERSION = -15    /* image/version policy rejected the input */
+    POPOPX_ERR_VERSION = -15,   /* image/version policy rejected the input */
+    POPOPX_ERR_CORRUPT = -18,   /* persisted state failed integrity checks */
+    POPOPX_ERR_IO = -19         /* storage backend reported an I/O fault   */
 };
 
 #ifdef __cplusplus

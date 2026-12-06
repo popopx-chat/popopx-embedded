@@ -21,7 +21,7 @@ PECS 是 Popopx 设备到设备（D2D）通信背后的线路与信任标准：
 
 | 项目 | 状态 |
 |------|------|
-| 版本 | 1.1.0 |
+| 版本 | 1.1.1 |
 | 许可证 | MIT |
 | 主机 CI | Release + ASan/UBSan CTest（14 项）、常量校验、文档一致性、打包 |
 | ESP32 | ESP-IDF 组件（`popopx/pecs`）+ ESP32-S3 温控固件 |

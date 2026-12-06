@@ -50,6 +50,23 @@ extern "C" {
 #define POPOPX_MAX_SUBSCRIPTIONS 8
 #endif
 
+/* Clock trust level reported by popopx_config.time_info. Only RTC and
+ * TRUSTED sources are treated as wall time; NONE and UPTIME yield
+ * now_s == 0, so credentials with not_before > 0 are rejected rather than
+ * checked against a made-up date. */
+typedef enum popopx_time_source {
+    POPOPX_TIME_NONE = 0,    /* no clock                                   */
+    POPOPX_TIME_UPTIME = 1,  /* monotonic since boot, not a wall clock     */
+    POPOPX_TIME_RTC = 2,     /* unauthenticated wall clock                 */
+    POPOPX_TIME_TRUSTED = 3  /* authenticated or externally anchored clock */
+} popopx_time_source;
+
+typedef struct popopx_time_info {
+    int64_t unix_s;         /* unix seconds; 0 = unknown                   */
+    uint32_t source;        /* popopx_time_source                          */
+    uint32_t uncertainty_s; /* advisory error bound, 0 = unspecified       */
+} popopx_time_info;
+
 typedef struct popopx_config {
     const popopx_identity *identity;   /* local Ed25519 identity (required)  */
     const popopx_transport *transport; /* whole-frame link adapter, optional */
@@ -60,8 +77,10 @@ typedef struct popopx_config {
     uint32_t crl_max_age_s;            /* 0 = no local staleness gate        */
     int fail_closed;                   /* refuse start without a valid CRL   */
     uint8_t link;                      /* D2D link index this node uses      */
-    int64_t (*time)(void *ctx);        /* unix seconds, NULL = no time policy*/
+    int64_t (*time)(void *ctx);        /* legacy RTC callback, NULL = off    */
     void *time_ctx;
+    int (*time_info)(void *ctx, popopx_time_info *info); /* preferred clock */
+    void *time_info_ctx;
 } popopx_config;
 
 typedef enum popopx_event_type {
@@ -80,6 +99,12 @@ typedef struct popopx_event {
     const uint8_t *payload;        /* MESSAGE only; valid until next poll */
     size_t payload_len;
 } popopx_event;
+
+typedef struct popopx_stats_info {
+    uint32_t pending_dropped; /* events dropped because the queue was full */
+    uint32_t pending_depth;   /* events currently queued                   */
+    uint32_t peers_active;    /* peer slots in the ACTIVE state            */
+} popopx_stats_info;
 
 #define POPOPX_MAX_PEERS PECS_MAX_PEERS
 
@@ -118,6 +143,8 @@ typedef struct popopx {
     uint8_t link;
     int64_t (*time)(void *ctx);
     void *time_ctx;
+    int (*time_info)(void *ctx, popopx_time_info *info);
+    void *time_info_ctx;
     uint8_t own_cred[PECS_CRED_MAX_SIZE];
     size_t own_cred_len;
     popopx_router router;
@@ -137,6 +164,7 @@ typedef struct popopx {
     } pending[POPOPX_MAX_PEERS + 2];
     size_t pending_head;
     size_t pending_count;
+    uint32_t pending_dropped;
 } popopx;
 
 /* Initialize from a static configuration. When storage and trust_anchor are
@@ -153,6 +181,19 @@ int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
 int popopx_connect(popopx *h, const uint8_t peer_pub[32],
                    const uint8_t *cred_buf, size_t cred_len);
 
+/* Unified authorization gate. Verifies cred_buf against the pinned anchor
+ * and the handle's clock, binds the subject to peer_pub in constant time,
+ * checks required_caps against the local policy mask, and consults the
+ * loaded CRL. A valid list rejects revoked credentials with
+ * POPOPX_ERR_AUTH; when no list is valid, fail_closed rejects with
+ * POPOPX_ERR_NOTFOUND and fail-open allows the other checks to stand.
+ * Decodes the accepted credential into *out when out is non-NULL. */
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t peer_pub[PECS_ED25519_PUB_LEN],
+                               uint16_t required_caps,
+                               popopx_credential *out);
+
 /* Publish to every active peer. */
 int popopx_publish(popopx *h, const char *topic, const void *payload,
                    size_t payload_len);
@@ -165,6 +206,11 @@ int popopx_subscribe(popopx *h, const char *topic);
  * ev->type == POPOPX_EVENT_NONE when idle; payload pointers stay valid until
  * the next call. */
 int popopx_poll(popopx *h, popopx_event *ev);
+
+/* Queue and peer counters. The event queue drops its oldest entry when
+ * full and counts every such loss in pending_dropped; poll promptly or
+ * size the application loop to keep that counter at zero. */
+int popopx_stats(const popopx *h, popopx_stats_info *out);
 
 /* Ingress hook for transport adapters: inject one complete D2D frame. */
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,

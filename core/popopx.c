@@ -20,6 +20,16 @@
 
 static int64_t now_of(const popopx *h)
 {
+    popopx_time_info info;
+
+    if (h->time_info) {
+        memset(&info, 0, sizeof(info));
+        if (h->time_info(h->time_info_ctx, &info) != POPOPX_OK)
+            return 0;
+        if (info.source < POPOPX_TIME_RTC)
+            return 0;
+        return info.unix_s;
+    }
     return h->time ? h->time(h->time_ctx) : 0;
 }
 
@@ -46,12 +56,15 @@ static popopx_peer_slot *slot_by_node(popopx *h, uint64_t node_id)
 
 static void push_pending(popopx *h, uint8_t type, size_t slot)
 {
+    size_t cap = sizeof(h->pending) / sizeof(h->pending[0]);
     size_t tail;
 
-    if (h->pending_count >= sizeof(h->pending) / sizeof(h->pending[0]))
-        return;
-    tail = (h->pending_head + h->pending_count) %
-           (sizeof(h->pending) / sizeof(h->pending[0]));
+    if (h->pending_count >= cap) {
+        h->pending_head = (h->pending_head + 1) % cap;
+        h->pending_count--;
+        h->pending_dropped++;
+    }
+    tail = (h->pending_head + h->pending_count) % cap;
     h->pending[tail].type = type;
     h->pending[tail].slot = (uint8_t)slot;
     h->pending_count++;
@@ -159,22 +172,46 @@ static void on_established(popopx *h, popopx_peer_slot *slot)
     maybe_activate(h, slot);
 }
 
-static int verify_peer_cred(popopx *h, popopx_peer_slot *slot,
-                            const uint8_t *buf, size_t len)
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t peer_pub[PECS_ED25519_PUB_LEN],
+                               uint16_t required_caps,
+                               popopx_credential *out)
 {
     popopx_credential cred;
     int rc;
 
+    if (!h || !cred_buf || !peer_pub || cred_len == 0)
+        return POPOPX_ERR_ARG;
     if (!h->have_anchor)
         return POPOPX_ERR_CREDENTIAL;
-    rc = popopx_credential_verify(&cred, buf, len, h->anchor, now_of(h));
+    rc = popopx_credential_verify(&cred, cred_buf, cred_len, h->anchor,
+                                  now_of(h));
     if (rc != POPOPX_OK)
         return rc;
-    if (!popopx_ct_compare(cred.subject, slot->ed_pub, PECS_ED25519_PUB_LEN))
+    if (!popopx_ct_compare(cred.subject, peer_pub, PECS_ED25519_PUB_LEN))
         return POPOPX_ERR_CREDENTIAL;
-    if (!popopx_credential_permits(&cred, PECS_CAP_MESSAGE,
-                                   h->policy_caps))
+    if (!popopx_credential_permits(&cred, required_caps, h->policy_caps))
         return POPOPX_ERR_AUTH;
+    if (h->crl_valid) {
+        if (popopx_crl_contains(&h->crl, &cred))
+            return POPOPX_ERR_AUTH;
+    } else if (h->fail_closed) {
+        return POPOPX_ERR_NOTFOUND;
+    }
+    if (out)
+        *out = cred;
+    return POPOPX_OK;
+}
+
+static int verify_peer_cred(popopx *h, popopx_peer_slot *slot,
+                            const uint8_t *buf, size_t len)
+{
+    int rc = popopx_authorization_check(h, buf, len, slot->ed_pub,
+                                        PECS_CAP_MESSAGE, NULL);
+
+    if (rc != POPOPX_OK)
+        return rc;
     memcpy(slot->peer_cred, buf, len);
     slot->peer_cred_len = len;
     slot->cred_verified = 1;
@@ -316,6 +353,20 @@ static void handle_frame(popopx *h, const uint8_t *frame, size_t len)
     handle_data(h, slot, &f, frame);
 }
 
+/* Convert every frame currently in the ingress ring into an event. A burst
+ * (e.g. a UART RX interrupt feeding frames back-to-back) can therefore
+ * overrun the bounded event queue, which drops the oldest event and bumps
+ * pending_dropped instead of silently losing it in the ring. */
+static void pump_frames(popopx *h)
+{
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    size_t len = 0;
+
+    while (popopx_router_poll(&h->router, frame, sizeof(frame), &len) ==
+           POPOPX_OK)
+        handle_frame(h, frame, len);
+}
+
 static void fill_pending_event(popopx *h, popopx_event *ev)
 {
     size_t tail = h->pending_head;
@@ -354,6 +405,8 @@ int popopx_init(popopx *h, const popopx_config *cfg)
     h->link = cfg->link;
     h->time = cfg->time;
     h->time_ctx = cfg->time_ctx;
+    h->time_info = cfg->time_info;
+    h->time_info_ctx = cfg->time_info_ctx;
     if (cfg->trust_anchor) {
         memcpy(h->anchor, cfg->trust_anchor, sizeof(h->anchor));
         h->have_anchor = 1;
@@ -363,6 +416,26 @@ int popopx_init(popopx *h, const popopx_config *cfg)
     } else {
         popopx_signer_software(&h->soft_signer, &h->identity);
         h->signer = &h->soft_signer;
+    }
+    {
+        uint8_t signer_pub[PECS_ED25519_PUB_LEN];
+
+        if (!h->signer->pubkey || !h->signer->sign) {
+            popopx_wipe(h, sizeof(*h));
+            return POPOPX_ERR_ARG;
+        }
+        rc = h->signer->pubkey(h->signer->ctx, signer_pub);
+        if (rc != POPOPX_OK) {
+            popopx_wipe(h, sizeof(*h));
+            return rc;
+        }
+        if (!popopx_ct_compare(signer_pub, h->identity.pub,
+                               PECS_ED25519_PUB_LEN)) {
+            popopx_wipe(signer_pub, sizeof(signer_pub));
+            popopx_wipe(h, sizeof(*h));
+            return POPOPX_ERR_BINDING;
+        }
+        popopx_wipe(signer_pub, sizeof(signer_pub));
     }
 
     popopx_router_init(&h->router, popopx_node_id(h->identity.pub));
@@ -533,30 +606,40 @@ int popopx_poll(popopx *h, popopx_event *ev)
         return POPOPX_ERR_ARG;
     memset(ev, 0, sizeof(*ev));
     ev->type = POPOPX_EVENT_NONE;
-    for (;;) {
-        size_t len = 0;
-        int rc;
+    pump_frames(h);
+    if (h->pending_count > 0)
+        fill_pending_event(h, ev);
+    return POPOPX_OK;
+}
 
-        if (h->pending_count > 0) {
-            fill_pending_event(h, ev);
-            return POPOPX_OK;
-        }
-        rc = popopx_router_poll(&h->router, h->frame_buf,
-                                sizeof(h->frame_buf), &len);
-        if (rc == POPOPX_ERR_EMPTY)
-            return POPOPX_OK;
-        if (rc != POPOPX_OK)
-            return rc;
-        handle_frame(h, h->frame_buf, len);
+int popopx_stats(const popopx *h, popopx_stats_info *out)
+{
+    size_t i;
+    uint32_t active = 0;
+
+    if (!h || !out)
+        return POPOPX_ERR_ARG;
+    for (i = 0; i < POPOPX_MAX_PEERS; i++) {
+        if (h->peers[i].state == SLOT_ACTIVE)
+            active++;
     }
+    out->pending_dropped = h->pending_dropped;
+    out->pending_depth = (uint32_t)h->pending_count;
+    out->peers_active = active;
+    return POPOPX_OK;
 }
 
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
                              size_t len)
 {
+    int rc;
+
     if (!h || !frame)
         return POPOPX_ERR_ARG;
-    return popopx_router_handle(&h->router, (int)link, frame, len);
+    rc = popopx_router_handle(&h->router, (int)link, frame, len);
+    if (rc == POPOPX_OK)
+        pump_frames(h);
+    return rc;
 }
 
 int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,

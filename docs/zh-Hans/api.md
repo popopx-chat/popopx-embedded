@@ -12,14 +12,32 @@ int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
                 uint32_t timeout_ms);
 int popopx_connect(popopx *h, const uint8_t peer_pub[32],
                    const uint8_t *cred_buf, size_t cred_len);
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t peer_pub[32],
+                               uint16_t required_caps,
+                               popopx_credential *out);
 int popopx_publish(popopx *h, const char *topic, const void *payload,
                    size_t payload_len);
 int popopx_subscribe(popopx *h, const char *topic);
 int popopx_poll(popopx *h, popopx_event *ev);
+int popopx_stats(const popopx *h, popopx_stats_info *out);
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
                              size_t len);
 void popopx_deinit(popopx *h);
 ```
+
+`popopx_authorization_check` 是句柄接受任何凭证的唯一入口：依次执行锚定
+校验、与 `peer_pub` 的主体绑定、本地能力策略以及 CRL 撤销检查（配置为
+`fail_closed` 时缺省拒绝）。`popopx_stats` 报告事件队列深度、突发时被
+有界队列丢弃的事件数以及活跃对端数。事件队列保留
+`PECS_MAX_PEERS + 2` 个条目；突发溢出时丢弃最旧事件并计数，而不是静默
+丢失。
+
+`popopx_config.time_info` 是首选时钟。只有 `POPOPX_TIME_RTC` 与
+`POPOPX_TIME_TRUSTED` 会被当作墙钟时间；`POPOPX_TIME_NONE` 与
+`POPOPX_TIME_UPTIME` 产生 `now_s == 0`，因此未来才生效的凭证会被拒绝，
+而不是靠猜一个日期放行。
 
 该句柄在冻结的 v1 数据帧之上驱动 Noise 握手、凭证交换、两层权限模型与
 主题发布/订阅。请从[快速开始](quickstart.md)入手；v1.1 各子系统有独立
@@ -36,7 +54,7 @@ void popopx_deinit(popopx *h);
 
 | 宏 | 默认值 | 含义 |
 |----|--------|------|
-| `PECS_VERSION_STRING` | `"1.1.0"` | SDK 版本 |
+| `PECS_VERSION_STRING` | `"1.1.1"` | SDK 版本 |
 | `PECS_MAX_FRAME_SIZE` | 1024 | 整个 D2D 帧上限 |
 | `PECS_D2D_HEADER_SIZE` | 34 | 帧头部 |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |
@@ -104,6 +122,11 @@ int popopx_credential_issue_delegated(const popopx_signer *signer,
 int popopx_credential_verify(popopx_credential *c, const uint8_t *buf,
                              size_t len, const uint8_t trust_anchor[32],
                              int64_t now_s);
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const popopx_credential_ref *chain,
+                                   size_t chain_len,
+                                   const uint8_t trust_anchor[32],
+                                   int64_t now_s);
 int popopx_credential_has_cap(const popopx_credential *c, uint16_t cap);
 uint16_t popopx_credential_effective_caps(const popopx_credential *c,
                                           uint16_t local_policy);
@@ -112,7 +135,8 @@ int popopx_credential_permits(const popopx_credential *c, uint16_t required,
 ```
 
 v1.1 的校验改为锚定式：`trust_anchor` 必须非 NULL，且凭证发行方必须等于
-它。详见[凭证](credentials.md)。
+它。`popopx_credential_verify_chain` 校验根在前的委托链，并逐跳强制
+签名链接、能力收窄与有效期收窄。详见[凭证](credentials.md)。
 
 ## 会话（`pecs_session.h`）
 
@@ -176,4 +200,6 @@ int popopx_ota_finish(popopx_ota_verifier *v);
 `POPOPX_OK` 0；`ERR_ARG` -1；`ERR_STATE` -2；`ERR_AUTH` -3；`ERR_REPLAY`
 -4；`ERR_BUFFER` -5；`ERR_CRYPTO` -6；`ERR_TIME` -7；`ERR_NOTFOUND` -8；
 `ERR_TTL` -9；`ERR_FULL` -10；`ERR_EMPTY` -11；`ERR_CREDENTIAL` -12；
-`ERR_BINDING` -13；`ERR_WAIT` -14；`ERR_VERSION` -15。
+`ERR_BINDING` -13；`ERR_WAIT` -14；`ERR_VERSION` -15；`ERR_CORRUPT` -18；
+`ERR_IO` -19。`ERR_CORRUPT` 表示持久化状态未通过完整性检查；`ERR_IO`
+表示存储后端本身故障。二者都不得与 `ERR_NOTFOUND` 混为一谈。

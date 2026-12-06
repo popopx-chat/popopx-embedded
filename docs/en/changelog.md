@@ -1,5 +1,74 @@
 # Changelog
 
+## 1.1.1
+
+### Authorization gate and revocation closure
+
+- New `popopx_authorization_check()` on the high-level handle: anchor,
+  signature, validity window, subject-to-peer binding, local capability
+  policy and — unlike 1.1.0 — CRL containment in a single call. The peer
+  handshake uses the same gate, so a revoked device cannot reach
+  `PEER_UP`; with `fail_closed` set and no verified list the call fails
+  with `POPOPX_ERR_NOTFOUND` instead of authorizing unchecked.
+- `popopx_stats()` reports `pending_dropped`, `pending_depth` and
+  `peers_active`. The pending event queue now drops the oldest event when
+  full and counts the loss; `popopx_transport_receive()` and
+  `popopx_poll()` pump router frames into events at receive time, so a
+  burst larger than the queue is a visible, counted overflow rather than
+  silent backpressure.
+
+### Identity binding and hardware abstraction
+
+- `popopx_init()` now calls the configured signer's `pubkey()` and
+  compares it with `identity.pub` in constant time, failing with
+  `POPOPX_ERR_BINDING` on a mismatch; a handle cannot present one identity
+  while signing with another.
+- `popopx_identity_provider` pairs an identity loader with a signer loader
+  so a secure-element boot path cannot mix material from two sources;
+  `popopx_identity_provider_load()` verifies the pair before touching its
+  outputs.
+
+### CRL persistence: distinct statuses and anti-rollback
+
+- New error codes `POPOPX_ERR_CORRUPT` (`-18`) and `POPOPX_ERR_IO`
+  (`-19`). The storage contract now separates NOTFOUND, CORRUPT, IO and
+  BUFFER; IO is fatal in both fail-open and fail-closed modes, and
+  `popopx_crl_load()` only degrades on the first two.
+- `popopx_crl_load()` compares the list epoch against the persisted
+  `crl_epoch`; a rollback is ignored fail-open and rejected with
+  `POPOPX_ERR_VERSION` fail-closed. `popopx_crl_store()` refuses
+  non-increasing epochs and erases a written list if the epoch write
+  fails when an `erase` callback exists.
+- `erase` may be NULL; its success/status contract is documented.
+
+### Time trust and delegation chains
+
+- `popopx_time_info` (`unix_s`, `source`, `uncertainty_s`) lets a device
+  declare how much it trusts its clock. Only `POPOPX_TIME_RTC` and
+  `POPOPX_TIME_TRUSTED` feed wall time into credential/CRL checks; NONE,
+  UPTIME and a failing callback yield `now_s = 0` (time policy disabled
+  for RTC-less devices), while credential windows remain literal.
+- New `popopx_credential_verify_chain()` verifies a root-first delegation
+  chain: subject linkage per hop, capability subset (`POPOPX_ERR_CREDENTIAL`)
+  and validity-window subset (`POPOPX_ERR_TIME`), re-checked at
+  verification time so a delegated signer cannot exceed the root grant.
+
+### Pairing hardening
+
+- Wrong-state pairing calls return `POPOPX_ERR_STATE` without advancing;
+  a second complete on `ACTIVE`, a second respond, or an interrupting
+  `begin()` cannot reset a session. Expired captured offers fail with
+  `POPOPX_ERR_TIME`. Offers built without a supplied nonce still receive
+  distinct PAL-entropy nonces.
+
+### Tests and docs
+
+- New suites/cases cover the authorization gate (revoked, bystander,
+  fail-closed, no-anchor), revoked-peer handshake, queue overflow
+  counters, init binding, time trust, rollback/fault-injected storage,
+  delegation chains and pairing replay. Both language trees document all
+  of the above.
+
 ## 1.1.0
 
 ### High-level API

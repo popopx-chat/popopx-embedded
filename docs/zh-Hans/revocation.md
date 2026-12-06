@@ -39,12 +39,17 @@ off     size  field
 | `crl` | 原始签名列表 |
 | `crl_epoch` | 已存列表的 epoch，4 字节小端 |
 
-`popopx_crl_store()` 先校验列表，再与已存 epoch 比较，未增大者以
+`popopx_crl_store()` 先校验列表，再读取已存 epoch，未增大者以
 `POPOPX_ERR_VERSION` 拒绝 —— 重放的旧 CRL 无法让已撤销凭证复活。写入
-顺序是先列表后 epoch；若 epoch 写入失败，会擦除列表写入，避免两者不一致。
+顺序是先列表后 epoch；若 epoch 写入失败，在提供 `erase` 回调时擦除
+列表，并始终返回原始错误。epoch 损坏或不可读时以 `POPOPX_ERR_CORRUPT` /
+`POPOPX_ERR_IO` 中止写入，而不是覆盖完整性未知的状态。
 
-`popopx_crl_load()` 在每次启动时读取 `crl` 并对着信任锚重新校验，因此
-损坏的 Flash 扇区与列表缺失的降级行为完全一致。
+`popopx_crl_load()` 在每次启动时读取 `crl`、对着信任锚重新校验，再与
+持久化的 `crl_epoch` 比较。比已存 epoch 更旧的列表属于回滚，永远不会被
+采纳。存储状态码彼此区分：列表缺失是 `POPOPX_ERR_NOTFOUND`，字节损坏或
+签名校验失败是 `POPOPX_ERR_CORRUPT`，后端故障是 `POPOPX_ERR_IO`。I/O
+错误在失败开放与失败关闭两种模式下都是致命错误；其余两种按下表降级。
 
 ## 新鲜度策略（ttl 与 issued_at）
 
@@ -70,7 +75,11 @@ off     size  field
 | 情形 | `fail_closed == 0` | `fail_closed == 1` |
 |------|--------------------|--------------------|
 | 未存列表 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_NOTFOUND`，初始化失败 |
-| 列表无效或陈旧 | 初始化成功，`crl_valid = 0` | 返回校验错误（`POPOPX_ERR_TIME`、`POPOPX_ERR_CREDENTIAL`），初始化失败 |
+| 列表损坏、被篡改或信任锚不符 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_CORRUPT`，初始化失败 |
+| 列表陈旧（`ttl_s` 或 `crl_max_age_s`） | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_TIME`，初始化失败 |
+| 持久化 epoch 损坏 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_CORRUPT`，初始化失败 |
+| 列表比已存 epoch 更旧 | 初始化成功，`crl_valid = 0`（忽略回滚） | `POPOPX_ERR_VERSION`，初始化失败 |
+| 存储 I/O 错误 | `POPOPX_ERR_IO`，初始化失败 | `POPOPX_ERR_IO`，初始化失败 |
 | 列表有效 | 初始化成功，`crl_valid = 1` | 同上 |
 | 无存储或无信任锚 | 初始化成功 | `POPOPX_ERR_NOTFOUND`，初始化失败 |
 
@@ -93,6 +102,20 @@ if (popopx_crl_contains(&crl, &cred))
 它是纯谓词：不校验列表本身，所以请先校验（或使用 `popopx_init()`
 加载的列表）。
 
+高层提供单一入口完成包括包含检查在内的全部检查：
+
+```c
+popopx_credential authorized;
+int rc = popopx_authorization_check(&h, cred_buf, cred_len, peer_pub,
+                                    PECS_CAP_MESSAGE, &authorized);
+```
+
+句柄会对着固定信任锚校验凭证、把主体绑定到 `peer_pub`、应用本地能力
+策略，并在凭证出现在已加载 CRL 中时以 `POPOPX_ERR_AUTH` 拒绝。没有可用
+的已验证列表且配置了 `fail_closed` 时，调用以 `POPOPX_ERR_NOTFOUND`
+失败，而不是未经检查地放行。对端握手复用同一入口，因此被撤销的设备无法
+进入 `PEER_UP`。
+
 ## 与两层权限模型的交互
 
 授权分为两层：凭证的能力位（第一层，经信任锚校验）与本地策略掩码过滤
@@ -103,11 +126,10 @@ if (popopx_crl_contains(&crl, &cred))
 2. `popopx_crl_contains()` —— 未被撤销；
 3. `popopx_credential_permits()` —— 所需能力位在本地策略下仍然成立。
 
-高层句柄在接受对端时实现了第 1 步和第 3 步（针对 `PECS_CAP_MESSAGE`
-位）。已加载的列表通过公开句柄的 `h.crl` / `h.crl_valid` 暴露；应用必须
-自行调用 `popopx_crl_contains()` 才能把会话视为已授权 —— 这一点是明确
-记录的行为，而非隐藏行为。列表分发（空中、配置时或管理帧）同样属于
-应用工作。
+高层句柄在接受对端时针对 `PECS_CAP_MESSAGE` 位实现了全部三步，并把同一
+入口以 `popopx_authorization_check()` 暴露给应用。已加载的列表仍可通过
+公开句柄的 `h.crl` / `h.crl_valid` 检查，但调用方不再需要自己记得额外做
+一次包含检查。列表分发（空中、配置时或管理帧）仍属于应用工作。
 
 ## 交付状态
 

@@ -12,14 +12,33 @@ int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
                 uint32_t timeout_ms);
 int popopx_connect(popopx *h, const uint8_t peer_pub[32],
                    const uint8_t *cred_buf, size_t cred_len);
+int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
+                               size_t cred_len,
+                               const uint8_t peer_pub[32],
+                               uint16_t required_caps,
+                               popopx_credential *out);
 int popopx_publish(popopx *h, const char *topic, const void *payload,
                    size_t payload_len);
 int popopx_subscribe(popopx *h, const char *topic);
 int popopx_poll(popopx *h, popopx_event *ev);
+int popopx_stats(const popopx *h, popopx_stats_info *out);
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
                              size_t len);
 void popopx_deinit(popopx *h);
 ```
+
+`popopx_authorization_check` is the single gate for every credential the
+handle accepts: anchor verification, subject binding to `peer_pub`, the local
+capability policy, and the CRL revocation check (fail-closed when configured)
+run in that order. `popopx_stats` reports event-queue depth, the number of
+events dropped by the bounded queue during bursts, and active peers. The
+event queue keeps `PECS_MAX_PEERS + 2` entries and drops the oldest event
+when a burst overruns it, so loss is counted rather than silent.
+
+`popopx_config.time_info` is the preferred clock. Only `POPOPX_TIME_RTC` and
+`POPOPX_TIME_TRUSTED` are treated as wall time; `POPOPX_TIME_NONE` and
+`POPOPX_TIME_UPTIME` yield `now_s == 0`, which fails validity windows that
+start in the future instead of guessing a date.
 
 The handle drives Noise handshakes, credential exchange, the two-layer
 permission model and topic pub/sub over frozen v1 data frames. Start with
@@ -36,7 +55,7 @@ permission model and topic pub/sub over frozen v1 data frames. Start with
 
 | macro | default | meaning |
 |-------|---------|---------|
-| `PECS_VERSION_STRING` | `"1.1.0"` | SDK version |
+| `PECS_VERSION_STRING` | `"1.1.1"` | SDK version |
 | `PECS_MAX_FRAME_SIZE` | 1024 | whole D2D frame bound |
 | `PECS_D2D_HEADER_SIZE` | 34 | frame header |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |
@@ -104,6 +123,11 @@ int popopx_credential_issue_delegated(const popopx_signer *signer,
 int popopx_credential_verify(popopx_credential *c, const uint8_t *buf,
                              size_t len, const uint8_t trust_anchor[32],
                              int64_t now_s);
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const popopx_credential_ref *chain,
+                                   size_t chain_len,
+                                   const uint8_t trust_anchor[32],
+                                   int64_t now_s);
 int popopx_credential_has_cap(const popopx_credential *c, uint16_t cap);
 uint16_t popopx_credential_effective_caps(const popopx_credential *c,
                                           uint16_t local_policy);
@@ -112,7 +136,10 @@ int popopx_credential_permits(const popopx_credential *c, uint16_t required,
 ```
 
 Verification is anchored in v1.1: `trust_anchor` must be non-NULL and the
-credential issuer must equal it. See [Credentials](credentials.md).
+credential issuer must equal it. `popopx_credential_verify_chain` verifies a
+root-first delegation chain and enforces per-hop signature linkage,
+capability narrowing and validity-window narrowing. See
+[Credentials](credentials.md).
 
 ## Sessions (`pecs_session.h`)
 
@@ -176,4 +203,7 @@ int popopx_ota_finish(popopx_ota_verifier *v);
 `POPOPX_OK` 0; `ERR_ARG` -1; `ERR_STATE` -2; `ERR_AUTH` -3; `ERR_REPLAY`
 -4; `ERR_BUFFER` -5; `ERR_CRYPTO` -6; `ERR_TIME` -7; `ERR_NOTFOUND` -8;
 `ERR_TTL` -9; `ERR_FULL` -10; `ERR_EMPTY` -11; `ERR_CREDENTIAL` -12;
-`ERR_BINDING` -13; `ERR_WAIT` -14; `ERR_VERSION` -15.
+`ERR_BINDING` -13; `ERR_WAIT` -14; `ERR_VERSION` -15; `ERR_CORRUPT` -18;
+`ERR_IO` -19. `ERR_CORRUPT` means persisted state failed integrity checks;
+`ERR_IO` means the storage backend itself failed. Neither may be collapsed
+into `ERR_NOTFOUND`.

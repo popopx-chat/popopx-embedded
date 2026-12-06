@@ -495,7 +495,7 @@ CONFIG_HEADER = "include/popopx/pecs_config.h"
 def constants_doc():
     return {
         "schema": "popopx-pecs-constants/1",
-        "sdk_version": "1.1.0",
+        "sdk_version": "1.1.1",
         "wire_version": 1,
         "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
         "handshake": {"m1": 32, "m2": 80, "m3": 48},

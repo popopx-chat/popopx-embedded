@@ -1,5 +1,63 @@
 # 更新日志
 
+## 1.1.1
+
+### 授权入口与撤销闭环
+
+- 高层句柄新增 `popopx_authorization_check()`：信任锚、签名、有效期
+  窗口、主体与对端绑定、本地能力策略，以及 —— 与 1.1.0 不同 ——
+  在同一次调用内完成 CRL 包含检查。对端握手复用同一入口，被撤销的
+  设备无法进入 `PEER_UP`；配置了 `fail_closed` 且无已验证列表时以
+  `POPOPX_ERR_NOTFOUND` 失败，而不是未经检查地放行。
+- `popopx_stats()` 报告 `pending_dropped`、`pending_depth` 与
+  `peers_active`。pending 事件队列满时丢弃最旧事件并计数；
+  `popopx_transport_receive()` 与 `popopx_poll()` 在接收时即把路由帧
+  转成事件，超过队列容量的突发成为可见、可计数的丢弃，而非静默背压。
+
+### 身份绑定与硬件抽象
+
+- `popopx_init()` 现在调用所配置签名器的 `pubkey()` 并以常数时间与
+  `identity.pub` 比较，不匹配时以 `POPOPX_ERR_BINDING` 失败；句柄无法
+  以一个身份示人却用另一个身份签名。
+- `popopx_identity_provider` 把身份加载器与签名器加载器成对绑定，
+  安全元件启动路径无法混用两个来源的密钥材料；
+  `popopx_identity_provider_load()` 在触碰输出之前完成配对校验。
+
+### CRL 持久化：状态区分与防回滚
+
+- 新增错误码 `POPOPX_ERR_CORRUPT`（`-18`）与 `POPOPX_ERR_IO`
+  （`-19`）。存储契约区分 NOTFOUND、CORRUPT、IO 与 BUFFER；IO 在
+  失败开放与失败关闭两种模式下都是致命错误，`popopx_crl_load()`
+  只对前两者降级。
+- `popopx_crl_load()` 把列表 epoch 与持久化的 `crl_epoch` 比较；
+  回滚在失败开放下被忽略，失败关闭下以 `POPOPX_ERR_VERSION` 拒绝。
+  `popopx_crl_store()` 拒绝未增大的 epoch，并在提供 `erase` 回调时
+  于 epoch 写入失败后擦除已写入的列表。
+- `erase` 可以为 NULL；其成功/状态码契约已写入文档。
+
+### 时间信任与委托链
+
+- `popopx_time_info`（`unix_s`、`source`、`uncertainty_s`）让设备声明
+  对自身时钟的信任度。只有 `POPOPX_TIME_RTC` 与 `POPOPX_TIME_TRUSTED`
+  把墙钟时间送入凭证/CRL 检查；NONE、UPTIME 与回调失败一律产生
+  `now_s = 0`（无 RTC 设备禁用时间策略），凭证窗口本身仍按字面检查。
+- 新增 `popopx_credential_verify_chain()` 校验根在前的委托链：逐跳
+  主体链接、能力子集（`POPOPX_ERR_CREDENTIAL`）与有效期子集
+  （`POPOPX_ERR_TIME`），并在校验时重新检查，被委托方无法超出根的授予。
+
+### 配对加固
+
+- 状态不符的配对调用以 `POPOPX_ERR_STATE` 拒绝且不推进状态；对
+  `ACTIVE` 再次 complete、二次 respond、或中断进行的 `begin()` 都无法
+  重置会话。过期的截获 offer 以 `POPOPX_ERR_TIME` 失败。未提供 nonce
+  的 offer 仍会获得互不相同的 PAL 熵 nonce。
+
+### 测试与文档
+
+- 新增套件/用例覆盖授权入口（被撤销、旁路者、失败关闭、无锚）、
+  被撤销对端握手、队列溢出计数、初始化绑定、时间信任、注入故障的
+  回滚存储、委托链与配对重放。双语文档树同步记录以上全部内容。
+
 ## 1.1.0
 
 ### 高层 API

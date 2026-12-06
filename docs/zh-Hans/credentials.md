@@ -76,9 +76,25 @@ v1.1 的 `popopx_credential_verify()` 接收五个参数：解码、检查发行
 
 子凭证随后通过签名器 vtable 签名，与
 `popopx_credential_issue_signed()` 完全一致，因此父凭证私钥可以留在
-安全元件里（见[安全存储](secure-storage.md)）。子凭证就是一份普通凭证：
-父凭证的签名不会随线路携带，验证方信任它是因为其发行方就是锚点，而不是
-因为存在一条链。
+安全元件里（见[安全存储](secure-storage.md)）。
+
+委托凭证既可以按直接发行方单独校验，也可以按根在前的链校验：
+
+```c
+popopx_credential_ref chain[3] = {
+    { root_buf, root_len }, { mid_buf, mid_len }, { leaf_buf, leaf_len }
+};
+popopx_credential leaf;
+int rc = popopx_credential_verify_chain(&leaf, chain, 3, anchor_pub, now_unix);
+```
+
+`popopx_credential_verify_chain()` 先用与 `popopx_credential_verify()`
+相同的规则校验 `chain[0]`，然后逐跳检查：下一份凭证必须由上一份的主体
+签发（常数时间比较，否则 `POPOPX_ERR_CREDENTIAL`）、能力必须是子集
+（否则 `POPOPX_ERR_CREDENTIAL`）、有效期必须落在父凭证之内（否则
+`POPOPX_ERR_TIME`）。最后一份必须是叶子；成功时把解码后的叶子写入
+`*leaf`。跳过、乱序或重放某一跳都会失败；衰减在校验时重新检查，因此即使
+被委托方直接签名，也无法扩大根授予的权限。
 
 ## 两层权限模型
 

@@ -256,6 +256,151 @@ int main(void)
                   0);
     }
 
+    /* v1.1.1: full delegation-chain verification with attenuation. */
+    {
+        popopx_identity carol, dave;
+        popopx_signer bob_signer, carol_signer, mallory_signer;
+        popopx_credential root, mid, leaf;
+        popopx_credential_ref chain[3];
+        popopx_credential got;
+        uint8_t rbuf[PECS_CRED_MAX_SIZE], mbuf[PECS_CRED_MAX_SIZE];
+        uint8_t lbuf[PECS_CRED_MAX_SIZE];
+        size_t rlen = 0, mlen = 0, llen = 0;
+
+        make_identity(&carol, 0xc0);
+        make_identity(&dave, 0xd0);
+        popopx_signer_software(&bob_signer, &bob);
+        popopx_signer_software(&carol_signer, &carol);
+        popopx_signer_software(&mallory_signer, &mallory);
+
+        memset(&root, 0, sizeof(root));
+        memcpy(root.subject, bob.pub, 32);
+        root.capabilities = PECS_CAP_MESSAGE | PECS_CAP_ROUTE;
+        root.serial = 100;
+        root.not_before = 1000;
+        root.not_after = 2000;
+        CHECK_INT(popopx_credential_issue(&alice, &root, rbuf, sizeof(rbuf),
+                                          &rlen),
+                  0);
+
+        memset(&mid, 0, sizeof(mid));
+        memcpy(mid.subject, carol.pub, 32);
+        mid.capabilities = PECS_CAP_MESSAGE;
+        mid.serial = 101;
+        mid.not_before = 1100;
+        mid.not_after = 1900;
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &root, &mid,
+                                                    mbuf, sizeof(mbuf), &mlen),
+                  0);
+
+        memset(&leaf, 0, sizeof(leaf));
+        memcpy(leaf.subject, dave.pub, 32);
+        leaf.capabilities = PECS_CAP_MESSAGE;
+        leaf.serial = 102;
+        leaf.not_before = 1200;
+        leaf.not_after = 1800;
+        CHECK_INT(popopx_credential_issue_delegated(&carol_signer, &mid,
+                                                    &leaf, lbuf,
+                                                    sizeof(lbuf), &llen),
+                  0);
+
+        chain[0].buf = rbuf;
+        chain[0].len = rlen;
+        chain[1].buf = mbuf;
+        chain[1].len = mlen;
+        chain[2].buf = lbuf;
+        chain[2].len = llen;
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 3, alice.pub,
+                                                 1500),
+                  0);
+        CHECK(memcmp(got.subject, dave.pub, 32) == 0);
+        CHECK_INT(got.capabilities, PECS_CAP_MESSAGE);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 3, alice.pub,
+                                                 1150),
+                  POPOPX_ERR_TIME);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 3, alice.pub,
+                                                 1850),
+                  POPOPX_ERR_TIME);
+
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1500),
+                  0);
+        CHECK(memcmp(got.subject, carol.pub, 32) == 0);
+        CHECK_INT(got.capabilities, PECS_CAP_MESSAGE);
+
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 900),
+                  POPOPX_ERR_TIME);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1950),
+                  POPOPX_ERR_TIME);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, mallory.pub,
+                                                 1500),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* A compromised delegate cannot widen capabilities. */
+        memset(&leaf, 0, sizeof(leaf));
+        memcpy(leaf.subject, carol.pub, 32);
+        leaf.capabilities = PECS_CAP_MESSAGE | PECS_CAP_RELAY;
+        leaf.serial = 103;
+        leaf.not_before = 1100;
+        leaf.not_after = 1900;
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &leaf, lbuf,
+                                                 sizeof(lbuf), &llen),
+                  0);
+        chain[1].buf = lbuf;
+        chain[1].len = llen;
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* ... nor outlive its parent, even with a valid signature. */
+        leaf.capabilities = PECS_CAP_MESSAGE;
+        leaf.not_after = 2100;
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &leaf, lbuf,
+                                                 sizeof(lbuf), &llen),
+                  0);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_TIME);
+        leaf.not_after = 1900;
+        leaf.not_before = 999;
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &leaf, lbuf,
+                                                 sizeof(lbuf), &llen),
+                  0);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_TIME);
+
+        /* A hop signed by anyone but the previous subject is rejected. */
+        leaf.not_before = 1100;
+        CHECK_INT(popopx_credential_issue_signed(&mallory_signer, &leaf, lbuf,
+                                                 sizeof(lbuf), &llen),
+                  0);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* Root-only chain and structural arguments. */
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 1, alice.pub,
+                                                 1500),
+                  0);
+        CHECK(memcmp(got.subject, bob.pub, 32) == 0);
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 2, NULL, 1500),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_verify_chain(NULL, chain, 1, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_ARG);
+        chain[0].buf = NULL;
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 1, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_ARG);
+        chain[0].buf = rbuf;
+        CHECK_INT(popopx_credential_verify_chain(&got, chain, 0, alice.pub,
+                                                 1500),
+                  POPOPX_ERR_ARG);
+    }
+
     (void)i;
     return test_report("test_credential");
 }
