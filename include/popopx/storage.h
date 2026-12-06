@@ -38,8 +38,14 @@ typedef struct popopx_storage {
     void *ctx;
 } popopx_storage;
 
+/* v1.2.1 CRL persistence: two payload slots plus a commit marker that names
+ * the active one. The legacy crl/crl_epoch keys are only read for the
+ * one-time migration of devices upgrading from v1.1. */
 #define PECS_STORE_KEY_CRL "crl"
 #define PECS_STORE_KEY_CRL_EPOCH "crl_epoch"
+#define PECS_STORE_KEY_CRL_A "crl_a"
+#define PECS_STORE_KEY_CRL_B "crl_b"
+#define PECS_STORE_KEY_CRL_COMMIT "crl_commit"
 #define PECS_STORE_KEY_PAIR "pair"
 #define PECS_STORE_KEY_PAIR_USED "pair_used"
 

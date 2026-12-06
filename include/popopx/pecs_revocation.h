@@ -49,6 +49,29 @@ extern "C" {
     (PECS_CRL_HEADER_SIZE + PECS_CRL_MAX_ENTRIES * PECS_CRL_ENTRY_SIZE + \
      PECS_ED25519_SIG_LEN)
 
+/* ---- v1.2.1 two-slot persistence ---------------------------------------
+ * Persisted payload slot (LE): magic "CS"(2) ver1 slot1 epoch u32
+ * payload_len u16 rsv u16, then the CRL blob, then CRC32 over everything
+ * before it. The commit marker (magic "CM"(2) ver1 active_slot1 epoch u32
+ * CRC32) is the commit point: a slot is only trusted when the marker names
+ * it and both epochs agree, so a torn update can never resurrect or corrupt
+ * the previous list. */
+#define PECS_CRL_SLOT_MAGIC0 'C'
+#define PECS_CRL_SLOT_MAGIC1 'S'
+#define PECS_CRL_SLOT_VERSION 1
+#define PECS_CRL_SLOT_HEADER_SIZE 12
+#define PECS_CRL_SLOT_CRC_LEN 4
+#define PECS_CRL_SLOT_MAX_SIZE                                     \
+    (PECS_CRL_SLOT_HEADER_SIZE + PECS_CRL_MAX_SIZE + PECS_CRL_SLOT_CRC_LEN)
+
+#define PECS_CRL_COMMIT_MAGIC0 'C'
+#define PECS_CRL_COMMIT_MAGIC1 'M'
+#define PECS_CRL_COMMIT_VERSION 1
+#define PECS_CRL_COMMIT_SIZE 12
+
+#define PECS_CRL_SLOT_A 0
+#define PECS_CRL_SLOT_B 1
+
 typedef struct popopx_crl_entry {
     uint8_t subject[PECS_ED25519_PUB_LEN];
     uint64_t serial;
@@ -90,10 +113,16 @@ int popopx_crl_contains(const popopx_crl *crl,
                         const popopx_credential *cred);
 
 /* Verify and persist a CRL. The stored epoch is read first and the update is
- * rejected unless the new epoch is strictly greater. */
+ * rejected unless the new epoch is strictly greater. The update is written
+ * into the inactive slot and committed by the marker, so a power loss at any
+ * point leaves either the old or the new list readable - never neither. */
 int popopx_crl_store(const popopx_storage *storage,
                      const uint8_t trust_anchor[32], const uint8_t *buf,
                      size_t len, int64_t now_s);
+
+/* Erase every CRL-related key (both slots, the marker and the legacy pair).
+ * Recovery hook for integrators; absent keys count as success. */
+int popopx_crl_store_clear(const popopx_storage *storage);
 
 /* Load and verify the stored CRL. *valid is set to 1 only when a verified
  * list was returned. Missing or stale lists return POPOPX_ERR_NOTFOUND /
