@@ -572,7 +572,7 @@ int popopx_init(popopx *h, const popopx_config *cfg)
             h->own_cred_len = len;
     }
 
-    popopx_pairing_init(&h->pairing);
+    popopx_pairing_init_store(&h->pairing, h->storage);
     return POPOPX_OK;
 }
 
@@ -775,7 +775,7 @@ int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
     if (!h->have_anchor || !h->signer)
         return POPOPX_ERR_STATE;
     now = now_of(h);
-    popopx_pairing_init(&h->pairing);
+    popopx_pairing_init_store(&h->pairing, h->storage);
     rc = popopx_pairing_begin(&h->pairing, h->signer, NULL, now,
                               now ? now + 86400 : 0, uri, sizeof(uri));
     if (rc != POPOPX_OK)

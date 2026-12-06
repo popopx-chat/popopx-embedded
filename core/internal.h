@@ -99,6 +99,9 @@ void px_sha512_final(px_sha512_ctx *ctx, uint8_t out[64]);
 void px_hkdf2(uint8_t out1[32], uint8_t out2[32], const uint8_t ck[32],
               const void *ikm, size_t ikm_len);
 
+/* ---- CRC-32/IEEE (persisted-record integrity, not cryptographic) -------- */
+uint32_t px_crc32(const void *data, size_t len);
+
 /* ---- Curve25519 internals shared by x25519 and ed25519 ----------------- */
 typedef int64_t px_gf[16];
 

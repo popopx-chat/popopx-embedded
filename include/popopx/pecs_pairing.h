@@ -34,6 +34,7 @@
 #include "popopx/pecs_config.h"
 #include "popopx/pecs_credential.h"
 #include "popopx/secure_storage.h"
+#include "popopx/storage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,25 @@ extern "C" {
 #define PECS_PAIR_URI_PREFIX "popopx://pair?v=1&d="
 #define PECS_PAIR_CRED_PREFIX "popopx://cred?v=1&c="
 
+/* ---- Consumed-challenge replay defence ---------------------------------
+ * The offer nonce is the one-time challenge of a pairing run. The responder
+ * persists a ring of consumed (pairing_id, nonce_hash) pairs so a captured
+ * offer cannot be paired twice, including across a reboot on devices
+ * without an RTC.
+ *
+ * pair_used record (LE): "PBR1" ver1 count1 head1 rsv1,
+ *   PECS_PAIR_REPLAY_SLOTS x (pairing_id[32] || nonce_hash[32]),
+ *   CRC32 over everything before it. */
+#define PECS_PAIR_NONCE_LABEL "POPOPX-PECS-PAIR-NONCE-v1"
+#define PECS_PAIR_USED_VERSION 1
+#define PECS_PAIR_USED_HEADER_LEN 8
+#define PECS_PAIR_USED_ENTRY_LEN 64
+#define PECS_PAIR_USED_CRC_LEN 4
+#define PECS_PAIR_USED_RECORD_LEN                                   \
+    (PECS_PAIR_USED_HEADER_LEN +                                    \
+     PECS_PAIR_USED_ENTRY_LEN * PECS_PAIR_REPLAY_SLOTS +            \
+     PECS_PAIR_USED_CRC_LEN)
+
 typedef struct popopx_pair_offer {
     uint8_t version;
     uint8_t peer_pub[PECS_ED25519_PUB_LEN];
@@ -55,6 +75,26 @@ typedef struct popopx_pair_offer {
     int64_t not_after;
     uint8_t signature[PECS_ED25519_SIG_LEN];
 } popopx_pair_offer;
+
+typedef struct popopx_pair_binding {
+    /* SHA-256(label32("POPOPX-PECS-PAIR-v1") || 57B offer domain) */
+    uint8_t pairing_id[32];
+    /* SHA-256(label32(PECS_PAIR_NONCE_LABEL) || nonce[16]) */
+    uint8_t offer_nonce_hash[32];
+} popopx_pair_binding;
+
+int popopx_pair_binding_init(popopx_pair_binding *out,
+                             const popopx_pair_offer *offer);
+
+/* Ring queries. check() never writes; consume() appends and returns
+ * POPOPX_ERR_REPLAY when either field of the binding is already present.
+ * consume() reports success only after the record is durable. */
+int popopx_pair_used_check(const popopx_storage *store,
+                           const popopx_pair_offer *offer);
+int popopx_pair_used_consume(const popopx_storage *store,
+                             const popopx_pair_offer *offer);
+/* Erase the ring; POPOPX_ERR_NOTFOUND counts as success. */
+int popopx_pair_used_reset(const popopx_storage *store);
 
 /* Create and sign an offer. nonce NULL fills from PAL entropy. not_after 0
  * means no expiry. out must hold PECS_PAIR_OFFER_LEN bytes. */
@@ -111,9 +151,17 @@ typedef struct popopx_pairing {
     popopx_pair_offer offer;
     popopx_credential credential;
     int64_t started_at;
+    /* NULL keeps the v1 in-memory behaviour (no replay persistence). */
+    const popopx_storage *store;
 } popopx_pairing;
 
 void popopx_pairing_init(popopx_pairing *pairing);
+/* Same as popopx_pairing_init() with a persistence backend attached; the
+ * store may be NULL. attach_store() only swaps the backend. */
+int popopx_pairing_init_store(popopx_pairing *pairing,
+                              const popopx_storage *store);
+int popopx_pairing_attach_store(popopx_pairing *pairing,
+                                const popopx_storage *store);
 
 /* Initiator: generate an offer and emit its URI. IDLE/FAILED -> OFFERED. */
 int popopx_pairing_begin(popopx_pairing *pairing, const popopx_signer *signer,

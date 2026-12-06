@@ -11,6 +11,7 @@ if(DEFINED ESP_PLATFORM)
     idf_component_register(
         SRCS
             "core/chacha20poly1305.c"
+            "core/crc32.c"
             "core/credential.c"
             "core/curve25519.c"
             "core/d2d.c"
@@ -130,6 +131,7 @@ endif()
 
 add_library(pecs STATIC
     core/chacha20poly1305.c
+    core/crc32.c
     core/credential.c
     core/curve25519.c
     core/d2d.c

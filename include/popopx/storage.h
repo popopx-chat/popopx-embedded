@@ -41,10 +41,11 @@ typedef struct popopx_storage {
 #define PECS_STORE_KEY_CRL "crl"
 #define PECS_STORE_KEY_CRL_EPOCH "crl_epoch"
 #define PECS_STORE_KEY_PAIR "pair"
+#define PECS_STORE_KEY_PAIR_USED "pair_used"
 
 /* Reference RAM backend. The slot table lives in the caller-owned
  * popopx_memstore so several independent nodes can exist in one process. */
-#define POPOPX_MEMSTORE_SLOTS 4
+#define POPOPX_MEMSTORE_SLOTS 8
 #define POPOPX_MEMSTORE_VALUE_MAX 1024
 
 typedef struct popopx_memstore {

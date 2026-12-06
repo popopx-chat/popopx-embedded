@@ -129,6 +129,12 @@
 #define PECS_REKEY_TOMBSTONE_FRAMES 16
 #endif
 
+/* Persisted consumed-pairing-challenge ring size (replay defence that
+ * survives reboot on devices without an RTC). */
+#ifndef PECS_PAIR_REPLAY_SLOTS
+#define PECS_PAIR_REPLAY_SLOTS 4
+#endif
+
 /* Broadcast destination node id. */
 #define PECS_NODE_BROADCAST ((uint64_t)0xFFFFFFFFFFFFFFFFULL)
 

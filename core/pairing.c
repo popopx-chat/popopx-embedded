@@ -14,6 +14,10 @@ static const char pair_label[] = "POPOPX-PECS-PAIR-v1";
 static const char b64url_alphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+#define PAIR_USED_BODY_LEN \
+    (PECS_PAIR_USED_HEADER_LEN + \
+     PECS_PAIR_USED_ENTRY_LEN * PECS_PAIR_REPLAY_SLOTS)
+
 static int b64url_value(char c)
 {
     if (c >= 'A' && c <= 'Z')
@@ -139,6 +143,150 @@ static void offer_signature_msg(const popopx_pair_offer *offer,
     memset(msg, 0, 32);
     memcpy(msg, pair_label, sizeof(pair_label) - 1);
     offer_payload(offer, msg + 32);
+}
+
+int popopx_pair_binding_init(popopx_pair_binding *out,
+                             const popopx_pair_offer *offer)
+{
+    uint8_t msg[32 + PECS_PAIR_SIGNED_LEN];
+    uint8_t nh[32 + PECS_PAIR_NONCE_LEN];
+
+    if (!out || !offer)
+        return POPOPX_ERR_ARG;
+    offer_signature_msg(offer, msg);
+    popopx_sha256(out->pairing_id, msg, sizeof(msg));
+    memset(nh, 0, 32);
+    memcpy(nh, PECS_PAIR_NONCE_LABEL, sizeof(PECS_PAIR_NONCE_LABEL) - 1);
+    memcpy(nh + 32, offer->nonce, PECS_PAIR_NONCE_LEN);
+    popopx_sha256(out->offer_nonce_hash, nh, sizeof(nh));
+    popopx_wipe(nh, sizeof(nh));
+    return POPOPX_OK;
+}
+
+static void pair_used_empty(uint8_t rec[PECS_PAIR_USED_RECORD_LEN])
+{
+    memset(rec, 0, PECS_PAIR_USED_RECORD_LEN);
+    memcpy(rec, "PBR1", 4);
+    rec[4] = PECS_PAIR_USED_VERSION;
+    px_st32le(rec + PAIR_USED_BODY_LEN, px_crc32(rec, PAIR_USED_BODY_LEN));
+}
+
+static int pair_used_load(const popopx_storage *store,
+                          uint8_t rec[PECS_PAIR_USED_RECORD_LEN])
+{
+    size_t len = 0;
+    int rc = store->read(store->ctx, PECS_STORE_KEY_PAIR_USED, rec,
+                         PECS_PAIR_USED_RECORD_LEN, &len);
+
+    if (rc == POPOPX_ERR_NOTFOUND) {
+        pair_used_empty(rec);
+        return POPOPX_OK;
+    }
+    if (rc == POPOPX_ERR_BUFFER)
+        return POPOPX_ERR_CORRUPT;
+    if (rc != POPOPX_OK)
+        return POPOPX_ERR_IO;
+    if (len != PECS_PAIR_USED_RECORD_LEN || memcmp(rec, "PBR1", 4) != 0 ||
+        rec[4] != PECS_PAIR_USED_VERSION ||
+        rec[5] > PECS_PAIR_REPLAY_SLOTS ||
+        rec[6] >= PECS_PAIR_REPLAY_SLOTS)
+        return POPOPX_ERR_CORRUPT;
+    if (px_ld32le(rec + PAIR_USED_BODY_LEN) !=
+        px_crc32(rec, PAIR_USED_BODY_LEN))
+        return POPOPX_ERR_CORRUPT;
+    return POPOPX_OK;
+}
+
+static int pair_used_contains(const uint8_t rec[PECS_PAIR_USED_RECORD_LEN],
+                              const popopx_pair_binding *b)
+{
+    uint8_t count = rec[5];
+    uint8_t head = rec[6];
+    uint8_t i;
+
+    for (i = 0; i < count; i++) {
+        uint8_t idx =
+            (uint8_t)((head + PECS_PAIR_REPLAY_SLOTS - 1u - i) %
+                      PECS_PAIR_REPLAY_SLOTS);
+        const uint8_t *e =
+            rec + PECS_PAIR_USED_HEADER_LEN + PECS_PAIR_USED_ENTRY_LEN * idx;
+
+        if (popopx_ct_compare(e, b->pairing_id, 32) ||
+            popopx_ct_compare(e + 32, b->offer_nonce_hash, 32))
+            return 1;
+    }
+    return 0;
+}
+
+static void pair_used_append(uint8_t rec[PECS_PAIR_USED_RECORD_LEN],
+                             const popopx_pair_binding *b)
+{
+    uint8_t head = rec[6];
+    uint8_t *e = rec + PECS_PAIR_USED_HEADER_LEN +
+                 PECS_PAIR_USED_ENTRY_LEN * head;
+
+    memcpy(e, b->pairing_id, 32);
+    memcpy(e + 32, b->offer_nonce_hash, 32);
+    rec[6] = (uint8_t)((head + 1u) % PECS_PAIR_REPLAY_SLOTS);
+    if (rec[5] < PECS_PAIR_REPLAY_SLOTS)
+        rec[5]++;
+    px_st32le(rec + PAIR_USED_BODY_LEN, px_crc32(rec, PAIR_USED_BODY_LEN));
+}
+
+int popopx_pair_used_check(const popopx_storage *store,
+                           const popopx_pair_offer *offer)
+{
+    popopx_pair_binding b;
+    uint8_t rec[PECS_PAIR_USED_RECORD_LEN];
+    int rc;
+
+    if (!store || !store->read || !offer)
+        return POPOPX_ERR_ARG;
+    rc = popopx_pair_binding_init(&b, offer);
+    if (rc != POPOPX_OK)
+        return rc;
+    rc = pair_used_load(store, rec);
+    if (rc != POPOPX_OK)
+        return rc;
+    return pair_used_contains(rec, &b) ? POPOPX_ERR_REPLAY : POPOPX_OK;
+}
+
+int popopx_pair_used_consume(const popopx_storage *store,
+                             const popopx_pair_offer *offer)
+{
+    popopx_pair_binding b;
+    uint8_t rec[PECS_PAIR_USED_RECORD_LEN];
+    int rc;
+
+    if (!store || !store->read || !store->write || !offer)
+        return POPOPX_ERR_ARG;
+    rc = popopx_pair_binding_init(&b, offer);
+    if (rc != POPOPX_OK)
+        return rc;
+    rc = pair_used_load(store, rec);
+    if (rc != POPOPX_OK)
+        return rc;
+    if (pair_used_contains(rec, &b))
+        return POPOPX_ERR_REPLAY;
+    pair_used_append(rec, &b);
+    rc = store->write(store->ctx, PECS_STORE_KEY_PAIR_USED, rec, sizeof(rec));
+    if (rc == POPOPX_OK)
+        return POPOPX_OK;
+    if (rc == POPOPX_ERR_FULL || rc == POPOPX_ERR_IO)
+        return rc;
+    return POPOPX_ERR_IO;
+}
+
+int popopx_pair_used_reset(const popopx_storage *store)
+{
+    int rc;
+
+    if (!store || !store->erase)
+        return POPOPX_ERR_ARG;
+    rc = store->erase(store->ctx, PECS_STORE_KEY_PAIR_USED);
+    if (rc == POPOPX_OK || rc == POPOPX_ERR_NOTFOUND)
+        return POPOPX_OK;
+    return POPOPX_ERR_IO;
 }
 
 int popopx_pair_offer_create(popopx_pair_offer *offer,
@@ -299,10 +447,27 @@ int popopx_pair_cred_from_uri(popopx_credential *cred, const char *uri)
 
 void popopx_pairing_init(popopx_pairing *pairing)
 {
+    (void)popopx_pairing_init_store(pairing, NULL);
+}
+
+int popopx_pairing_init_store(popopx_pairing *pairing,
+                              const popopx_storage *store)
+{
     if (!pairing)
-        return;
+        return POPOPX_ERR_ARG;
     memset(pairing, 0, sizeof(*pairing));
     pairing->state = POPOPX_PAIR_IDLE;
+    pairing->store = store;
+    return POPOPX_OK;
+}
+
+int popopx_pairing_attach_store(popopx_pairing *pairing,
+                                const popopx_storage *store)
+{
+    if (!pairing)
+        return POPOPX_ERR_ARG;
+    pairing->store = store;
+    return POPOPX_OK;
 }
 
 int popopx_pairing_begin(popopx_pairing *pairing, const popopx_signer *signer,
@@ -354,6 +519,16 @@ int popopx_pairing_accept(popopx_pairing *pairing,
     if (now_s != 0 && offer->not_after != 0 && now_s > offer->not_after) {
         pairing->state = POPOPX_PAIR_FAILED;
         return POPOPX_ERR_TIME;
+    }
+    /* One-time challenge: the record must be durable before the offer is
+     * adopted, or a power loss would launder a replayed offer. */
+    if (pairing->store) {
+        int rc = popopx_pair_used_consume(pairing->store, offer);
+
+        if (rc != POPOPX_OK) {
+            pairing->state = POPOPX_PAIR_FAILED;
+            return rc;
+        }
     }
     pairing->offer = *offer;
     pairing->started_at = now_s;
