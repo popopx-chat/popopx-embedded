@@ -115,15 +115,87 @@ int popopx_credential_issue(const popopx_identity *issuer,
     return POPOPX_OK;
 }
 
+int popopx_credential_issue_signed(const popopx_signer *signer,
+                                   popopx_credential *cred, uint8_t *out,
+                                   size_t cap, size_t *out_len)
+{
+    uint8_t issuer_pub[PECS_ED25519_PUB_LEN];
+    size_t prefix, total;
+    int rc;
+
+    if (!signer || !signer->pubkey || !signer->sign || !cred || !out ||
+        !out_len || cred->label_len > PECS_CRED_MAX_LABEL)
+        return POPOPX_ERR_ARG;
+    rc = signer->pubkey(signer->ctx, issuer_pub);
+    if (rc != POPOPX_OK)
+        return rc;
+    cred->version = PECS_CRED_VERSION;
+    memcpy(cred->issuer, issuer_pub, PECS_ED25519_PUB_LEN);
+    if (popopx_ct_compare(cred->issuer, cred->subject, PECS_ED25519_PUB_LEN))
+        cred->flags |= PECS_CRED_FLAG_SELF_ISSUED;
+    else
+        cred->flags &= (uint8_t)~PECS_CRED_FLAG_SELF_ISSUED;
+
+    prefix = encoded_prefix_len(cred);
+    total = prefix + PECS_ED25519_SIG_LEN;
+    if (cap < total)
+        return POPOPX_ERR_BUFFER;
+
+    write_header(cred, out);
+    rc = popopx_signer_sign_checked(signer, out, prefix, cred->signature);
+    if (rc != POPOPX_OK)
+        return rc;
+    memcpy(out + prefix, cred->signature, PECS_ED25519_SIG_LEN);
+    *out_len = total;
+    return POPOPX_OK;
+}
+
+int popopx_credential_issue_delegated(const popopx_signer *signer,
+                                      const popopx_credential *parent,
+                                      popopx_credential *child, uint8_t *out,
+                                      size_t cap, size_t *out_len)
+{
+    uint8_t signer_pub[PECS_ED25519_PUB_LEN];
+    int rc;
+
+    if (!signer || !signer->pubkey || !parent || !child || !out || !out_len ||
+        child->label_len > PECS_CRED_MAX_LABEL)
+        return POPOPX_ERR_ARG;
+    if (child->capabilities & (uint16_t)~parent->capabilities)
+        return POPOPX_ERR_CREDENTIAL;
+    if (child->not_before < parent->not_before)
+        return POPOPX_ERR_TIME;
+    if (parent->not_after != 0 &&
+        (child->not_after == 0 || child->not_after > parent->not_after))
+        return POPOPX_ERR_TIME;
+    rc = signer->pubkey(signer->ctx, signer_pub);
+    if (rc != POPOPX_OK)
+        return rc;
+    if (!popopx_ct_compare(signer_pub, parent->subject, PECS_ED25519_PUB_LEN))
+        return POPOPX_ERR_CREDENTIAL;
+    return popopx_credential_issue_signed(signer, child, out, cap, out_len);
+}
+
 int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
-                             size_t len, int64_t now_s)
+                             size_t len, const uint8_t trust_anchor[32],
+                             int64_t now_s)
 {
     int rc;
 
+    if (!trust_anchor)
+        return POPOPX_ERR_ARG;
     rc = popopx_credential_decode(cred, buf, len);
     if (rc != POPOPX_OK)
         return rc;
-    rc = popopx_ed25519_verify(cred->issuer, buf, encoded_prefix_len(cred),
+    if (!popopx_ct_compare(cred->issuer, trust_anchor, 32))
+        return POPOPX_ERR_CREDENTIAL;
+    if (cred->flags & PECS_CRED_FLAG_SELF_ISSUED) {
+        if (!popopx_ct_compare(cred->issuer, cred->subject, 32))
+            return POPOPX_ERR_CREDENTIAL;
+    } else if (popopx_ct_compare(cred->issuer, cred->subject, 32)) {
+        return POPOPX_ERR_CREDENTIAL;
+    }
+    rc = popopx_ed25519_verify(trust_anchor, buf, encoded_prefix_len(cred),
                                cred->signature);
     if (rc != POPOPX_OK)
         return POPOPX_ERR_CREDENTIAL;
@@ -139,4 +211,20 @@ int popopx_credential_has_cap(const popopx_credential *cred, uint16_t cap)
     if (!cred)
         return 0;
     return (cred->capabilities & cap) == cap;
+}
+
+uint16_t popopx_credential_effective_caps(const popopx_credential *cred,
+                                          uint16_t local_policy)
+{
+    if (!cred)
+        return 0;
+    return (uint16_t)(cred->capabilities & local_policy);
+}
+
+int popopx_credential_permits(const popopx_credential *cred,
+                              uint16_t required, uint16_t local_policy)
+{
+    uint16_t effective = popopx_credential_effective_caps(cred, local_policy);
+
+    return (effective & required) == required;
 }

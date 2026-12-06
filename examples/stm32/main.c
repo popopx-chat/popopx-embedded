@@ -172,7 +172,8 @@ int main(void)
     rc = popopx_credential_issue(&id, &cred, cred_buf, sizeof(cred_buf),
                                  &cred_len);
     if (rc == POPOPX_OK)
-        rc = popopx_credential_verify(&checked, cred_buf, cred_len, 0);
+        rc = popopx_credential_verify(&checked, cred_buf, cred_len, id.pub,
+                                      0);
     out_str("self-credential: ");
     out_str(rc == POPOPX_OK ? "ok" : "FAIL");
     if (rc == POPOPX_OK) {

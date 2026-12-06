@@ -1,0 +1,127 @@
+{
+  "bind": {
+    "label": "POPOPX-PECS-BIND-v1",
+    "label_field_len": 32,
+    "magic": 183,
+    "packet_len": 97,
+    "signed_len": 96
+  },
+  "credential": {
+    "capabilities": {
+      "message": 1,
+      "pair": 8,
+      "relay": 4,
+      "route": 2
+    },
+    "flags": {
+      "self_issued": 1
+    },
+    "header_len": 97,
+    "magic": "PC",
+    "max_label": 32,
+    "max_size": 193,
+    "version": 1
+  },
+  "crl": {
+    "entry_len": 40,
+    "header_len": 56,
+    "magic": "PR",
+    "max_entries": 16,
+    "version": 1
+  },
+  "frame": {
+    "aad": "header with ttl byte (offset 5) zeroed",
+    "broadcast": "0xFFFFFFFFFFFFFFFF",
+    "encrypted_flag": 1,
+    "fields": [
+      {
+        "name": "magic",
+        "offset": 0,
+        "size": 2
+      },
+      {
+        "name": "version",
+        "offset": 2,
+        "size": 1
+      },
+      {
+        "name": "type",
+        "offset": 3,
+        "size": 1
+      },
+      {
+        "name": "flags",
+        "offset": 4,
+        "size": 1
+      },
+      {
+        "name": "ttl",
+        "offset": 5,
+        "size": 1
+      },
+      {
+        "name": "reserved",
+        "offset": 6,
+        "size": 2
+      },
+      {
+        "name": "src",
+        "offset": 8,
+        "size": 8
+      },
+      {
+        "name": "dst",
+        "offset": 16,
+        "size": 8
+      },
+      {
+        "name": "seq",
+        "offset": 24,
+        "size": 8
+      },
+      {
+        "name": "payload_len",
+        "offset": 32,
+        "size": 2
+      }
+    ],
+    "header_len": 34,
+    "magic": "PX",
+    "types": {
+      "control": 2,
+      "data": 1
+    },
+    "version": 1
+  },
+  "handshake": {
+    "m1": 32,
+    "m2": 80,
+    "m3": 48
+  },
+  "limits": {
+    "max_frame_size": 1024,
+    "max_links": 4,
+    "max_peers": 4,
+    "max_routes": 16,
+    "max_ttl": 16,
+    "replay_window": 64
+  },
+  "pair": {
+    "cred_uri_scheme": "popopx://cred",
+    "label": "POPOPX-PECS-PAIR-v1",
+    "label_field_len": 32,
+    "offer_len": 121,
+    "offer_magic": 184,
+    "signed_len": 57,
+    "uri_scheme": "popopx://pair",
+    "version": 1
+  },
+  "schema": "popopx-pecs-constants/1",
+  "sdk_version": "1.1.0",
+  "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
+  "topic": {
+    "header_len": 1,
+    "max_len": 32
+  },
+  "wire_version": 1
+}

@@ -62,12 +62,17 @@ set(PECS_CORE_SRC
     ${PECS_ROOT}/core/hmac.c
     ${PECS_ROOT}/core/identity.c
     ${PECS_ROOT}/core/ota.c
+    ${PECS_ROOT}/core/pairing.c
     ${PECS_ROOT}/core/pal.c
+    ${PECS_ROOT}/core/popopx.c
     ${PECS_ROOT}/core/replay.c
+    ${PECS_ROOT}/core/revocation.c
     ${PECS_ROOT}/core/ringbuf.c
+    ${PECS_ROOT}/core/secure_storage.c
     ${PECS_ROOT}/core/session.c
     ${PECS_ROOT}/core/sha256.c
     ${PECS_ROOT}/core/sha512.c
+    ${PECS_ROOT}/core/storage.c
 )
 
 add_executable(pecs_stm32_demo

@@ -1,5 +1,5 @@
 /*
- * PECS v1.0 - authorization credentials.
+ * PECS v1.1 - authorization credentials.
  *
  * A compact fixed-layout, issuer-signed grant:
  *
@@ -18,8 +18,12 @@
  *   97   N     label (0..32 bytes, UTF-8)
  *   97+N 64    Ed25519 signature by issuer over bytes [0, 97+N)
  *
- * Self-issued credentials (issuer == subject) bootstrap a device with no
- * authority at all; pairing exchanges credentials out of band.
+ * v1.1 trust model: verification is anchored. The pinned anchor key must
+ * equal the credential issuer; a SELF_ISSUED credential is accepted only
+ * when issuer == subject == anchor (first-boot bootstrap). Authorization is
+ * a second layer: effective capabilities are the credential bits filtered
+ * through the local policy mask, and callers test requirements against the
+ * effective set with popopx_credential_permits().
  *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 POPOPX
@@ -32,6 +36,7 @@
 
 #include "popopx/pecs_config.h"
 #include "popopx/pecs_identity.h"
+#include "popopx/secure_storage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,12 +72,39 @@ int popopx_credential_issue(const popopx_identity *issuer,
                             popopx_credential *cred, uint8_t *out, size_t cap,
                             size_t *out_len);
 
-/* Decode + Ed25519 verify + validity window check (now_s, unix seconds). */
-int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
-                             size_t len, int64_t now_s);
+/* As above, but the private key stays behind a signer (secure element). */
+int popopx_credential_issue_signed(const popopx_signer *signer,
+                                   popopx_credential *cred, uint8_t *out,
+                                   size_t cap, size_t *out_len);
 
-/* Capability test: returns 1 if all bits in cap are granted. */
+/* Issue a child credential with enforced attenuation: the signer must be
+ * the parent subject, the child capabilities must be a subset of the
+ * parent's, and the child validity window must lie inside the parent's. */
+int popopx_credential_issue_delegated(const popopx_signer *signer,
+                                      const popopx_credential *parent,
+                                      popopx_credential *child, uint8_t *out,
+                                      size_t cap, size_t *out_len);
+
+/* Decode + anchor check + Ed25519 verify + validity window check.
+ * trust_anchor MUST be non-NULL; NULL is rejected (enforcement is not
+ * optional in v1.1). Self-issued credentials are accepted only when the
+ * issuer, subject and anchor are all the same key. */
+int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
+                             size_t len, const uint8_t trust_anchor[32],
+                             int64_t now_s);
+
+/* Capability test at the credential layer: returns 1 if all bits in cap are
+ * granted. */
 int popopx_credential_has_cap(const popopx_credential *cred, uint16_t cap);
+
+/* Layer 2 of the permission model: credential capabilities filtered through
+ * the local policy mask. */
+uint16_t popopx_credential_effective_caps(const popopx_credential *cred,
+                                          uint16_t local_policy);
+
+/* Returns 1 iff every required bit survives the local policy mask. */
+int popopx_credential_permits(const popopx_credential *cred,
+                              uint16_t required, uint16_t local_policy);
 
 #ifdef __cplusplus
 }

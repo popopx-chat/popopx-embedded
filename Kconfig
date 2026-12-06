@@ -37,4 +37,28 @@ menu "PECS (Popopx Embedded Communication Standard)"
         range 1 255
         default 16
 
+    config PECS_MAX_PEERS
+        int "High-level API peer slots"
+        range 1 16
+        default 4
+        help
+            Concurrent encrypted sessions tracked by the popopx high-level
+            API (popopx_connect / popopx_poll).
+
+    config PECS_TOPIC_MAX
+        int "Application topic length limit (bytes)"
+        range 1 64
+        default 32
+        help
+            Maximum topic name carried inside the Noise session as
+            topic_len(1) || topic(N) || payload.
+
+    config PECS_CRL_MAX_ENTRIES
+        int "Revocation list entries per CRL"
+        range 1 128
+        default 16
+        help
+            Bounds popopx_crl storage; the encoded list is
+            56 + 40 * entries + 64 bytes.
+
 endmenu

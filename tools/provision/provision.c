@@ -532,7 +532,8 @@ static int cmd_verify(int argc, char **argv)
         if (popopx_credential_encode(&cred, raw, sizeof(raw), &raw_len) !=
                 POPOPX_OK)
             die("verify: credential encode");
-        rc = popopx_credential_verify(&cred, raw, raw_len, (int64_t)now);
+        rc = popopx_credential_verify(&cred, raw, raw_len, authority_pub,
+                                          (int64_t)now);
         if (rc != POPOPX_OK) {
             printf("credential-window: INVALID (%d)\n", rc);
             printf("status: INVALID\n");

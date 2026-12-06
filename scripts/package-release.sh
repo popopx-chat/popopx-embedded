@@ -79,7 +79,8 @@ mkdir -p "$STAGE/include" "$STAGE/lib" "$STAGE/bin" "$STAGE/docs" \
     "$STAGE/tests" "$STAGE/scripts" "$STAGE/examples" "$STAGE/tools"
 
 cp -R "$ROOT/include/popopx" "$STAGE/include/"
-mkdir -p "$STAGE/core"
+mkdir -p "$STAGE/core" "$STAGE/generated"
+cp -R "$ROOT/generated/." "$STAGE/generated/"
 cp "$ROOT"/core/*.c "$ROOT"/core/*.h "$STAGE/core/"
 cp -R "$ROOT/pal" "$STAGE/pal"
 cp -R "$ROOT/tests/." "$STAGE/tests/"

@@ -11,9 +11,9 @@
 
 /* ---- Version ----------------------------------------------------------- */
 #define PECS_VERSION_MAJOR 1
-#define PECS_VERSION_MINOR 0
+#define PECS_VERSION_MINOR 1
 #define PECS_VERSION_PATCH 0
-#define PECS_VERSION_STRING "1.0.0"
+#define PECS_VERSION_STRING "1.1.0"
 
 /* ---- Wire sizes (normative, do not tune) ------------------------------- */
 #define PECS_NODE_ID_LEN 8          /* truncated SHA-256 of Ed25519 pubkey   */
@@ -86,8 +86,35 @@
 #define PECS_MAX_TTL 16
 #endif
 
+/* High-level API bounds (v1.1). */
+#ifndef PECS_MAX_PEERS
+#define PECS_MAX_PEERS 4
+#endif
+
+#ifndef PECS_TOPIC_MAX
+#define PECS_TOPIC_MAX 32
+#endif
+
+#ifndef PECS_CRL_MAX_ENTRIES
+#define PECS_CRL_MAX_ENTRIES 16
+#endif
+
 /* Broadcast destination node id. */
 #define PECS_NODE_BROADCAST ((uint64_t)0xFFFFFFFFFFFFFFFFULL)
 
-/* Compile-time sanity checks (C11 _Static_assert is used in the core). */
+/* Wire-format lock: the values below are part of the frozen v1 wire contract
+ * and mirrored in generated/pecs_constants.json. Compile-time gates make an
+ * accidental edit fail every build instead of silently diverging. */
+#if defined(__cplusplus)
+static_assert(PECS_D2D_HEADER_SIZE == 34, "frozen D2D header size");
+static_assert(PECS_BIND_PACKET_LEN == 97, "frozen identity bind size");
+static_assert(PECS_CRED_HEADER_SIZE == 97, "frozen credential header size");
+static_assert(PECS_CRED_MAX_SIZE == 193, "frozen credential max size");
+#else
+_Static_assert(PECS_D2D_HEADER_SIZE == 34, "frozen D2D header size");
+_Static_assert(PECS_BIND_PACKET_LEN == 97, "frozen identity bind size");
+_Static_assert(PECS_CRED_HEADER_SIZE == 97, "frozen credential header size");
+_Static_assert(PECS_CRED_MAX_SIZE == 193, "frozen credential max size");
+#endif
+
 #endif /* POPOPX_PECS_CONFIG_H */

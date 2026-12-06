@@ -18,12 +18,17 @@ if(DEFINED ESP_PLATFORM)
             "core/hmac.c"
             "core/identity.c"
             "core/ota.c"
+            "core/pairing.c"
             "core/pal.c"
+            "core/popopx.c"
             "core/replay.c"
+            "core/revocation.c"
             "core/ringbuf.c"
+            "core/secure_storage.c"
             "core/session.c"
             "core/sha256.c"
             "core/sha512.c"
+            "core/storage.c"
             "pal/baremetal/pal_baremetal.c"
             "pal/freertos/pal_freertos.c"
         INCLUDE_DIRS "include"
@@ -55,6 +60,18 @@ if(DEFINED ESP_PLATFORM)
         list(APPEND PECS_IDF_DEFINITIONS
             "PECS_MAX_TTL=${CONFIG_PECS_MAX_TTL}")
     endif()
+    if(CONFIG_PECS_MAX_PEERS)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_MAX_PEERS=${CONFIG_PECS_MAX_PEERS}")
+    endif()
+    if(CONFIG_PECS_TOPIC_MAX)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_TOPIC_MAX=${CONFIG_PECS_TOPIC_MAX}")
+    endif()
+    if(CONFIG_PECS_CRL_MAX_ENTRIES)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_CRL_MAX_ENTRIES=${CONFIG_PECS_CRL_MAX_ENTRIES}")
+    endif()
     if(PECS_IDF_DEFINITIONS)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC
             ${PECS_IDF_DEFINITIONS})
@@ -63,7 +80,7 @@ if(DEFINED ESP_PLATFORM)
 endif()
 
 cmake_minimum_required(VERSION 3.16)
-project(pecs VERSION 1.0.0 LANGUAGES C)
+project(pecs VERSION 1.1.0 LANGUAGES C)
 
 option(PECS_BUILD_TESTS "Build the unit test suite" ON)
 option(PECS_BUILD_TOOLS "Build the host CLI tools" ON)
@@ -96,12 +113,17 @@ add_library(pecs STATIC
     core/hmac.c
     core/identity.c
     core/ota.c
+    core/pairing.c
     core/pal.c
+    core/popopx.c
     core/replay.c
+    core/revocation.c
     core/ringbuf.c
+    core/secure_storage.c
     core/session.c
     core/sha256.c
     core/sha512.c
+    core/storage.c
 )
 target_include_directories(pecs
     PUBLIC include
@@ -137,6 +159,10 @@ if(PECS_BUILD_TESTS)
         test_d2d
         test_ota
         test_integration
+        test_secure_storage
+        test_revocation
+        test_pairing
+        test_highlevel
     )
     foreach(suite ${PECS_TEST_SUITES})
         add_executable(${suite} tests/${suite}.c tests/test_pal.c)

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""PECS v1.0 - constant tables and wire transcript generator.
+"""PECS v1.1 - constant tables, wire transcript and cross-language JSON.
 
 Usage:
     python3 scripts/gen_constants.py            # self-check + print transcript
-    python3 scripts/gen_constants.py --check    # verify core/*_tables.h on disk
-    python3 scripts/gen_constants.py --write    # regenerate core/*_tables.h
+    python3 scripts/gen_constants.py --check    # verify generated artifacts
+    python3 scripts/gen_constants.py --write    # regenerate generated artifacts
+                                                # (core/*_tables.h +
+                                                #  generated/pecs_constants.json)
 
 Pure Python, no third-party imports. Every primitive used here is validated
 against its FIPS/RFC vector before any table or transcript is emitted.
@@ -14,7 +16,9 @@ Copyright (c) 2026 POPOPX
 """
 import hashlib
 import hmac
+import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -482,6 +486,140 @@ HEADERS = [
     ("core/curve_tables.h", curve_header),
 ]
 
+# ------------------------------------------------ cross-language constants
+# The JSON below is the single source of truth consumed by non-C bindings.
+# It is cross-checked against pecs_config.h so the two copies cannot drift.
+CONFIG_HEADER = "include/popopx/pecs_config.h"
+
+
+def constants_doc():
+    return {
+        "schema": "popopx-pecs-constants/1",
+        "sdk_version": "1.1.0",
+        "wire_version": 1,
+        "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
+        "handshake": {"m1": 32, "m2": 80, "m3": 48},
+        "bind": {
+            "packet_len": 97,
+            "magic": 0xB7,
+            "label": "POPOPX-PECS-BIND-v1",
+            "label_field_len": 32,
+            "signed_len": 96,
+        },
+        "frame": {
+            "header_len": 34,
+            "magic": "PX",
+            "version": 1,
+            "aad": "header with ttl byte (offset 5) zeroed",
+            "fields": [
+                {"name": "magic", "offset": 0, "size": 2},
+                {"name": "version", "offset": 2, "size": 1},
+                {"name": "type", "offset": 3, "size": 1},
+                {"name": "flags", "offset": 4, "size": 1},
+                {"name": "ttl", "offset": 5, "size": 1},
+                {"name": "reserved", "offset": 6, "size": 2},
+                {"name": "src", "offset": 8, "size": 8},
+                {"name": "dst", "offset": 16, "size": 8},
+                {"name": "seq", "offset": 24, "size": 8},
+                {"name": "payload_len", "offset": 32, "size": 2},
+            ],
+            "types": {"data": 1, "control": 2},
+            "encrypted_flag": 1,
+            "broadcast": "0xFFFFFFFFFFFFFFFF",
+        },
+        "credential": {
+            "version": 1,
+            "magic": "PC",
+            "header_len": 97,
+            "max_label": 32,
+            "max_size": 193,
+            "flags": {"self_issued": 1},
+            "capabilities": {"message": 1, "route": 2, "relay": 4, "pair": 8},
+        },
+        "crl": {
+            "version": 1,
+            "magic": "PR",
+            "header_len": 56,
+            "entry_len": 40,
+            "max_entries": 16,
+        },
+        "pair": {
+            "version": 1,
+            "offer_len": 121,
+            "offer_magic": 0xB8,
+            "label": "POPOPX-PECS-PAIR-v1",
+            "label_field_len": 32,
+            "signed_len": 57,
+            "uri_scheme": "popopx://pair",
+            "cred_uri_scheme": "popopx://cred",
+        },
+        "topic": {"max_len": 32, "header_len": 1},
+        "limits": {
+            "max_frame_size": 1024,
+            "max_routes": 16,
+            "max_links": 4,
+            "replay_window": 64,
+            "max_ttl": 16,
+            "max_peers": 4,
+        },
+    }
+
+
+def constants_json():
+    return json.dumps(constants_doc(), sort_keys=True, indent=2) + "\n"
+
+
+def _config_macros():
+    macros = {}
+    with open(os.path.join(ROOT, CONFIG_HEADER)) as f:
+        for line in f:
+            line = re.sub(r"/\*.*?\*/", "", line).strip()
+            m = re.match(r"#define\s+(PECS_[A-Z0-9_]+)\s+(.+?)\s*$", line)
+            if not m:
+                continue
+            name, value = m.group(1), m.group(2)
+            if re.fullmatch(r"[0-9]+[uUlL]*", value):
+                macros[name] = int(re.sub(r"[uUlL]+$", "", value))
+            elif re.fullmatch(r'"[^"]*"', value):
+                macros[name] = value[1:-1]
+    return macros
+
+
+def constants_consistency():
+    doc = constants_doc()
+    m = _config_macros()
+    want = {
+        "PECS_VERSION_STRING": doc["sdk_version"],
+        "PECS_D2D_HEADER_SIZE": doc["frame"]["header_len"],
+        "PECS_BIND_PACKET_LEN": doc["bind"]["packet_len"],
+        "PECS_CRED_HEADER_SIZE": doc["credential"]["header_len"],
+        "PECS_CRED_MAX_LABEL": doc["credential"]["max_label"],
+        "PECS_MAX_PEERS": doc["limits"]["max_peers"],
+        "PECS_TOPIC_MAX": doc["topic"]["max_len"],
+        "PECS_CRL_MAX_ENTRIES": doc["crl"]["max_entries"],
+        "PECS_MAX_FRAME_SIZE": doc["limits"]["max_frame_size"],
+        "PECS_MAX_ROUTES": doc["limits"]["max_routes"],
+        "PECS_MAX_LINKS": doc["limits"]["max_links"],
+        "PECS_REPLAY_WINDOW": doc["limits"]["replay_window"],
+        "PECS_MAX_TTL": doc["limits"]["max_ttl"],
+    }
+    failures = []
+    for name, expected in want.items():
+        if m.get(name) != expected:
+            failures.append("%s: header %r != json %r"
+                            % (name, m.get(name), expected))
+    cred_arith = (m.get("PECS_CRED_HEADER_SIZE") is not None
+                  and m.get("PECS_CRED_MAX_LABEL") is not None
+                  and m.get("PECS_ED25519_SIG_LEN") is not None
+                  and m["PECS_CRED_HEADER_SIZE"] + m["PECS_CRED_MAX_LABEL"]
+                  + m["PECS_ED25519_SIG_LEN"] == doc["credential"]["max_size"])
+    if not cred_arith:
+        failures.append("credential max_size does not match header arithmetic")
+    return failures
+
+
+ARTIFACTS = HEADERS + [("generated/pecs_constants.json", constants_json)]
+
 
 def main(argv):
     failures = self_check()
@@ -489,12 +627,20 @@ def main(argv):
         print("SELF-CHECK FAILED: %s" % ", ".join(failures))
         return 2
 
+    failures = constants_consistency()
+    if failures:
+        print("CONSTANTS MISMATCH: %s" % ", ".join(failures))
+        return 2
+
     if "--write" in argv or "--check" in argv:
         stale = 0
-        for rel, gen in HEADERS:
+        for rel, gen in ARTIFACTS:
             path = os.path.join(ROOT, rel)
             want = gen()
             if "--write" in argv:
+                parent = os.path.dirname(path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
                 with open(path, "w") as f:
                     f.write(want)
                 print("%s: written" % rel)
@@ -512,7 +658,7 @@ def main(argv):
         if stale:
             return 1
 
-    print("== PECS v1.0 frozen transcript ==")
+    print("== PECS v1.1 frozen transcript ==")
     for name, value in transcript():
         print("%-8s = %s" % (name, value.hex()))
     return 0

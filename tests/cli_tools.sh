@@ -25,6 +25,33 @@ DEV_PUB=$(sed -n 's/^public: //p' "$WORK/device.txt")
 HUB_PUB=$(sed -n 's/^public: //p' "$WORK/hub.txt")
 [ ${#DEV_PUB} -eq 64 ] || fail "pair gen did not print a 64-hex public key"
 [ ${#HUB_PUB} -eq 64 ] || fail "pair gen did not print a 64-hex hub key"
+DEV_SEED=$(sed -n 's/^seed: //p' "$WORK/device.txt")
+
+# --- pairing URI (QR) roundtrip -----------------------------------------
+"$PAIR" uri "$DEV_SEED" 4102444800 >"$WORK/offer.txt" 2>"$WORK/offer.err"
+OFFER=$(cat "$WORK/offer.txt")
+case "$OFFER" in
+popopx://pair?v=1\&d=*) ;;
+*) fail "pair uri: wrong prefix" ;;
+esac
+# 29-byte prefix + 162 base64url chars for the 121-byte offer.
+[ ${#OFFER} -eq 182 ] || fail "pair uri is ${#OFFER} chars, want 182"
+grep -q "^peer: $DEV_PUB$" "$WORK/offer.err" || fail "offer peer mismatch"
+
+"$PAIR" show-uri "$OFFER" 2000 >"$WORK/show-uri.txt" 2>&1 ||
+    fail "show-uri rejected a valid offer"
+grep -q "^peer: $DEV_PUB$" "$WORK/show-uri.txt" ||
+    fail "show-uri peer != device public key"
+
+if "$PAIR" show-uri "$OFFER" 4102444801 >"$WORK/expired-uri.txt" 2>&1; then
+    fail "expired offer URI was accepted"
+fi
+grep -q 'offer expired' "$WORK/expired-uri.txt" ||
+    fail "expired offer failed for the wrong reason"
+
+if "$PAIR" show-uri "${OFFER%?}!" >"$WORK/bad-uri.txt" 2>&1; then
+    fail "tampered offer URI was accepted"
+fi
 
 # --- provisioning: authority, credential, bundle ------------------------
 "$PROV" selftest
