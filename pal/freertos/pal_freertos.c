@@ -12,9 +12,9 @@
 
 #if defined(PECS_PAL_FREERTOS)
 
-#include "FreeRTOS.h"
-#include "semphr.h"
-#include "task.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 
 /* Strongly recommended: feed a TRNG/driver RNG here. */
 extern int pecs_freertos_entropy(void *ctx, uint8_t *buf, size_t len);
