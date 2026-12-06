@@ -81,8 +81,45 @@ The child is then signed through the signer vtable exactly like
 `popopx_credential_issue_signed()`, so the parent's private key can live in
 a secure element (see [Secure storage](secure-storage.md)). The child is
 always a normal credential: the parent's signature is not carried on the
-wire, so a verifier trusts the child because its issuer is the anchor, not
-because of a chain.
+wire, so a verifier that checks a single credential must find the child's
+issuer equal to the anchor. Multi-hop delegation is verified with
+`popopx_credential_verify_chain()` instead.
+
+## Delegation chains
+
+`popopx_credential_verify_chain()` walks a root-first chain in one call:
+
+```c
+#define PECS_CRED_MAX_CHAIN 4
+
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const uint8_t *const *chain,
+                                   const size_t *chain_lens, size_t depth,
+                                   const uint8_t trust_anchor[32],
+                                   const popopx_time_info *time_info);
+```
+
+`chain[0]` is signed by the trust anchor and `chain[i]` by
+`chain[i-1].subject`. `depth` must lie in `[1, PECS_CRED_MAX_CHAIN]`;
+anything else is `POPOPX_ERR_ARG`. Per link the function decodes, verifies
+against the parent key, then re-checks attenuation at verify time — the
+issuance-time rules are not taken on trust:
+
+- a `PECS_CRED_FLAG_SELF_ISSUED` credential is accepted only at the root
+  (depth index 0), never deeper in the chain (`POPOPX_ERR_CREDENTIAL`);
+- child capabilities must be a subset of the parent's
+  (`POPOPX_ERR_CREDENTIAL`);
+- `child.not_before >= parent.not_before`, and a parent with an expiry
+  requires a child that expires no later (`POPOPX_ERR_TIME`).
+
+`leaf` may be `NULL`; otherwise it receives the final credential.
+
+Time trust is explicit rather than implied. `popopx_time_info` carries
+`now_s` and a `popopx_time_trust` level, and `now_s` is valid only when
+`trust == POPOPX_TIME_WALL`. With `POPOPX_TIME_UNTRUSTED` — or a `NULL`
+`time_info` — any link that carries a validity window is rejected with
+`POPOPX_ERR_TIME` instead of being silently extended; with
+`POPOPX_TIME_WALL` the windows are enforced against `now_s`.
 
 ## Two-layer permission model
 

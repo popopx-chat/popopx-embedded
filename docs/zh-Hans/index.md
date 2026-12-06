@@ -16,14 +16,18 @@ PECS 是 Popopx 设备到设备（D2D）通信背后的线路与信任标准：
 - **产线配对**：由授权机构签名的 PXPR 配置包。
 - **v1.1：** 五调用发布/订阅 API、动态二维码配对、签名撤销列表，
   以及安全元件签名的边界设计。
+- **v1.2：** Phase 3 加固 —— 握手/绑定停滞超时与失败即关闭的毒化、
+  会话内换钥、限速路由通告与广播风暴抑制、多发布方 OTA 轮换、
+  失败即关闭的熵源，以及审查闭环：强制查询 CRL 的统一授权闸门、
+  CRL 纪元防回滚与签名器绑定的初始化。
 
 ## 状态
 
 | 项目 | 状态 |
 |------|------|
-| 版本 | 1.1.0 |
+| 版本 | 1.2.0 |
 | 许可证 | MIT |
-| 主机 CI | Release + ASan/UBSan CTest（14 项）、常量校验、文档一致性、打包 |
+| 主机 CI | Release + ASan/UBSan CTest（18 项）、变体限制、模糊冒烟、gcovr 覆盖率下限、常量校验、文档一致性、打包 |
 | ESP32 | ESP-IDF 组件（`popopx/pecs`）+ ESP32-S3 温控固件 |
 | STM32 | F407 与 H563 独立 CMSIS 交叉构建 |
 | Zephyr | nRF52840 DK UART 台架示例（Zephyr 3.7.1） |
@@ -37,13 +41,16 @@ PECS 是 Popopx 设备到设备（D2D）通信背后的线路与信任标准：
 - [配对](pairing.md) —— 二维码大小的 offer/凭证交换及其信任锚规则。
 - [撤销](revocation.md) —— 带单调 epoch 的签名 CRL。
 - [安全存储](secure-storage.md) —— 签名器 vtable 与持久化适配器。
+- [移动端配置](mobile-profile.md) —— 手机/BLE/UART 接入契约。
+- [移植](porting.md) —— 把 PECS 带到新的 MCU、PAL 与传输层。
 - [架构](architecture.md) —— 各模块如何拼合。
 - [安全](security.md) —— 威胁模型与安全保证。
 - [ESP32 平台](platforms/esp32.md) / [STM32 平台](platforms/stm32.md) /
   [Zephyr 平台](platforms/zephyr.md) / [RP2040 平台](platforms/rp2040.md) ——
   商业化接入包与台架示例。
-- 规范正文 [`../PECS-v1.0.md`](../PECS-v1.0.md) 及其 v1.1 增量
-  [`../PECS-v1.1.md`](../PECS-v1.1.md)。
+- 规范正文 [`../PECS-v1.0.md`](../PECS-v1.0.md)、v1.1 增量
+  [`../PECS-v1.1.md`](../PECS-v1.1.md) 与 v1.2 增补
+  [`../PECS-v1.2.md`](../PECS-v1.2.md)。
 
 ## 常量注册表
 

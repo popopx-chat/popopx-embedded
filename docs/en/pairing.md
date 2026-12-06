@@ -84,6 +84,22 @@ Every failure latches `FAILED`; a retry starts with `popopx_pairing_begin()`
 or `popopx_pairing_accept()` again. A new pairing run replaces the stored
 credential.
 
+## Replay protection
+
+Four properties keep a captured or replayed pairing run from succeeding:
+
+- A stale offer — one whose `not_after` is in the past — is refused at
+  accept time with `POPOPX_ERR_TIME`; `popopx_pairing_accept()` re-verifies
+  the offer signature and expiry instead of trusting the bearer.
+- A credential issued for a different device cannot complete the pairing,
+  even when it is validly signed by the anchor: the subject mismatch fails
+  with `POPOPX_ERR_CREDENTIAL`.
+- Completing a pairing that is already `ACTIVE` again is a state error
+  (`POPOPX_ERR_STATE`).
+- Every `popopx_pairing_begin()` generates a fresh nonce — drawn from the
+  PAL entropy source when the caller does not supply one — so an old offer
+  URI cannot be replayed against a new run.
+
 ## Bearer contract
 
 The pairing exchange only moves short text URIs, so the bearer is two

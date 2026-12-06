@@ -1,5 +1,107 @@
 # 更新日志
 
+## 1.2.0
+
+### 会话加固
+
+- 停滞超时：`popopx_session_set_timeout()` 设置握手/绑定截止时间，
+  `popopx_session_tick()` 负责执行。每次成功的读/写都会顺延截止时间；
+  超时会毒化会话并返回 `POPOPX_ERR_TIMEOUT`（-17）。高层句柄通过
+  `popopx_config.session_timeout_ms` 与 `time_ms` 接入（配置了超时却
+  没有时钟时，`popopx_init` 返回 `POPOPX_ERR_TIME`）。
+- 失败即关闭的毒化：`popopx_session_poison()` 与
+  `popopx_session_poisoned()` 在认证、绑定或密码学错误后擦除全部密钥
+  材料，后续读/写/seal/open 一律返回 `POPOPX_ERR_STATE`；重放错误
+  永不毒化。高层 FAILED 槽位可通过 `popopx_connect()` 重新启用。
+- `popopx_session_get_stats()` 暴露累计计数：`tx_frames`、
+  `rx_frames`、`replay_rejects`、`auth_rejects`、`timeouts`、`poisons`、
+  `rekeys` 与 `rekey_stragglers`。
+- ESTABLISHED 之后的双向换钥：`popopx_session_rekey_seal_start`、
+  `popopx_session_rekey_respond`、`popopx_session_rekey_commit`、
+  `popopx_session_rekey_finish` 与 `popopx_session_rekey_abort`，
+  旧密钥墓碑允许 `PECS_REKEY_TOMBSTONE_FRAMES`（16）个滞后帧，以及
+  `POPOPX_CTRL_REKEY`（0x03）控制帧类型。`popopx_rekey()` 对每个由本端
+  发起的 ACTIVE 对端启动换钥，`popopx_peer_state()` 返回
+  FREE/HANDSHAKE/WAIT_CRED/ACTIVE/FAILED。
+
+### 路由
+
+- 路由通告：`popopx_router_advertise()` 以 ROUTE_ADVERTISE 控制载荷
+  （种类 82、版本 1、`{dst u64 LE, metric u8}` 条目，本节点在首位且
+  metric 为 0）泛洪，频率不超过 `PECS_ROUTE_ADVERTISE_MS`（30 秒）；
+  中继递减 TTL，并把每个 metric 加一。
+- 广播风暴抑制：`PECS_BCAST_DEDUP_SLOTS`（16）的 `(src, seq)` 表丢弃
+  重复广播，包括回环回来的本地注入副本；通告按设计绕过该表。
+- 队列溢出策略：`popopx_router_set_overflow()` 选择
+  `PECS_QUEUE_DROP_NEWEST`（0，默认，无锁 SPSC）或
+  `PECS_QUEUE_DROP_OLDEST`（1，仅限路由器单线程契约）。
+- `popopx_router_get_stats()` 报告在用路由、接收与转发帧数、丢弃原因
+  （TTL、无路由、队列满、重复、格式错误）以及通告计数。
+
+### OTA
+
+- 多发布方信任集：`popopx_ota_begin_multi()` 与
+  `popopx_ota_verify_multi()` 接受由最多 `PECS_OTA_MAX_PUBLISHERS`（4）
+  个固化发布方密钥中任意一个签名的信封，从而零停机轮换密钥：先同时
+  配置新旧两把，用新钥发布，再移除旧钥。
+- 流式进度：`popopx_ota_set_progress()` 在每次接受的 update 之后收到
+  累计字节数，成功时再收到一次 `(image_len, image_len)`。
+- 失败安全边界：finish 阶段的失败（数据不足、哈希或签名不匹配）会
+  擦除校验器并返回新增的 `POPOPX_ERR_ERASED`（-16）；调用方必须从
+  头部重新开始。
+
+### PAL 熵源
+
+- `popopx_random()` 失败即关闭：缺少 PAL 钩子或钩子失败返回
+  `POPOPX_ERR_CRYPTO`，全零的“成功”同样被擦除并拒绝；握手、换钥与
+  配对 offer 直接中止，绝不回退到可预测的材料。
+
+### 审查闭环
+
+- 统一授权闸门：`popopx_authorization_check()` 以固化锚校验凭证、以常数
+  时间绑定主体、执行无 RTC 规则，并在每次判定中查询 CRL。对端凭证握手
+  路径、`popopx_connect()` 接受的本地凭证，以及 `popopx_init()` 采纳的
+  持久化凭证都走这条路径；已撤销的 `(subject, serial)` 无论
+  `fail_closed` 取何值都会被拒绝，该开关只决定没有有效列表时的结果
+  （闭合时返回 `POPOPX_ERR_NOTFOUND`，开放时仅在 CRL 可用性上放行）。
+- 运行计数：`popopx_stats()` 填充 `popopx_stats_snapshot`，包含
+  `events_posted`、`events_dropped`、`authz_denied`、`pending` 与
+  `peers_active`。待处理队列溢出时丢弃最新事件并累加 `events_dropped`；
+  `pending` 与 `peers_active` 是调用时刻的快照。
+- 签名器身份绑定：`popopx_init()` 以常数时间比较显式签名器的 `pubkey()`
+  结果与 `identity.pub`，不一致时返回新增的 `POPOPX_ERR_BINDING`；回调为
+  NULL 返回 `POPOPX_ERR_ARG`，回调错误原样传播。预留的
+  `popopx_identity_provider` ABI（`POPOPX_IDENTITY_PROVIDER_ABI` 1）
+  仅以头文件形式发布，核心不会调用。
+- CRL 持久化加固：加载时报告 `POPOPX_ERR_NOTFOUND`、
+  `POPOPX_ERR_CORRUPT` 或 `POPOPX_ERR_IO`（后端 I/O 错误即使
+  `fail_closed = 0` 也总会传播；epoch 键格式错误与解码/校验失败归为
+  CORRUPT；新鲜度失败仍是 `POPOPX_ERR_TIME`）。加载期纪元防回滚会拒绝
+  比 `PECS_STORE_KEY_CRL_EPOCH` 更旧的 blob；epoch 写入失败时
+  `popopx_crl_store()` 会擦除 blob，使两者保持一致。
+- 委派链：`popopx_credential_verify_chain()` 按根在前的顺序校验深度为
+  1..`PECS_CRED_MAX_CHAIN`（4）的委派链，在校验时重新检查能力与有效期
+  窗口的衰减，`SELF_ISSUED` 只允许出现在根，并用 `popopx_time_info`
+  表达时间信任：无 RTC 的目标以 `POPOPX_ERR_TIME` 拒绝任何带窗口的
+  链节，`POPOPX_TIME_WALL` 则强制执行窗口。
+- 新增状态码：`POPOPX_ERR_CORRUPT`（-18）表示持久化数据未通过完整性
+  校验，`POPOPX_ERR_IO`（-19）表示存储后端故障。
+- 配对重放测试：过期 offer 在 accept 阶段返回 `POPOPX_ERR_TIME`，主体
+  不符的凭证在 complete 阶段返回 `POPOPX_ERR_CREDENTIAL`，ACTIVE 之后
+  的重放返回 `POPOPX_ERR_STATE`，每次 begin 都使用新的 nonce。
+
+### CI 与文档
+
+- 主机 CI 新增变体限制差分构建（`-DPECS_MAX_ROUTES=24
+  -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`）、20 万次变异的模糊
+  测试冒烟（`PECS_FUZZ_ITERATIONS=200000`）与 gcovr 覆盖率下限
+  （`core/` 60%）。每个固件任务都通过 `scripts/check-size.py` 与
+  `scripts/size-budgets.json` 强制执行 Flash/RAM 预算。
+- CTest 增至 18 个条目（17 个套件加 `cli_tools`）；新增套件为
+  `test_router`、`test_mesh`、`test_entropy` 与 `test_fuzz`。
+- 新增双语页面：移动端配置（`mobile-profile.md`）与移植
+  （`porting.md`），以及规范性 v1.2 增补 `docs/PECS-v1.2.md`。
+
 ## 1.1.0
 
 ### 高层 API

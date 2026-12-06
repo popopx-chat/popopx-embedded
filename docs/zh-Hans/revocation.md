@@ -39,12 +39,41 @@ off     size  field
 | `crl` | 原始签名列表 |
 | `crl_epoch` | 已存列表的 epoch，4 字节小端 |
 
-`popopx_crl_store()` 先校验列表，再与已存 epoch 比较，未增大者以
+`popopx_crl_store()` 先校验列表，再读取已存 epoch，未增大者以
 `POPOPX_ERR_VERSION` 拒绝 —— 重放的旧 CRL 无法让已撤销凭证复活。写入
-顺序是先列表后 epoch；若 epoch 写入失败，会擦除列表写入，避免两者不一致。
+顺序是先列表后 epoch；若 epoch 写入失败，会擦除刚写入的列表，避免两者
+不一致，擦除本身失败则报告 `POPOPX_ERR_IO`。后端写入失败映射为
+`POPOPX_ERR_IO`；`POPOPX_ERR_FULL` 原样保留。
 
-`popopx_crl_load()` 在每次启动时读取 `crl` 并对着信任锚重新校验，因此
-损坏的 Flash 扇区与列表缺失的降级行为完全一致。
+`popopx_crl_load()` 在每次启动时读取 `crl` 并对着信任锚重新校验，并按
+失败发生的位置分类：
+
+| 已存状态 | `fail_closed == 0` | `fail_closed == 1` |
+|----------|--------------------|--------------------|
+| `crl` 不存在 | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_NOTFOUND` |
+| 后端读取 `crl` 失败 | `POPOPX_ERR_IO` | `POPOPX_ERR_IO` |
+| 解码、信任锚或签名校验失败 | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_CORRUPT` |
+| 新鲜度违规（`ttl_s`、`max_age_s`） | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_TIME` |
+
+加载还会对照持久化的 epoch 键执行防回滚检查。已加载列表的 epoch 会与
+`crl_epoch` 比较：
+
+- epoch 键不存在表示 epoch 为 0；
+- epoch 键畸形 —— 长度不是 4 字节，或后端返回 `POPOPX_ERR_BUFFER` ——
+  在失败关闭下是 `POPOPX_ERR_CORRUPT`，失败开放下视为列表无效
+  （`*valid = 0`）；
+- 读取 epoch 键时后端失败，无论 `fail_closed` 如何都是 `POPOPX_ERR_IO`；
+- 列表的 epoch 比已持久化的 epoch 更旧时，失败关闭下以
+  `POPOPX_ERR_CORRUPT` 拒绝（失败开放下为无效列表）。
+
+这正是对被恢复的 Flash 镜像的防护：`crl` 数据块被回滚到旧版本，而
+`crl_epoch` 仍保持当前值，数据块就比计数器更旧，不再被信任。
+
+存储的擦除契约在这里很关键：`erase()` 只在键此刻确实不存在时返回
+`POPOPX_OK`，键本来就不存在时返回 `POPOPX_ERR_NOTFOUND`，调用方把两者
+都视为成功；只有 `POPOPX_ERR_IO` 才算失败。`read()` 则区分
+`POPOPX_ERR_NOTFOUND`、`POPOPX_ERR_BUFFER` 与 `POPOPX_ERR_IO`，使加载器
+能分辨"从未写入"、"内容损坏"与"硬件错误"。
 
 ## 新鲜度策略（ttl 与 issued_at）
 
@@ -70,7 +99,9 @@ off     size  field
 | 情形 | `fail_closed == 0` | `fail_closed == 1` |
 |------|--------------------|--------------------|
 | 未存列表 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_NOTFOUND`，初始化失败 |
-| 列表无效或陈旧 | 初始化成功，`crl_valid = 0` | 返回校验错误（`POPOPX_ERR_TIME`、`POPOPX_ERR_CREDENTIAL`），初始化失败 |
+| 后端读取失败（`crl` 或 `crl_epoch`） | `POPOPX_ERR_IO`，初始化失败 | `POPOPX_ERR_IO`，初始化失败 |
+| 列表无效（解码、信任锚或签名） | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_CORRUPT`，初始化失败 |
+| 列表陈旧，或 epoch 回滚/畸形 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_TIME` / `POPOPX_ERR_CORRUPT`，初始化失败 |
 | 列表有效 | 初始化成功，`crl_valid = 1` | 同上 |
 | 无存储或无信任锚 | 初始化成功 | `POPOPX_ERR_NOTFOUND`，初始化失败 |
 
@@ -103,11 +134,11 @@ if (popopx_crl_contains(&crl, &cred))
 2. `popopx_crl_contains()` —— 未被撤销；
 3. `popopx_credential_permits()` —— 所需能力位在本地策略下仍然成立。
 
-高层句柄在接受对端时实现了第 1 步和第 3 步（针对 `PECS_CAP_MESSAGE`
-位）。已加载的列表通过公开句柄的 `h.crl` / `h.crl_valid` 暴露；应用必须
-自行调用 `popopx_crl_contains()` 才能把会话视为已授权 —— 这一点是明确
-记录的行为，而非隐藏行为。列表分发（空中、配置时或管理帧）同样属于
-应用工作。
+高层句柄通过 `popopx_authorization_check()` 完成全部三步：闸门校验凭证、
+对照已加载列表检查，然后句柄还要求凭证在 `policy_caps` 下允许
+`PECS_CAP_MESSAGE`，槽位才会进入 ACTIVE。已加载的列表仍通过公开句柄的
+`h.crl` / `h.crl_valid` 暴露，供应用层策略使用。列表分发（空中、配置时或
+管理帧）属于应用工作。
 
 ## 交付状态
 

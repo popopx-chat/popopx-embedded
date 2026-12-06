@@ -44,10 +44,22 @@ Two honest caveats:
   secure element at boot. `popopx_deinit()` wipes the handle.
 - a signer used as the *device's own* key must expose the same public key
   as `cfg->identity`: pairing offers and the credential-subject checks in
-  `popopx_connect()` compare against `identity.pub`.
+  `popopx_connect()` compare against `identity.pub`, and `popopx_init()`
+  now enforces the binding up front (see below).
 
 The signer is the right boundary for the **authority** keys: the fleet
 issuer, the pairing responder on the phone side, the CRL signer.
+
+## Init-time signer binding
+
+When `popopx_config.signer` is non-NULL, `popopx_init()` calls its
+`pubkey()` callback and compares the result with `identity.pub` in constant
+time. A mismatch fails initialization with `POPOPX_ERR_BINDING`: the signer
+is not the key the device claims to be, so anything it signs cannot bind to
+the device's identity. A signer whose `pubkey` or `sign` callback is NULL
+is rejected with `POPOPX_ERR_ARG`, and an error returned by the callback
+propagates unchanged. A mis-wired secure element therefore fails at boot
+instead of producing credentials with the wrong subject.
 
 ## popopx_signer_software reference backend
 
@@ -74,6 +86,28 @@ or CRL is emitted: a signature over the wrong bytes comes back as
 `POPOPX_ERR_CREDENTIAL`, a hardware failure passes through as
 `POPOPX_ERR_CRYPTO`. Every SDK signing path calls it, so an adapter that
 silently signs the wrong message cannot produce a valid-looking artifact.
+
+## Reserved identity-provider ABI
+
+`secure_storage.h` also freezes an ABI for hardware that wants to own more
+of the identity lifecycle (attestation quotes, on-die key derivation,
+SE-backed identity rotation):
+
+```c
+#define POPOPX_IDENTITY_PROVIDER_ABI 1
+
+typedef struct popopx_identity_provider {
+    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI */
+    int (*pubkey)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
+    int (*sign)(void *ctx, const void *msg, size_t len,
+                uint8_t sig[PECS_ED25519_SIG_LEN]);
+    void *ctx;
+} popopx_identity_provider;
+```
+
+This is reserved: the core never calls these hooks in v1.2 and
+`popopx_signer` remains the runtime interface. The layout is frozen so an
+adapter can be built today without a future header break.
 
 ## Plugging in an HSM or secure element
 

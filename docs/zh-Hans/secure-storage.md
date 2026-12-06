@@ -38,10 +38,20 @@ Flash，或 MCU 上受保护的分区）保存私钥并在内部完成签名；S
   派生。`popopx_deinit()` 会擦除句柄。
 - 作为**设备自身**密钥使用的签名器，必须暴露与 `cfg->identity` 相同的
   公钥：配对 offer 与 `popopx_connect()` 中的凭证 subject 检查都会与
-  `identity.pub` 比对。
+  `identity.pub` 比对，`popopx_init()` 现在会在启动时就把这层绑定
+  卡住（见下文）。
 
 签名器更适合守**授权方**密钥：设备群的发行方、手机侧的配对响应方、
 CRL 签名方。
+
+## 初始化时的签名器绑定
+
+`popopx_config.signer` 非 NULL 时，`popopx_init()` 会调用它的 `pubkey()`
+回调，并以常数时间把结果与 `identity.pub` 比较。不匹配时初始化以
+`POPOPX_ERR_BINDING` 失败：该签名器不是设备声称的那把密钥，它签出的任何
+内容都无法绑定到设备身份。`pubkey` 或 `sign` 回调为 NULL 的签名器以
+`POPOPX_ERR_ARG` 拒绝；回调本身返回的错误原样透传。因此接错线的安全元件
+会在启动时就失败，而不是产出 subject 错误的凭证。
 
 ## popopx_signer_software 参考后端
 
@@ -66,6 +76,27 @@ int popopx_signer_sign_checked(const popopx_signer *signer, const void *msg,
 拒绝损坏或说谎的 HSM 适配器：对错误字节的签名返回
 `POPOPX_ERR_CREDENTIAL`，硬件故障则透传 `POPOPX_ERR_CRYPTO`。SDK 的每条
 签名路径都调用它，因此静默签错消息的适配器无法产出看似有效的产物。
+
+## 预留的 identity-provider ABI
+
+`secure_storage.h` 还冻结了一套 ABI，供希望接管更多身份生命周期（认证
+度量引用、片内密钥派生、由安全元件托管的身份轮换）的硬件使用：
+
+```c
+#define POPOPX_IDENTITY_PROVIDER_ABI 1
+
+typedef struct popopx_identity_provider {
+    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI */
+    int (*pubkey)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
+    int (*sign)(void *ctx, const void *msg, size_t len,
+                uint8_t sig[PECS_ED25519_SIG_LEN]);
+    void *ctx;
+} popopx_identity_provider;
+```
+
+这是预留接口：v1.2 的核心从不调用这些钩子，运行时接口仍然是
+`popopx_signer`。结构布局已经冻结，适配器现在就可以动手实现，而不必担心
+未来的头文件破坏兼容。
 
 ## 接入 HSM 或安全元件
 

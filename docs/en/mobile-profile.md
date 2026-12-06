@@ -1,0 +1,213 @@
+# PECS Mobile Profile & BLE GATT / UART mapping v0.1
+
+This page is a normative profile for phone-to-device deployments of PECS
+v1.2. It pins the handshake roles, the BLE GATT attribute layout and the
+UART byte stream so that independently written phone SDKs and firmware
+adapters interoperate. Anything not stated here follows [D2D](d2d.md),
+[Sessions](sessions.md) and the normative
+[PECS v1.0 specification](../PECS-v1.0.md). No BLE code ships in this
+repository: the adapter contract is the one documented in
+`include/popopx/transport.h`, and the reference UART framing lives in the
+platform examples.
+
+## Scope and role pinning
+
+A phone app is the Noise **initiator** and the only side that may start a
+rekey round. The embedded device is the **responder**. The full protocol
+allows either side to initiate; this profile narrows that freedom so both
+ends can be implemented without negotiation.
+
+| Function | Phone | Device |
+|----------|-------|--------|
+| First Noise handshake message | sends (initiator) | answers (responder) |
+| `popopx_connect()` | initiator path | not used (responder; see recovery below) |
+| Rekey starter | `popopx_rekey()` | never; responder returns `POPOPX_ERR_NOTFOUND` |
+| Credential presentation | as initiator | as responder |
+
+In the SDK an initiator slot is armed by `popopx_connect()`; a responder
+slot is created when a `POPOPX_CTRL_HANDSHAKE` control frame arrives from
+an unknown peer (`core/popopx.c`). A device therefore leaves
+`popopx_connect()` out of its normal path: it waits for the phone to start
+the handshake (the slot-recovery exception is noted below).
+
+## BLE GATT service
+
+The profile allocates one vendor service and two characteristics. The
+UUIDs below are part of Mobile Profile v0.1 (not values exported by the
+SDK); the phone stack and the device adapter must both use them verbatim.
+
+```
+Service   5ec50001-706f-4f70-8a2b-706f706f7821
+  RX      5ec50002-706f-4f70-8a2b-706f706f7821   Write + Write Without Response
+  TX      5ec50003-706f-4f70-8a2b-706f706f7821   Notify
+    CCCD  0x2902 (Client Characteristic Configuration) on TX
+```
+
+- RX carries phone -> device units; TX carries device -> phone units.
+- TX must not notify before the phone has written the CCCD notify bit.
+- Recommended ATT MTU is at least 247 bytes, leaving 244 bytes per
+  notification or write. Larger payloads are handled below.
+- PECS security is end-to-end and independent of BLE pairing. Link-layer
+  encryption (LE Security Mode 1) is recommended but is not a substitute
+  for the Noise handshake.
+- Give BLE its own device link index (the adapter contract in
+  `transport.h` documents `link = 1`) and keep `cfg.link` consistent with
+  the router's route entries.
+
+## BLE framing and flow control
+
+Every GATT write and every notification carries one length-prefixed unit:
+
+```
+u16 LE length | one complete PECS D2D frame (length in [34, 1024])
+```
+
+The 2-byte prefix is the frame length only, not including the prefix
+itself. The receiver rejects a unit shorter than `PECS_D2D_HEADER_SIZE`
+(34) or longer than `PECS_MAX_FRAME_SIZE` (1024, the default) exactly as
+`examples/esp32/main/link_uart.c` does, and resynchronises on the next
+length prefix.
+
+- RX: a unit whose total size (prefix + frame) exceeds `ATT MTU - 3` is
+  written with the GATT long-write (Prepare/Execute Write) procedure. The
+  characteristic's write handler still receives the complete unit once.
+- TX: a unit larger than `ATT MTU - 3` starts with the 2-byte prefix in the
+  first notification and continues in following notifications until the
+  prefix length is satisfied. The phone concatenates the bytes; a
+  notification never begins a new unit while the previous one is
+  incomplete.
+
+Flow control is bounded-queue based, not ack based. PECS v1.2 defines
+exactly two frame types, `PECS_FRAME_DATA` (1) and `PECS_FRAME_CONTROL`
+(2); there is no wire-level acknowledgement frame to throttle on. Keep
+both adapter queues bounded, use Write (with response) when the phone
+needs ATT-level backpressure, and treat notification loss as normal: the
+session sequence number plus the 64-frame anti-replay window reject
+duplicates, and recovery is an application-level retry. On the device the
+router RX ring is `PECS_RX_QUEUE_BYTES` (default 8192) and its overflow
+policy defaults to `PECS_QUEUE_DROP_NEWEST`; `PECS_QUEUE_DROP_OLDEST` is
+valid only under the router's single-threaded contract. During a rekey,
+up to `PECS_REKEY_TOMBSTONE_FRAMES` (16) old-key frames are tolerated in
+both directions before the session fails closed.
+
+## UART mapping
+
+A UART link uses the same unit framing at 115200 baud, 8 data bits, no
+parity, 1 stop bit:
+
+```
+u16 LE length | complete PECS D2D frame
+```
+
+This is not a guess: `examples/esp32/main/link_uart.c` configures
+`.baud_rate = 115200`, `UART_DATA_8_BITS`, `UART_PARITY_DISABLE`,
+`UART_STOP_BITS_1` with hardware flow control disabled, writes the length
+prefix as `len & 0xff` then `len >> 8`, and drops any length below
+`PECS_D2D_HEADER_SIZE` or above its frame buffer. The same framing is
+documented in `examples/esp32/README.md` and used by the nRF52840 example
+(`examples/zephyr_nrf52/nrf52840dk_nrf52840.overlay` sets
+`current-speed = <115200>` on UART1) and the RP2040 example
+(`uart_init(LINK_UART, 115200)` in `examples/rp2040/src/main.c`). The
+ESP32 firmware registers this link as link 0; the Zephyr example uses
+link 1. The link index is local to each node and must match its route
+entries.
+
+## Lifecycle: provisioning, connect and rekey
+
+Credentials are provisioned before `popopx_init()`:
+
+1. The device holds an Ed25519 identity seed, the issuer trust anchor
+   (32 bytes) and a credential whose subject is the device public key.
+2. `popopx_init()` loads the credential persisted under storage key
+   `pair` only if it decodes and verifies against the anchor; otherwise
+   the credential must be supplied later (for example `popopx_connect()`
+   with `cred_buf`). First-boot provisioning may instead run
+   `popopx_pair()` with a bearer.
+3. Only then does the phone connect. In this profile the phone is always
+   the initiator.
+
+Reconnect always means a fresh Noise handshake. v0.1 has no session
+resumption: there is no resumption ticket, PSK or cached traffic key in
+the API, and every link loss discards the session. The credential is
+presented again inside the new session.
+
+The phone drives rekey. `popopx_rekey()` rotates keys only for ACTIVE
+slots that this node initiated; it returns `POPOPX_OK` if at least one
+round started and `POPOPX_ERR_NOTFOUND` when no ACTIVE initiator slot
+exists. A responder therefore gets `POPOPX_ERR_NOTFOUND`, and the
+session-level starter rejects a responder with `POPOPX_ERR_STATE`. Old
+keys stay valid until the round commits; stragglers are bounded by
+`PECS_REKEY_TOMBSTONE_FRAMES`.
+
+Peer slots move through `POPOPX_PEER_FREE`, `HANDSHAKE`, `WAIT_CRED`,
+`ACTIVE` and `FAILED`. A `FAILED` slot can be re-armed by
+`popopx_connect()`. Note the asymmetry: inbound handshake frames do not
+revive a `FAILED` slot, so a device that hit its handshake deadline must
+be re-initialised or deliberately call `popopx_connect()` before the
+phone can reconnect. Surface that condition to the user instead of
+retrying silently.
+
+## Security profile
+
+The following settings are mandatory in this profile.
+
+```c
+popopx_config cfg;
+memset(&cfg, 0, sizeof(cfg));
+cfg.identity = &device_id;       /* provisioned before init */
+cfg.trust_anchor = issuer_pub;   /* 32-byte Ed25519 issuer key */
+cfg.storage = &nvs_storage;
+cfg.transport = &ble_transport;
+cfg.policy_caps = PECS_CAP_MESSAGE;
+cfg.link = 1;                    /* BLE adapter link */
+cfg.session_timeout_ms = 30000;
+cfg.time_ms = monotonic_ms;      /* monotonic milliseconds */
+cfg.time_ms_ctx = &clock;
+```
+
+- **Trust anchor.** The 32-byte issuer key must be set. Without it peer
+  credentials and pairing are rejected with `POPOPX_ERR_CREDENTIAL`, and
+  `fail_closed` with either the anchor or storage missing makes
+  `popopx_init()` return `POPOPX_ERR_NOTFOUND`.
+- **Entropy is fail-closed.** `popopx_random()` returns
+  `POPOPX_ERR_ARG` for a NULL buffer, `POPOPX_ERR_CRYPTO` when the PAL
+  hook is missing or fails, and also `POPOPX_ERR_CRYPTO` after wiping an
+  all-zero "successful" read. There is no degraded mode: the handshake
+  aborts instead of using weak randomness. The checks live in
+  `core/hmac.c` (`popopx_random`), not in the PAL registry.
+- **Deadline.** Set `cfg.session_timeout_ms = 30000` and wire
+  `cfg.time_ms` to a monotonic millisecond clock. `popopx_init()` returns
+  `POPOPX_ERR_TIME` if a timeout is configured without a clock. The
+  timeout covers the handshake and identity bind only, not the lifetime
+  of an established session.
+- **Poison on timeout.** Expiry poisons the session: key material is
+  wiped, the phase becomes FAILED, `POPOPX_ERR_TIMEOUT` (-17) is
+  returned, and further read/write/seal/open calls fail with
+  `POPOPX_ERR_STATE`. At the high-level API the slot is wiped and marked
+  `POPOPX_PEER_FAILED`; `POPOPX_EVENT_PEER_DOWN` is emitted only if the
+  slot had reached ACTIVE, so a handshake-stage death is silent at the
+  event level and must be detected with `popopx_peer_state()`.
+- Treat a poisoned or FAILED session as a user-visible failure. Never
+  retry it silently in the background; recovery is an explicit new
+  handshake (or a re-arm via `popopx_connect()`).
+
+## Conformance checklist
+
+- [ ] One vendor service and exactly two characteristics: RX (Write and
+  Write Without Response), TX (Notify) with a CCCD.
+- [ ] Every unit starts with a 2-byte little-endian length prefix and
+  contains exactly one D2D frame; lengths outside [34, 1024] are
+  rejected.
+- [ ] RX uses GATT long writes above `ATT MTU - 3`; TX units are
+  reassembled by the length prefix on the phone.
+- [ ] ATT MTU of at least 247 requested; adapter queues are bounded and
+  the router overflow policy is explicit.
+- [ ] Identity, trust anchor and credential provisioned before
+  `popopx_init()`; the phone starts every connection.
+- [ ] Every reconnect performs a fresh Noise handshake; no state is
+  resumed.
+- [ ] Rekey is initiated only by the phone; the device never calls
+  `popopx_rekey()`.
+- [ ] `session_timeout_ms = 30000` with a monotonic `time_ms`; timeouts
+  and poisoned sessions are reported to the user.
+- [ ] UART links, if used, run 115200 8N1 with the same framing.

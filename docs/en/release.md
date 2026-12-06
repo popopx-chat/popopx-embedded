@@ -6,10 +6,12 @@ The SDK follows semantic versioning. The version is defined once in
 `include/popopx/pecs_config.h`:
 
 ```c
-#define PECS_VERSION_STRING "1.1.0"
+#define PECS_VERSION_STRING "1.2.0"
 ```
 
-The ESP-IDF component declares the same version in `idf_component.yml`.
+The ESP-IDF component declares the same version in `idf_component.yml`,
+and the host build declares `project(pecs VERSION 1.2.0)` in
+`CMakeLists.txt`. The current release is `1.2.0`.
 
 ## Building a release
 
@@ -29,6 +31,12 @@ The script:
 6. writes `release-manifest.json` (version, commit, timestamp, test status,
    archive hashes).
 
+`<version>` is not read from CMake: the script greps `PECS_VERSION_STRING`
+out of `include/popopx/pecs_config.h` (unless `--version X.Y.Z` overrides
+it), so the shipped `1.2.0` header produces `dist/pecs-sdk-1.2.0.tar.gz`
+and `dist/pecs-sdk-1.2.0.zip` next to `SHA256SUMS` and
+`release-manifest.json`.
+
 Options: `--version X.Y.Z`, `--out <dir>`, `--skip-tests` (not for
 production tags).
 
@@ -46,17 +54,24 @@ Then compare `release-manifest.json` `commit` with the tagged commit and
 
 Every push to `main` and every pull request runs:
 
-1. **host** — Release CTest, ASan/UBSan CTest, generated-constants check,
-   CLI smoke, packaging, artifact upload;
+1. **host** — Release CTest and ASan/UBSan CTest (18 entries including the
+   `cli_tools` end-to-end), a variant-limits differential build
+   (`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`),
+   a 200k-mutation fuzz smoke, the gcovr coverage floor (`--fail-under 60`
+   over `core/`), generated-constants check, docs parity, packaging,
+   artifact upload;
 2. **esp32s3** — real `idf.py build` inside `espressif/idf:release-v5.4`,
-   `idf.py size` to the job summary, firmware artifacts;
+   `idf.py size` to the job summary, flash/RAM size budget enforced by
+   `scripts/check-size.py`, firmware artifacts;
 3. **stm32** — `gcc-arm-none-eabi` cross-builds for F407 and H563 from
-   pinned CMSIS, Flash/RAM report, ELF/HEX/BIN artifacts;
-4. **zephyr-nrf52** — real `west build` of `examples/zephyr_nrf52` for the
-   nRF52840 DK against Zephyr v3.7.1 (pinned commit), `.elf`/`.hex`/`.map`
+   pinned CMSIS, Flash/RAM report, size budget enforced, ELF/HEX/BIN
    artifacts;
+4. **zephyr-nrf52** — real `west build` of `examples/zephyr_nrf52` for the
+   nRF52840 DK against Zephyr v3.7.1 (pinned commit), size budget
+   enforced, `.elf`/`.hex`/`.map` artifacts;
 5. **rp2040** — `arm-none-eabi` build of `examples/rp2040` against pico-sdk
-   2.1.0 (pinned commit), Flash/RAM report, ELF artifact.
+   2.1.0 (pinned commit), Flash/RAM report, size budget enforced, ELF
+   artifact.
 
 A release tag must be created from a commit whose CI run is fully green.
 

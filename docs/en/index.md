@@ -18,14 +18,20 @@ traffic:
 - **Factory provisioning** bundles signed by a provisioning authority.
 - **v1.1:** a five-call pub/sub API, dynamic QR pairing, signed
   revocation lists, and secure-element signing boundaries.
+- **v1.2:** Phase 3 hardening — handshake/bind stall timeouts with
+  fail-closed poison, in-session rekeying, rate-limited route
+  advertisements with broadcast storm suppression, multi-publisher OTA
+  rotation, fail-closed entropy, and the review-closure set: a unified
+  authorization gate with a mandatory CRL consult, CRL epoch
+  anti-rollback, and signer-bound initialization.
 
 ## Status
 
 | Item | State |
 |------|-------|
-| Version | 1.1.0 |
+| Version | 1.2.0 |
 | License | MIT |
-| Host CI | Release + ASan/UBSan CTest (14 entries), constants check, docs parity, packaging |
+| Host CI | Release + ASan/UBSan CTest (18 entries), variant limits, fuzz smoke, gcovr coverage floor, constants check, docs parity, packaging |
 | ESP32 | ESP-IDF component (`popopx/pecs`) + ESP32-S3 thermostat firmware |
 | STM32 | F407 and H563 stand-alone CMSIS cross-builds |
 | Zephyr | nRF52840 DK UART bench example (Zephyr 3.7.1) |
@@ -41,13 +47,17 @@ traffic:
 - [Revocation](revocation.md) — signed CRLs with monotonic epochs.
 - [Secure storage](secure-storage.md) — the signer vtable and the
   persistence adapter.
+- [Mobile profile](mobile-profile.md) — the phone/BLE/UART integration
+  contract.
+- [Porting](porting.md) — bringing PECS to a new MCU, PAL and transport.
 - [Architecture](architecture.md) — how the pieces fit together.
 - [Security](security.md) — threat model and guarantees.
 - [ESP32 platform](platforms/esp32.md) / [STM32 platform](platforms/stm32.md) /
   [Zephyr platform](platforms/zephyr.md) / [RP2040 platform](platforms/rp2040.md) —
   commercial integration packages and bench examples.
-- The normative specification [`../PECS-v1.0.md`](../PECS-v1.0.md) and its
-  v1.1 delta [`../PECS-v1.1.md`](../PECS-v1.1.md).
+- The normative specification [`../PECS-v1.0.md`](../PECS-v1.0.md), its
+  v1.1 delta [`../PECS-v1.1.md`](../PECS-v1.1.md) and the v1.2 addendum
+  [`../PECS-v1.2.md`](../PECS-v1.2.md).
 
 ## Constants registry
 

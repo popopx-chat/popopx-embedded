@@ -77,6 +77,20 @@ typedef enum popopx_pair_state {
 任何失败都会锁定为 `FAILED`；重试需重新调用 `popopx_pairing_begin()`
 或 `popopx_pairing_accept()`。新的一轮配对会替换已存储的凭证。
 
+## 重放保护
+
+四条性质让截获或重放的配对轮次无法成功：
+
+- 过期的 offer（`not_after` 已过）在接受阶段就以 `POPOPX_ERR_TIME` 被
+  拒绝；`popopx_pairing_accept()` 会重新校验 offer 的签名与有效期，而
+  不是信任承载。
+- 为其他设备签发的凭证无法完成本轮配对，即便它由信任锚有效签名：
+  subject 不匹配以 `POPOPX_ERR_CREDENTIAL` 失败。
+- 对已处于 `ACTIVE` 的配对再次执行完成操作属于状态错误
+  （`POPOPX_ERR_STATE`）。
+- 每次 `popopx_pairing_begin()` 都会生成新的 nonce；调用方未自行提供时
+  取自 PAL 熵源，因此旧的 offer URI 无法重放到新的配对轮次上。
+
 ## 承载契约
 
 配对交换只搬运短文本 URI，因此承载只有两个函数 —— 一个渲染器和一个读取器：

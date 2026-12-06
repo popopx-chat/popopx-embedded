@@ -1,5 +1,124 @@
 # Changelog
 
+## 1.2.0
+
+### Session hardening
+
+- Stall timeouts: `popopx_session_set_timeout()` arms a handshake/bind
+  deadline and `popopx_session_tick()` enforces it. Every successful
+  read/write slides the deadline; expiry poisons the session and returns
+  `POPOPX_ERR_TIMEOUT` (-17). The high-level handle wires this from
+  `popopx_config.session_timeout_ms` and `time_ms` (`popopx_init` returns
+  `POPOPX_ERR_TIME` when a timeout is configured without a clock).
+- Fail-closed poison: `popopx_session_poison()` and
+  `popopx_session_poisoned()` wipe all key material after an auth, binding
+  or crypto failure and refuse further read/write/seal/open with
+  `POPOPX_ERR_STATE`; replay errors never poison. FAILED high-level slots
+  are re-armable through `popopx_connect()`.
+- `popopx_session_get_stats()` exposes cumulative counters: `tx_frames`,
+  `rx_frames`, `replay_rejects`, `auth_rejects`, `timeouts`, `poisons`,
+  `rekeys` and `rekey_stragglers`.
+- Two-way rekey after ESTABLISHED: `popopx_session_rekey_seal_start`,
+  `popopx_session_rekey_respond`, `popopx_session_rekey_commit`,
+  `popopx_session_rekey_finish` and `popopx_session_rekey_abort`, an
+  old-key tombstone of `PECS_REKEY_TOMBSTONE_FRAMES` (16) stragglers and
+  the `POPOPX_CTRL_REKEY` (0x03) CONTROL kind. `popopx_rekey()` starts
+  rounds with every ACTIVE initiated peer and `popopx_peer_state()` reports
+  FREE/HANDSHAKE/WAIT_CRED/ACTIVE/FAILED.
+
+### Router
+
+- Route advertisements: `popopx_router_advertise()` floods a ROUTE_ADVERTISE
+  CONTROL payload (kind 82, version 1, `{dst u64 LE, metric u8}` entries,
+  self first with metric 0) at most once per `PECS_ROUTE_ADVERTISE_MS`
+  (30 s); relays decrement TTL and add one to every metric.
+- Broadcast storm suppression: a `PECS_BCAST_DEDUP_SLOTS` (16) `(src, seq)`
+  table drops duplicate broadcasts, including locally injected copies that
+  loop back; adverts bypass it by design.
+- Queue overflow policy: `popopx_router_set_overflow()` selects
+  `PECS_QUEUE_DROP_NEWEST` (0, default, lock-free SPSC) or
+  `PECS_QUEUE_DROP_OLDEST` (1, single-threaded router contract).
+- `popopx_router_get_stats()` reports routes in use, received and forwarded
+  frames, drop reasons (TTL, no-route, full, duplicate, malformed) and
+  advert counters.
+
+### OTA
+
+- Multi-publisher trust sets: `popopx_ota_begin_multi()` and
+  `popopx_ota_verify_multi()` accept an envelope signed by any of up to
+  `PECS_OTA_MAX_PUBLISHERS` (4) pinned publisher keys, so a key can be
+  rotated with no service window: provision old and new, publish under the
+  new key, then drop the old one.
+- Streaming progress: `popopx_ota_set_progress()` receives the running byte
+  count after every accepted update and a final `(image_len, image_len)` on
+  success.
+- Fail-safe boundary: finish-stage failures (short stream, hash or
+  signature mismatch) wipe the verifier and return the new
+  `POPOPX_ERR_ERASED` (-16); the caller must restart from the header.
+
+### PAL entropy
+
+- `popopx_random()` is fail-closed: a missing PAL hook or a hook failure
+  returns `POPOPX_ERR_CRYPTO`, an all-zero "success" is wiped and rejected
+  the same way, and handshakes, rekeys and pairing offers abort instead of
+  falling back to predictable material.
+
+### Review closure
+
+- Unified authorization gate: `popopx_authorization_check()` verifies the
+  credential against the pinned anchor, binds the subject in constant time,
+  applies the no-RTC rule and consults the CRL on every decision. It backs
+  the peer-credential handshake path, the local credential accepted by
+  `popopx_connect()` and the persisted credential adopted by
+  `popopx_init()`; a revoked `(subject, serial)` pair is refused under
+  either `fail_closed` setting, which only chooses the outcome when no
+  valid list is available (`POPOPX_ERR_NOTFOUND` when closed, fail-open on
+  CRL availability when open).
+- Runtime counters: `popopx_stats()` fills a `popopx_stats_snapshot` with
+  `events_posted`, `events_dropped`, `authz_denied`, `pending` and
+  `peers_active`. A pending-queue overflow drops the newest event and
+  increments `events_dropped`; `pending` and `peers_active` are snapshots
+  taken at call time.
+- Signer identity binding: `popopx_init()` compares the explicit signer's
+  `pubkey()` result with `identity.pub` in constant time and returns the
+  new `POPOPX_ERR_BINDING` on a mismatch; NULL callbacks are
+  `POPOPX_ERR_ARG` and callback errors propagate. The reserved
+  `popopx_identity_provider` ABI (`POPOPX_IDENTITY_PROVIDER_ABI` 1) ships
+  header-only and is not called by the core.
+- CRL persistence hardening: load reports `POPOPX_ERR_NOTFOUND`,
+  `POPOPX_ERR_CORRUPT` or `POPOPX_ERR_IO` (backend I/O always propagates,
+  even with `fail_closed = 0`; malformed epoch keys and decode/verify
+  failures are CORRUPT; freshness stays `POPOPX_ERR_TIME`). Load-time epoch
+  anti-rollback rejects a blob older than `PECS_STORE_KEY_CRL_EPOCH`, and
+  `popopx_crl_store()` erases the blob when the epoch write fails so the
+  pair stays consistent.
+- Delegation chains: `popopx_credential_verify_chain()` verifies depth
+  1..`PECS_CRED_MAX_CHAIN` (4) root-first, re-checks capability and
+  validity-window attenuation at verify time, accepts `SELF_ISSUED` only at
+  the root, and takes a `popopx_time_info` so a no-RTC target denies any
+  windowed link with `POPOPX_ERR_TIME` while `POPOPX_TIME_WALL` enforces
+  the windows.
+- New status codes: `POPOPX_ERR_CORRUPT` (-18) for persisted data that
+  fails integrity checks and `POPOPX_ERR_IO` (-19) for storage backend
+  failures.
+- Pairing replay tests: a stale offer is `POPOPX_ERR_TIME` at accept, a
+  credential for a foreign subject is `POPOPX_ERR_CREDENTIAL` at complete,
+  a replay after ACTIVE is `POPOPX_ERR_STATE`, and every begin draws a
+  fresh nonce.
+
+### CI and documentation
+
+- Host CI adds a variant-limits differential build (`-DPECS_MAX_ROUTES=24
+  -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`), a 200k-mutation fuzz smoke
+  (`PECS_FUZZ_ITERATIONS=200000`) and a gcovr coverage floor (60% over
+  `core/`). Every firmware job enforces flash/RAM budgets through
+  `scripts/check-size.py` and `scripts/size-budgets.json`.
+- CTest grows to 18 entries (17 suites plus `cli_tools`); new suites are
+  `test_router`, `test_mesh`, `test_entropy` and `test_fuzz`.
+- New bilingual pages for the mobile profile (`mobile-profile.md`) and
+  porting (`porting.md`), plus the normative v1.2 addendum
+  `docs/PECS-v1.2.md`.
+
 ## 1.1.0
 
 ### High-level API

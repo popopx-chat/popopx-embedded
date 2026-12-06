@@ -25,8 +25,10 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 | `secure-storage.md` | `/en/secure-storage/` | `/zh-Hans/secure-storage/` |
 | `sessions.md` | `/en/sessions/` | `/zh-Hans/sessions/` |
 | `d2d.md` | `/en/d2d/` | `/zh-Hans/d2d/` |
+| `mobile-profile.md` | `/en/mobile-profile/` | `/zh-Hans/mobile-profile/` |
 | `ota.md` | `/en/ota/` | `/zh-Hans/ota/` |
 | `provisioning.md` | `/en/provisioning/` | `/zh-Hans/provisioning/` |
+| `porting.md` | `/en/porting/` | `/zh-Hans/porting/` |
 | `platforms/esp32.md` | `/en/platforms/esp32/` | `/zh-Hans/platforms/esp32/` |
 | `platforms/stm32.md` | `/en/platforms/stm32/` | `/zh-Hans/platforms/stm32/` |
 | `platforms/zephyr.md` | `/en/platforms/zephyr/` | `/zh-Hans/platforms/zephyr/` |
@@ -36,15 +38,16 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 | `release.md` | `/en/release/` | `/zh-Hans/release/` |
 | `changelog.md` | `/en/changelog/` | `/zh-Hans/changelog/` |
 
-The normative specifications `docs/PECS-v1.0.md` and `docs/PECS-v1.1.md`
-are linked from the index page but are not part of the bilingual pair set.
+The normative specifications `docs/PECS-v1.0.md`, `docs/PECS-v1.1.md` and
+`docs/PECS-v1.2.md` are linked from the index page but are not part of the
+bilingual pair set.
 
 ## Parity gate
 
 `scripts/check-docs.sh` enforces:
 
 1. `docs/en/` and `docs/zh-Hans/` contain the identical set of `.md` files
-   (21 pages each today);
+   (23 pages each today);
 2. every page is non-empty;
 3. paired pages have the same number of Markdown headings (fenced code
    blocks excluded), so structure cannot drift silently;

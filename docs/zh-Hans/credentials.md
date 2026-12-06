@@ -77,8 +77,42 @@ v1.1 的 `popopx_credential_verify()` 接收五个参数：解码、检查发行
 子凭证随后通过签名器 vtable 签名，与
 `popopx_credential_issue_signed()` 完全一致，因此父凭证私钥可以留在
 安全元件里（见[安全存储](secure-storage.md)）。子凭证就是一份普通凭证：
-父凭证的签名不会随线路携带，验证方信任它是因为其发行方就是锚点，而不是
-因为存在一条链。
+父凭证的签名不会随线路携带，因此只校验单份凭证的验证方必须要求子凭证的
+发行方就是信任锚；多跳委托请改用 `popopx_credential_verify_chain()`
+校验。
+
+## 委托链
+
+`popopx_credential_verify_chain()` 在一次调用中按根在前的顺序走完整条链：
+
+```c
+#define PECS_CRED_MAX_CHAIN 4
+
+int popopx_credential_verify_chain(popopx_credential *leaf,
+                                   const uint8_t *const *chain,
+                                   const size_t *chain_lens, size_t depth,
+                                   const uint8_t trust_anchor[32],
+                                   const popopx_time_info *time_info);
+```
+
+`chain[0]` 由信任锚签名，`chain[i]` 由 `chain[i-1].subject` 签名。
+`depth` 必须位于 `[1, PECS_CRED_MAX_CHAIN]`，否则返回
+`POPOPX_ERR_ARG`。每个链接先解码、再用父级公钥校验，随后在校验时重新
+检查衰减 —— 签发时的约束不会被当作既成事实：
+
+- `PECS_CRED_FLAG_SELF_ISSUED` 凭证只在根（下标 0）被接受，链中更深的
+  位置一律拒绝（`POPOPX_ERR_CREDENTIAL`）；
+- 子凭证能力必须是父凭证能力的子集（`POPOPX_ERR_CREDENTIAL`）；
+- `child.not_before >= parent.not_before`；父凭证有期限时，子凭证的期限
+  不得更晚（`POPOPX_ERR_TIME`）。
+
+`leaf` 可为 `NULL`，否则接收最终的凭证。
+
+时间信任是显式声明的，而不是隐含推断。`popopx_time_info` 携带 `now_s`
+与 `popopx_time_trust` 级别，`now_s` 仅在 `trust == POPOPX_TIME_WALL`
+时有效。`POPOPX_TIME_UNTRUSTED`（或 `time_info` 为 `NULL`）时，任何携带
+有效期窗口的链接都会以 `POPOPX_ERR_TIME` 被拒绝，而不是被悄悄延长；
+`POPOPX_TIME_WALL` 下则按 `now_s` 强制执行窗口。
 
 ## 两层权限模型
 
