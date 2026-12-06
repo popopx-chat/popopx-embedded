@@ -1,5 +1,7 @@
 # PECS — Popopx Embedded Communication Standard
 
+[![CI](https://github.com/popopx-chat/popopx-embedded/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/popopx-chat/popopx-embedded/actions/workflows/ci.yml)
+
 **Self-sovereign, end-to-end encrypted messaging for embedded devices.**
 Pure C11, no external dependencies, no dynamic allocation, no central cloud.
 
@@ -9,8 +11,12 @@ sessions with post-handshake identity binding, and multi-hop frame routing
 in which relays forward ciphertext they cannot read.
 
 - Spec: [`docs/PECS-v1.0.md`](docs/PECS-v1.0.md)
+- Docs: [`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
+  site route map: [`docs/DOCS-MAP.md`](docs/DOCS-MAP.md)
 - License: MIT
-- Status: v1.0.0, Phase 0 (crypto core) and Phase 1 (sessions, routing, PAL)
+- Status: v1.0.0 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
+  Phase 2 (signed OTA, provisioning, ESP-IDF component, STM32 package, CI,
+  bilingual docs)
 
 ## Features
 
@@ -29,8 +35,13 @@ in which relays forward ciphertext they cannot read.
   decremented TTL) are authenticated so relays cannot rewrite frames.
 - **Routing** — lock-free SPSC rings, packet queues, TTL forwarding, split
   horizon, broadcast delivery.
-- **Portability** — POSIX, FreeRTOS, Zephyr and bare-metal PALs; reference
-  samples for ESP32 (ESP-IDF) and STM32 (CubeHAL).
+- **Signed OTA** — 148-byte PXFW envelope, publisher pinning,
+  anti-rollback, streaming verifier interleaved with flashing.
+- **Provisioning** — authority-signed PXPR bundles (credential + SSID +
+  label; no Wi-Fi PSK in signed data).
+- **Portability** — POSIX, FreeRTOS, Zephyr and bare-metal PALs; an ESP-IDF
+  component with a complete ESP32-S3 thermostat firmware, and a CMSIS-only
+  STM32F407 / STM32H563 package with linker scripts and startup code.
 
 ## Layout
 
@@ -38,35 +49,75 @@ in which relays forward ciphertext they cannot read.
 include/popopx/     public C API and resource-configuration macros
 core/               pure C11 protocol engine (no libc beyond mem*/str*)
 pal/                posix, freertos, zephyr, baremetal PALs
-tests/              unit suites (RFC vectors, wire transcripts, SPSC stress,
-                    router behavior, 3-node integration)
-examples/pair       identity + credential pairing CLI
-examples/esp32      ESP-IDF reference project
-examples/stm32      STM32 CubeHAL reference skeleton
-docs/PECS-v1.0.md   normative specification
-scripts/            reference transcript generator
+ports/stm32/        F407/H563 board layer, startup, linker scripts (CMSIS)
+examples/esp32/     ESP-IDF component consumer: thermostat firmware
+examples/stm32/     stand-alone cross-build demo
+tools/provision/    popopx-provision: authority, credentials, PXPR bundles
+tools/ota_sign/     popopx-ota-sign: signed PXFW envelopes
+tests/              unit suites, 3-node integration, CLI end-to-end (cli_tools)
+docs/               normative spec + bilingual documentation (en, zh-Hans)
+scripts/            gen_constants.py, fetch-cmsis.sh, package-release.sh,
+                    check-docs.sh
+.github/workflows/  host, ESP32-S3 and STM32 CI
 ```
 
 ## Build and test
 
 ```sh
-cmake -S . -B build -DPECS_SANITIZE=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 (cd build && ctest --output-on-failure)
+
+cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
+cmake --build build-san -j
+(cd build-san && ctest --output-on-failure)
 ```
 
-Requirements: a C11 compiler and CMake >= 3.16. The sanitized build runs
-the whole suite under AddressSanitizer + UndefinedBehaviorSanitizer.
+Requirements: a C11 compiler and CMake >= 3.16. CI runs the same two trees
+plus a generated-constants check, the docs parity gate and packaging.
 
-## Pairing tool
+## Host tools
 
 ```sh
-./build/pecs_pair gen                      # identity: seed, public key, node id
-./build/pecs_pair issue <issuer-seed> <subject-pub> message,route \
-                       1000 2000 home-hub  # -> base64url credential on stdout
-./build/pecs_pair verify <credential> 1500 --issuer <issuer-pub>
-./build/pecs_pair selftest                 # end-to-end self check
+./build/pecs_pair selftest
+./build/popopx-provision selftest
+./build/popopx-ota-sign --help
 ```
+
+`popopx-provision authority|issue|bundle|verify|show` manages the authority
+seed (written mode 0600), credentials and PXPR bundles.
+`popopx-ota-sign --seed ... --image ... --version N` produces a verified
+`.pxfw` envelope and self-checks it before writing.
+
+## ESP32-S3
+
+The repository is an ESP-IDF component (`popopx/pecs`) through the root
+`idf_component.yml`, `Kconfig` and dual-mode `CMakeLists.txt`:
+
+```sh
+cd examples/esp32
+idf.py set-target esp32s3
+idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+The firmware runs NVS identity, credential verification, a Noise XX
+loopback proof, a UART1 D2D link, signed A/B OTA and a console; see
+[`examples/esp32/README.md`](examples/esp32/README.md) and
+[`docs/en/platforms/esp32.md`](docs/en/platforms/esp32.md).
+
+## STM32
+
+```sh
+scripts/fetch-cmsis.sh
+cmake -S examples/stm32 -B build-f407 -DPECS_STM32_BOARD=f407
+cmake --build build-f407
+```
+
+No ST HAL and no CubeMX: pinned CMSIS headers, a C vector table, per-family
+linker scripts and the board/PAL layer in `ports/stm32/`. The H563 image
+targets the secure world (`-mcmse`, flash at `0x0C000000`). See
+[`docs/en/platforms/stm32.md`](docs/en/platforms/stm32.md).
 
 ## Using the core
 
@@ -90,6 +141,14 @@ popopx_router_route_add(&r, peer_id, 0, 1);
 See `examples/esp32/main/main.c` for a complete loopback, and
 `tests/test_integration.c` for the full two-node flow through a relay.
 
+## CI
+
+Every push to `main` and every pull request runs three real builds:
+host (Release + ASan/UBSan CTest, constants check, docs parity, packaging),
+ESP32-S3 (`idf.py build` in `espressif/idf:release-v5.4`, size report),
+STM32 (F407 and H563 cross-builds with `arm-none-eabi-gcc`, Flash/RAM
+reports). A release tag must be cut from a fully green run.
+
 ## Security notes
 
 - Only the PAL entropy hook must be supplied by the platform; use a hardware
@@ -98,7 +157,10 @@ See `examples/esp32/main/main.c` for a complete loopback, and
   plaintext, and they cannot redirect or alter frames undetected.
 - First contact and credential trust are paired out of band; self-issued
   credentials assert capabilities, not trust.
-- Full threat model and wire formats: [`docs/PECS-v1.0.md`](docs/PECS-v1.0.md).
+- OTA envelopes authenticate but do not encrypt images; bundle signatures do
+  not hide secrets (Wi-Fi PSKs travel inside an encrypted session).
+- Full threat model: [`docs/en/security.md`](docs/en/security.md) and
+  [`docs/PECS-v1.0.md`](docs/PECS-v1.0.md).
 
 ## License
 
@@ -109,6 +171,8 @@ central cloud.
 
 # PECS（中文）
 
+[![CI](https://github.com/popopx-chat/popopx-embedded/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/popopx-chat/popopx-embedded/actions/workflows/ci.yml)
+
 **面向嵌入式设备的自主主权、端到端加密通信标准。**
 纯 C11、零外部依赖、零动态分配、**零中心云**。
 
@@ -117,8 +181,11 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
 只能转发、无法解密的静态路由多跳帧。
 
 - 规范：[`docs/PECS-v1.0.md`](docs/PECS-v1.0.md)
+- 文档：[`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
+  站点路由表：[`docs/DOCS-MAP.md`](docs/DOCS-MAP.md)
 - 许可证：MIT
-- 状态：v1.0.0，Phase 0（密码学核心）与 Phase 1（会话、路由、PAL）
+- 状态：v1.0.0 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
+  Phase 2（签名 OTA、产线配对、ESP-IDF 组件、STM32 接入包、CI、双语文档）
 
 ## 特性
 
@@ -134,29 +201,88 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
 - **传输安全** — 显式序列号、64 格滑动防重放窗口、头部绑定 AEAD：除被逐跳
   递减的 TTL 外，路由字段全部纳入认证，中继无法改写帧而不被发现。
 - **路由** — 无锁 SPSC 环形队列、包队列、TTL 转发、水平分割、广播投递。
-- **可移植** — POSIX、FreeRTOS、Zephyr、裸机四大 PAL，附 ESP32（ESP-IDF）
-  与 STM32（CubeHAL）参考样例。
+- **签名 OTA** — 148 字节 PXFW 信封、发布方公钥固化、防回滚，流式校验器
+  与烧写交织执行。
+- **产线配对** — 授权机构签名的 PXPR 配置包（凭证 + SSID + 标签；签名数据
+  不含 Wi-Fi PSK）。
+- **可移植** — POSIX、FreeRTOS、Zephyr、裸机四大 PAL；ESP-IDF 组件附完整
+  ESP32-S3 温控固件，另有仅依赖 CMSIS 的 STM32F407 / STM32H563 接入包
+  （含链接脚本与启动代码）。
+
+## 仓库布局
+
+```
+include/popopx/     公共 API 与资源裁剪宏
+core/               纯 C11 协议引擎（仅用 mem*/str*）
+pal/                posix、freertos、zephyr、baremetal PAL
+ports/stm32/        F407/H563 板级层、启动代码、链接脚本（CMSIS）
+examples/esp32/     ESP-IDF 组件消费方：温控固件
+examples/stm32/     独立交叉构建演示
+tools/provision/    popopx-provision：授权、凭证、PXPR 配置包
+tools/ota_sign/     popopx-ota-sign：签名 PXFW 信封
+tests/              单元套件、三节点集成、CLI 端到端（cli_tools）
+docs/               规范正文 + 双语文档（en、zh-Hans）
+scripts/            gen_constants.py、fetch-cmsis.sh、package-release.sh、
+                    check-docs.sh
+.github/workflows/  主机、ESP32-S3 与 STM32 三段 CI
+```
 
 ## 构建与测试
 
 ```sh
-cmake -S . -B build -DPECS_SANITIZE=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 (cd build && ctest --output-on-failure)
+
+cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
+cmake --build build-san -j
+(cd build-san && ctest --output-on-failure)
 ```
 
-要求：C11 编译器与 CMake >= 3.16；开启 sanitizer 时整套测试运行在
-ASan + UBSan 之下。
+要求：C11 编译器与 CMake >= 3.16。CI 运行同样两棵构建树，外加生成常量
+校验、文档一致性门禁与打包。
 
-## 配对工具
+## 主机工具
 
 ```sh
-./build/pecs_pair gen                      # 生成身份：种子、公钥、节点 ID
-./build/pecs_pair issue <issuer-seed> <subject-pub> message,route \
-                       1000 2000 home-hub  # stdout 输出 base64url 凭证
-./build/pecs_pair verify <credential> 1500 --issuer <issuer-pub>
-./build/pecs_pair selftest                 # 端到端自检
+./build/pecs_pair selftest
+./build/popopx-provision selftest
+./build/popopx-ota-sign --help
 ```
+
+`popopx-provision authority|issue|bundle|verify|show` 管理授权种子（写入权限
+0600）、凭证与 PXPR 配置包。
+`popopx-ota-sign --seed ... --image ... --version N` 生成经过自校验的
+`.pxfw` 信封后才落盘。
+
+## ESP32-S3
+
+本仓库通过根目录 `idf_component.yml`、`Kconfig` 与双模式 `CMakeLists.txt`
+作为 ESP-IDF 组件（`popopx/pecs`）使用：
+
+```sh
+cd examples/esp32
+idf.py set-target esp32s3
+idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+固件包含 NVS 身份、凭证校验、Noise XX 回环自证、UART1 D2D 链路、签名
+A/B OTA 与控制台；详见 [`examples/esp32/README.md`](examples/esp32/README.md)
+与 [`docs/zh-Hans/platforms/esp32.md`](docs/zh-Hans/platforms/esp32.md)。
+
+## STM32
+
+```sh
+scripts/fetch-cmsis.sh
+cmake -S examples/stm32 -B build-f407 -DPECS_STM32_BOARD=f407
+cmake --build build-f407
+```
+
+不需要 ST HAL，也不需要 CubeMX：固定版本 CMSIS 头文件、C 向量表、
+按系列划分的链接脚本，以及 `ports/stm32/` 中的板级/PAL 层。H563 镜像面向
+安全世界（`-mcmse`，Flash 位于 `0x0C000000`）。详见
+[`docs/zh-Hans/platforms/stm32.md`](docs/zh-Hans/platforms/stm32.md)。
 
 ## 安全说明
 
@@ -165,7 +291,18 @@ ASan + UBSan 之下。
   情况下重定向或篡改帧。
 - 首次接触与凭证信任通过带外配对建立；自签发凭证只声明能力，不代表他人
   对它的信任。
-- 完整威胁模型与线路格式见 [`docs/PECS-v1.0.md`](docs/PECS-v1.0.md)。
+- OTA 信封只认证不加密镜像；配置包签名不隐藏秘密（Wi-Fi PSK 在加密会话
+  内下发）。
+- 完整威胁模型见 [`docs/zh-Hans/security.md`](docs/zh-Hans/security.md) 与
+  [`docs/PECS-v1.0.md`](docs/PECS-v1.0.md)。
+
+## CI
+
+每次推送到 `main` 与每个拉取请求都会执行三段真实构建：
+主机（Release + ASan/UBSan CTest、常量校验、文档一致性、打包）、
+ESP32-S3（`espressif/idf:release-v5.4` 内 `idf.py build`，尺寸报告）、
+STM32（`arm-none-eabi-gcc` 交叉构建 F407 与 H563，Flash/RAM 报告）。
+发布标签必须建立在全绿的 CI 运行之上。
 
 ## 许可证
 

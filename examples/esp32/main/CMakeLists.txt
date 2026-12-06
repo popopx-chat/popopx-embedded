@@ -1,23 +1,19 @@
 idf_component_register(
     SRCS
         "main.c"
-        "../../../core/chacha20poly1305.c"
-        "../../../core/credential.c"
-        "../../../core/curve25519.c"
-        "../../../core/d2d.c"
-        "../../../core/ed25519.c"
-        "../../../core/hmac.c"
-        "../../../core/identity.c"
-        "../../../core/pal.c"
-        "../../../core/replay.c"
-        "../../../core/ringbuf.c"
-        "../../../core/session.c"
-        "../../../core/sha256.c"
-        "../../../core/sha512.c"
-        "../../../pal/baremetal/pal_baremetal.c"
+        "app_identity.c"
+        "app_console.c"
+        "app_ota.c"
+        "link_uart.c"
+        "session_demo.c"
+        "thermostat.c"
     INCLUDE_DIRS
         "."
-        "../../../include"
     PRIV_REQUIRES
+        app_update
+        driver
+        esp_partition
         esp_timer
+        nvs_flash
+        spi_flash
 )

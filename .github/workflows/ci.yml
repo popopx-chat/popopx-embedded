@@ -1,0 +1,165 @@
+# PECS v1.0 - host tests, ESP32-S3 firmware and STM32 cross-builds.
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 POPOPX
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Host core (Release + ASan/UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          cmake --version
+          cc --version | head -1
+          python3 --version
+
+      - name: Generated constants are in sync
+        run: python3 scripts/gen_constants.py --check
+
+      - name: Documentation parity (en / zh-Hans)
+        run: sh scripts/check-docs.sh
+
+      - name: Build and test (Release)
+        run: |
+          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-release -j"$(nproc)"
+          ctest --test-dir build-release --output-on-failure
+
+      - name: Build and test (ASan + UBSan)
+        run: |
+          cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
+          cmake --build build-sanitize -j"$(nproc)"
+          ctest --test-dir build-sanitize --output-on-failure
+
+      - name: Package release
+        run: |
+          sh scripts/package-release.sh | tee package.log
+          ls -lh dist/
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pecs-release
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/release-manifest.json
+          if-no-files-found: error
+
+  esp32s3:
+    name: ESP32-S3 firmware (idf.py build)
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v5.4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Component and IDF versions
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py --version
+          python -m idf_component_manager --version || true
+
+      - name: Build thermostat firmware
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd examples/esp32
+          idf.py set-target esp32s3
+          idf.py build
+
+      - name: Firmware size report
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd examples/esp32
+          idf.py size 2>&1 | tee size.log
+          {
+            echo "### ESP32-S3 firmware size"
+            echo '```'
+            cat size.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware image
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32s3-thermostat
+          path: |
+            examples/esp32/build/pecs_thermostat.bin
+            examples/esp32/build/pecs_thermostat.elf
+            examples/esp32/build/bootloader/bootloader.bin
+            examples/esp32/build/partition_table/partition-table.bin
+          if-no-files-found: error
+
+  stm32:
+    name: STM32 cross-build (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [f407, h563]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi
+          arm-none-eabi-gcc --version | head -1
+          arm-none-eabi-size --version | head -1
+
+      - name: Fetch pinned CMSIS
+        run: sh scripts/fetch-cmsis.sh
+
+      - name: Configure and build ${{ matrix.board }}
+        run: |
+          cmake -S examples/stm32 -B build-${{ matrix.board }} \
+            -DPECS_STM32_BOARD=${{ matrix.board }}
+          cmake --build build-${{ matrix.board }} -j"$(nproc)" \
+            2>&1 | tee build.log
+          arm-none-eabi-size -B \
+            build-${{ matrix.board }}/pecs_stm32_demo.elf
+
+      - name: Flash/RAM report
+        run: |
+          {
+            echo "### STM32 ${{ matrix.board }} Flash/RAM"
+            echo '```'
+            arm-none-eabi-size -B \
+              build-${{ matrix.board }}/pecs_stm32_demo.elf
+            echo '```'
+            echo "### STM32 ${{ matrix.board }} section sizes"
+            echo '```'
+            arm-none-eabi-size -A \
+              build-${{ matrix.board }}/pecs_stm32_demo.elf
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: stm32-${{ matrix.board }}-demo
+          path: |
+            build-${{ matrix.board }}/pecs_stm32_demo.elf
+            build-${{ matrix.board }}/pecs_stm32_demo.hex
+            build-${{ matrix.board }}/pecs_stm32_demo.bin
+          if-no-files-found: error

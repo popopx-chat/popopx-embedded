@@ -2,11 +2,71 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 POPOPX
 
+# ---------------------------------------------------------------------------
+# ESP-IDF component mode. The repository doubles as the `popopx/pecs`
+# component (idf_component.yml + Kconfig at the root); when ESP-IDF includes
+# this file the host project below is skipped.
+# ---------------------------------------------------------------------------
+if(DEFINED ESP_PLATFORM)
+    idf_component_register(
+        SRCS
+            "core/chacha20poly1305.c"
+            "core/credential.c"
+            "core/curve25519.c"
+            "core/d2d.c"
+            "core/ed25519.c"
+            "core/hmac.c"
+            "core/identity.c"
+            "core/ota.c"
+            "core/pal.c"
+            "core/replay.c"
+            "core/ringbuf.c"
+            "core/session.c"
+            "core/sha256.c"
+            "core/sha512.c"
+            "pal/baremetal/pal_baremetal.c"
+            "pal/freertos/pal_freertos.c"
+        INCLUDE_DIRS "include"
+        PRIV_REQUIRES freertos
+    )
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PECS_PAL_FREERTOS)
+    set(PECS_IDF_DEFINITIONS "")
+    if(CONFIG_PECS_MAX_FRAME_SIZE)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_MAX_FRAME_SIZE=${CONFIG_PECS_MAX_FRAME_SIZE}")
+    endif()
+    if(CONFIG_PECS_RX_QUEUE_BYTES)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_RX_QUEUE_BYTES=${CONFIG_PECS_RX_QUEUE_BYTES}")
+    endif()
+    if(CONFIG_PECS_MAX_ROUTES)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_MAX_ROUTES=${CONFIG_PECS_MAX_ROUTES}")
+    endif()
+    if(CONFIG_PECS_MAX_LINKS)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_MAX_LINKS=${CONFIG_PECS_MAX_LINKS}")
+    endif()
+    if(CONFIG_PECS_NOISE_MAX_HS_PAYLOAD)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_NOISE_MAX_HS_PAYLOAD=${CONFIG_PECS_NOISE_MAX_HS_PAYLOAD}")
+    endif()
+    if(CONFIG_PECS_MAX_TTL)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_MAX_TTL=${CONFIG_PECS_MAX_TTL}")
+    endif()
+    if(PECS_IDF_DEFINITIONS)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC
+            ${PECS_IDF_DEFINITIONS})
+    endif()
+    return()
+endif()
+
 cmake_minimum_required(VERSION 3.16)
 project(pecs VERSION 1.0.0 LANGUAGES C)
 
 option(PECS_BUILD_TESTS "Build the unit test suite" ON)
-option(PECS_BUILD_TOOLS "Build the pairing tool" ON)
+option(PECS_BUILD_TOOLS "Build the host CLI tools" ON)
 option(PECS_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(PECS_WERROR "Treat compiler warnings as errors" ON)
 
@@ -35,6 +95,7 @@ add_library(pecs STATIC
     core/ed25519.c
     core/hmac.c
     core/identity.c
+    core/ota.c
     core/pal.c
     core/replay.c
     core/ringbuf.c
@@ -74,6 +135,7 @@ if(PECS_BUILD_TESTS)
         test_session
         test_ringbuf
         test_d2d
+        test_ota
         test_integration
     )
     foreach(suite ${PECS_TEST_SUITES})
@@ -84,11 +146,31 @@ if(PECS_BUILD_TESTS)
         target_compile_options(${suite} PRIVATE ${PECS_WARNINGS})
         add_test(NAME ${suite} COMMAND ${suite})
     endforeach()
+
+    if(UNIX AND PECS_BUILD_TOOLS)
+        add_test(NAME cli_tools
+            COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tools.sh
+                    $<TARGET_FILE:pecs_pair>
+                    $<TARGET_FILE:popopx_provision>
+                    $<TARGET_FILE:popopx_ota_sign>)
+    endif()
 endif()
 
-# ---- Pairing tool --------------------------------------------------------
+# ---- Host tools ----------------------------------------------------------
 if(PECS_BUILD_TOOLS)
     add_executable(pecs_pair examples/pair/pair.c)
     target_link_libraries(pecs_pair PRIVATE pecs pecs_pal_posix)
     target_compile_options(pecs_pair PRIVATE ${PECS_WARNINGS})
+
+    add_executable(popopx_provision tools/provision/provision.c)
+    set_target_properties(popopx_provision PROPERTIES
+        OUTPUT_NAME popopx-provision)
+    target_link_libraries(popopx_provision PRIVATE pecs pecs_pal_posix)
+    target_compile_options(popopx_provision PRIVATE ${PECS_WARNINGS})
+
+    add_executable(popopx_ota_sign tools/ota_sign/ota_sign.c)
+    set_target_properties(popopx_ota_sign PROPERTIES
+        OUTPUT_NAME popopx-ota-sign)
+    target_link_libraries(popopx_ota_sign PRIVATE pecs pecs_pal_posix)
+    target_compile_options(popopx_ota_sign PRIVATE ${PECS_WARNINGS})
 endif()

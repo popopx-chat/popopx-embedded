@@ -1,0 +1,43 @@
+menu "PECS thermostat example"
+
+    config APP_THERMOSTAT_SETPOINT_X10
+        int "Default setpoint (0.1 C units)"
+        range 50 350
+        default 215
+        help
+            Initial heating setpoint, e.g. 215 = 21.5 C. Adjustable at
+            runtime through the serial console (`setpoint 21.5`).
+
+    config APP_THERMOSTAT_RELAY_GPIO
+        int "Relay GPIO"
+        default 4
+
+    config APP_THERMOSTAT_LED_GPIO
+        int "Status LED GPIO"
+        default 48
+
+    config APP_THERMOSTAT_SENSOR_SIM
+        bool "Use the simulated temperature sensor"
+        default y
+        help
+            The reference board has no temperature sensor. The simulation
+            relaxes the measured temperature towards the setpoint with a
+            small oscillation so the control loop is observable. Set to n
+            and wire your sensor in thermostat.c:thermostat_read_sensor().
+
+    config APP_LINK_UART_TX
+        int "D2D bench link UART TX GPIO"
+        default 17
+
+    config APP_LINK_UART_RX
+        int "D2D bench link UART RX GPIO"
+        default 18
+
+    config APP_OTA_PUBLISHER_PUB_HEX
+        string "Pinned OTA publisher Ed25519 public key (64 hex chars)"
+        default ""
+        help
+            Public key that signs firmware envelopes (popopx-provision /
+            popopx_ota_sign). Leave empty to disable OTA installation.
+
+endmenu

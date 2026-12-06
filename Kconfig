@@ -1,0 +1,40 @@
+menu "PECS (Popopx Embedded Communication Standard)"
+
+    config PECS_MAX_FRAME_SIZE
+        int "Maximum D2D frame size (bytes)"
+        range 128 4096
+        default 1024
+        help
+            Upper bound for a complete D2D frame (34-byte header + payload).
+            PECS_MAX_PAYLOAD and PECS_MAX_ENCRYPTED_PAYLOAD derive from it.
+
+    config PECS_RX_QUEUE_BYTES
+        int "Per-router RX queue (bytes)"
+        range 512 65536
+        default 8192
+        help
+            Size of the packet ring that buffers frames addressed to this
+            node. Must be large enough for a burst of PECS_MAX_FRAME_SIZE
+            frames.
+
+    config PECS_MAX_ROUTES
+        int "Routing table entries"
+        range 4 64
+        default 16
+
+    config PECS_MAX_LINKS
+        int "Links per router"
+        range 1 8
+        default 4
+
+    config PECS_NOISE_MAX_HS_PAYLOAD
+        int "Handshake payload limit (bytes)"
+        range 0 512
+        default 256
+
+    config PECS_MAX_TTL
+        int "Initial TTL ceiling"
+        range 1 255
+        default 16
+
+endmenu

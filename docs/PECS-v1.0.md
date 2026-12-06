@@ -365,6 +365,7 @@ Memory is fully static; the core never calls `malloc`.
 | `POPOPX_ERR_CREDENTIAL` | -12 | credential malformed or untrusted |
 | `POPOPX_ERR_BINDING` | -13 | identity proof does not match the session |
 | `POPOPX_ERR_WAIT` | -14 | peer input needed before the next step |
+| `POPOPX_ERR_VERSION` | -15 | anti-rollback policy rejected the image version |
 
 ## 13. Test vectors
 
@@ -385,18 +386,87 @@ h_final = 5502591eaa31d35e1f4166bbd4419bbefe077b71c5117ed0f0b570f3c9d8b06c
 
 The binding packets, transport records, credential layout and D2D frames are
 pinned in the same suite (`test_credential`, `test_session`,
-`test_integration`). Primitive correctness is anchored on FIPS/RFC vectors
+`test_integration`). The OTA envelope header is pinned byte-for-byte in
+`test_ota.c`. Primitive correctness is anchored on FIPS/RFC vectors
 in `test_crypto.c` (SHA-2, HMAC RFC 4231, ChaCha20-Poly1305 RFC 8439 §2.8.2,
 X25519 RFC 7748, Ed25519 RFC 8032).
 
-## 14. Conformance
+## 15. Signed OTA envelopes
+
+Firmware images travel in a fixed **148-byte PXFW header** followed by the
+raw image bytes:
+
+| off | size | field |
+|-----|------|-------|
+| 0 | 4 | magic `"PXFW"` |
+| 4 | 2 | format version (`1`, u16 LE) |
+| 6 | 2 | header length (`148`, u16 LE) |
+| 8 | 4 | image version (u32 LE) |
+| 12 | 4 | flags (u32 LE): `0x1` MANDATORY, `0x2` ALLOW_DOWNGRADE |
+| 16 | 4 | image length (u32 LE) |
+| 20 | 32 | SHA-256 of the image |
+| 52 | 32 | publisher Ed25519 public key |
+| 84 | 64 | Ed25519 signature |
+
+The signature covers the 32-byte label `"POPOPX-PECS-OTA-v1"`, zero-padded
+to 32 bytes, followed by header bytes `[0, 84)`.
+
+Verification policy (all mandatory):
+
+1. parse strictly — magic, format version, header length, exact size;
+2. reject `image_version <= current_version` unless `ALLOW_DOWNGRADE` is
+   set (`POPOPX_ERR_VERSION`);
+3. compare the envelope publisher against the **pinned** publisher key
+   supplied out of band (`POPOPX_ERR_AUTH`); the envelope key is never
+   trusted on its own;
+4. hash exactly `image_len` streamed bytes and compare in constant time;
+5. verify the Ed25519 signature over the signed message above.
+
+Streaming verifiers (`popopx_ota_begin/update/finish`) accept the image in
+chunks so a device can flash while verifying; the boot slot may only be
+switched after `popopx_ota_finish()` succeeds. Any verification failure
+leaves the previous image bootable.
+
+Host signing is performed by `popopx-ota-sign` (publisher seed stays in the
+factory; devices hold only the public key).
+
+## 16. Factory provisioning bundle (PXPR)
+
+A PXPR bundle packages the data a provisioning station writes into a device:
+
+| off | size | field |
+|-----|------|-------|
+| 0 | 4 | magic `"PXPR"` |
+| 4 | 2 | format version (`1`, u16 LE) |
+| 6 | 2 | reserved (0) |
+| 8 | 32 | device Ed25519 public key |
+| 40 | 32 | hub Ed25519 public key |
+| 72 | 2 | credential length (u16 LE) |
+| 74 | 2 | SSID length (u16 LE) |
+| 76 | 2 | label length (u16 LE) |
+| 78 | N | credential, SSID, label (concatenated) |
+| 78+N | 64 | authority Ed25519 signature over bytes `[0, 78+N)` |
+
+The bundle is signed by the provisioning **authority**. Verifiers pin the
+authority key, require the credential issuer to equal the authority and the
+credential subject to equal the device key, and never accept a bundle whose
+signature does not cover the exact body.
+
+The bundle carries **no Wi-Fi PSK**: signed data is not confidential. Wi-Fi
+secrets are delivered in the field through an encrypted provisioning
+session after the device proves possession of its key.
+
+## 17. Conformance
 
 An implementation conforms to PECS v1.0 if it:
 
 1. reproduces every vector in §13 and the credential/D2D layouts above;
 2. rejects every malformed input listed in §4, §6 and §7;
 3. treats replay and tag-failure paths per §6.4/§6.5;
-4. binds the D2D header exactly as in §7.3.
+4. binds the D2D header exactly as in §7.3;
+5. if signed OTA or provisioning bundles are implemented: enforces §15 and
+   §16 in full, including publisher/authority pinning and the anti-rollback
+   policy.
 
 Run the reference suite with:
 

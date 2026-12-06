@@ -34,7 +34,8 @@ enum {
     POPOPX_ERR_EMPTY = -11,     /* queue empty                             */
     POPOPX_ERR_CREDENTIAL = -12,/* credential malformed or untrusted       */
     POPOPX_ERR_BINDING = -13,   /* identity proof does not match session   */
-    POPOPX_ERR_WAIT = -14       /* peer input needed before next step      */
+    POPOPX_ERR_WAIT = -14,      /* peer input needed before next step      */
+    POPOPX_ERR_VERSION = -15    /* image/version policy rejected the input */
 };
 
 #ifdef __cplusplus
@@ -49,5 +50,6 @@ enum {
 #include "popopx/pecs_session.h"
 #include "popopx/pecs_ringbuf.h"
 #include "popopx/pecs_d2d.h"
+#include "popopx/pecs_ota.h"
 
 #endif /* POPOPX_PECS_H */

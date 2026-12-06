@@ -1,132 +1,110 @@
 /*
- * PECS v1.0 - ESP32 reference sample (ESP-IDF).
+ * PECS thermostat reference - application entry.
  *
- * Bring-up demo: wires the bare-metal PAL to the ESP32 hardware RNG and the
- * high-resolution timer, generates a self-sovereign identity, issues a
- * self-issued credential and proves the full Noise XX + transport path in a
- * loopback session. Replace the loopback with your radio transport
- * (ESP-NOW, BLE L2CAP, lwIP) - the frame path is identical.
- *
- * Build: see README.md in this directory.
+ * Boot order: NVS, bare-metal PAL (esp_random + esp_timer), device identity,
+ * control loop task, signed-OTA policy, credential report, on-device Noise
+ * session proof, D2D router on the UART1 bench link, UART0 console.
  *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 POPOPX
  */
-#include <stdio.h>
-#include <string.h>
+#include <stdint.h>
 
+#include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
 
+#include "app_console.h"
+#include "app_identity.h"
+#include "app_ota.h"
+#include "link_uart.h"
 #include "popopx/pecs.h"
+#include "session_demo.h"
+#include "thermostat.h"
 
-static int esp_entropy(void *ctx, uint8_t *buf, size_t len)
+static const char *TAG = "pecs-app";
+
+/* Kept off the (small) app_main stack: routes + rx queue live inside. */
+static popopx_router g_router;
+
+static int pal_entropy(void *ctx, uint8_t *buf, size_t len)
 {
     (void)ctx;
-    while (len) {
-        uint32_t v = esp_random();
-        size_t n = len < sizeof(v) ? len : sizeof(v);
-
-        memcpy(buf, &v, n);
-        buf += n;
-        len -= n;
-    }
+    esp_fill_random(buf, len);
     return 0;
 }
 
-static uint64_t esp_time_ms(void *ctx)
+static uint64_t pal_time_ms(void *ctx)
 {
     (void)ctx;
     return (uint64_t)(esp_timer_get_time() / 1000);
 }
 
-static int loopback_session(const popopx_identity *id)
+static void thermostat_task(void *arg)
 {
-    popopx_session ini, res;
-    uint8_t m[300], p[64], ct[64], pt[64], back[64];
-    uint8_t aad[4] = {0xa1, 0xb2, 0xc3, 0xd4};
-    size_t l, pl, cl, bl;
-    uint8_t remote[32];
+    thermostat *t = (thermostat *)arg;
 
-    if (popopx_session_init(&ini, POPOPX_ROLE_INITIATOR, id) != POPOPX_OK ||
-        popopx_session_init(&res, POPOPX_ROLE_RESPONDER, id) != POPOPX_OK)
-        return -1;
+    for (;;) {
+        thermostat_tick(t);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
 
-    /* m1, m2, m3 */
-    if (popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l) != POPOPX_OK ||
-        popopx_session_read(&res, m, l, p, sizeof(p), &pl) != POPOPX_OK)
-        return -2;
-    if (popopx_session_write(&res, m, sizeof(m), NULL, 0, &l) != POPOPX_OK ||
-        popopx_session_read(&ini, m, l, p, sizeof(p), &pl) != POPOPX_OK)
-        return -3;
-    if (popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l) != POPOPX_OK ||
-        popopx_session_read(&res, m, l, p, sizeof(p), &pl) != POPOPX_OK)
-        return -4;
+static esp_err_t nvs_bringup(void)
+{
+    esp_err_t err = nvs_flash_init();
 
-    /* Identity binding, both directions. */
-    if (popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l) != POPOPX_OK ||
-        popopx_session_read(&res, m, l, p, sizeof(p), &pl) != POPOPX_OK)
-        return -5;
-    if (popopx_session_write(&res, m, sizeof(m), NULL, 0, &l) != POPOPX_OK ||
-        popopx_session_read(&ini, m, l, p, sizeof(p), &pl) != POPOPX_OK)
-        return -6;
-    if (popopx_session_remote_identity(&ini, remote) != POPOPX_OK ||
-        memcmp(remote, id->pub, 32) != 0)
-        return -7;
-
-    /* One encrypted record each way. */
-    if (popopx_session_seal(&ini, aad, sizeof(aad), (const uint8_t *)"esp32",
-                            5, ct, sizeof(ct), &cl) != POPOPX_OK ||
-        popopx_session_open(&res, 0, aad, sizeof(aad), ct, cl, back,
-                            sizeof(back), &bl) != POPOPX_OK ||
-        bl != 5 || memcmp(back, "esp32", 5) != 0)
-        return -8;
-    if (popopx_session_seal(&res, aad, sizeof(aad), (const uint8_t *)"ok", 2,
-                            ct, sizeof(ct), &cl) != POPOPX_OK ||
-        popopx_session_open(&ini, 0, aad, sizeof(aad), ct, cl, pt, sizeof(pt),
-                            &pl) != POPOPX_OK ||
-        pl != 2 || memcmp(pt, "ok", 2) != 0)
-        return -9;
-    return 0;
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    return err;
 }
 
 void app_main(void)
 {
     popopx_identity id;
-    popopx_credential cred;
-    uint8_t cred_buf[PECS_CRED_MAX_SIZE];
-    size_t cred_len;
+    thermostat *t;
     int rc;
 
-    popopx_pal_baremetal_set_entropy(esp_entropy, NULL);
-    popopx_pal_baremetal_set_time(esp_time_ms, NULL);
+    ESP_LOGI(TAG, "PECS thermostat reference, PECS v1.0");
+
+    ESP_ERROR_CHECK(nvs_bringup());
+    popopx_pal_baremetal_set_entropy(pal_entropy, NULL);
+    popopx_pal_baremetal_set_time(pal_time_ms, NULL);
     popopx_pal_set(popopx_pal_baremetal());
 
-    rc = popopx_identity_generate(&id);
-    if (rc != POPOPX_OK) {
-        printf("identity: entropy failure (%d)\n", rc);
+    if (app_identity_init(&id) != ESP_OK) {
+        ESP_LOGE(TAG, "identity bring-up failed");
         return;
     }
-    printf("node_id: %016llx\n",
-           (unsigned long long)popopx_node_id(id.pub));
-    printf("public:  ");
-    for (rc = 0; rc < 32; rc++)
-        printf("%02x", id.pub[rc]);
-    printf("\n");
 
-    memset(&cred, 0, sizeof(cred));
-    memcpy(cred.subject, id.pub, 32);
-    cred.capabilities = PECS_CAP_MESSAGE | PECS_CAP_ROUTE | PECS_CAP_PAIR;
-    cred.serial = 1; /* self-issued bootstrap credential */
-    rc = popopx_credential_issue(&id, &cred, cred_buf, sizeof(cred_buf),
-                                 &cred_len);
-    printf("self-credential: %s (%u bytes)\n", rc == POPOPX_OK ? "ok" : "FAIL",
-           (unsigned)cred_len);
+    t = thermostat_create();
+    if (!t) {
+        ESP_LOGE(TAG, "thermostat bring-up failed");
+        return;
+    }
+    if (xTaskCreate(thermostat_task, "thermostat", 4096, t, 5, NULL) != pdPASS)
+        ESP_LOGE(TAG, "cannot start control loop");
 
-    rc = loopback_session(&id);
-    printf("session loopback: %s (%d)\n", rc == 0 ? "ok" : "FAIL", rc);
+    ESP_ERROR_CHECK(app_ota_init());
+    app_ota_status();
+    app_identity_report_credential(&id);
 
-    /* Next steps: pair with a peer out of band (see examples/pair), then
-     * exchange D2D frames - popopx_d2d_header_write + popopx_session_seal
-     * with the 34-byte header (TTL zeroed) as AAD - over ESP-NOW. */
+    rc = pecs_bench_session(&id);
+    if (rc == 0)
+        ESP_LOGI(TAG, "on-device Noise XX session proof: OK");
+    else
+        ESP_LOGE(TAG, "on-device Noise XX session proof failed at %d", rc);
+
+    popopx_router_init(&g_router, popopx_node_id(id.pub));
+    if (link_uart_start(&g_router) != ESP_OK)
+        ESP_LOGW(TAG, "bench link unavailable; console still works");
+
+    app_console_start(&id, t);
+    ESP_LOGI(TAG, "ready");
 }
