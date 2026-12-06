@@ -243,7 +243,8 @@ static void test_fuzz_ota(void)
             break;
         }
 
-        rc = popopx_ota_begin_multi(&v, mutated, hdr_len, 1, publishers, 1);
+        rc = popopx_ota_begin_multi(&v, mutated, hdr_len, 1,
+                                    (const uint8_t(*)[32])publishers, 1);
         CHECK(ota_rc_known(rc));
         if (rc != POPOPX_OK)
             continue;

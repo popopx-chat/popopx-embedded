@@ -2,8 +2,12 @@
 """Compare a firmware ELF against size-budgets.json.
 
 Flash is text + data (the .data initialiser image), RAM is data + bss, as
-reported by the target toolchain's `size -B`. Exits non-zero when a budget
-is exceeded so regressions fail the CI job that produced the image.
+reported by the target toolchain's `size -B`. ESP-IDF images use the IDF
+size report instead (`--idf-report`): flash is "Total image size" and RAM
+is the used DIRAM bytes, because a raw `size -B` sums flash-mapped
+sections into `data` and overstates RAM by an order of magnitude. Exits
+non-zero when a budget is exceeded so regressions fail the CI job that
+produced the image.
 """
 import argparse
 import json
@@ -14,6 +18,8 @@ import sys
 
 _LINE = re.compile(
     r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+[0-9a-fA-F]+\s+\S+")
+_IDF_TOTAL = re.compile(r"Total image size:\s*(\d+) bytes")
+_IDF_DIRAM = re.compile(r"^\s*│\s*DIRAM\s*│\s*(\d+)", re.MULTILINE)
 
 
 def measure(size_tool, elf):
@@ -35,17 +41,39 @@ def measure(size_tool, elf):
     return text + data, data + bss
 
 
+def measure_idf(report):
+    try:
+        with open(report, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as exc:
+        print("check-size: cannot read %s: %s" % (report, exc))
+        return None
+    total = _IDF_TOTAL.search(text)
+    diram = _IDF_DIRAM.search(text)
+    if not total or not diram:
+        print("check-size: no 'Total image size'/'DIRAM' row in %s" % report)
+        return None
+    return int(total.group(1)), int(diram.group(1))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--board", required=True, help="key in size-budgets.json")
-    ap.add_argument("--elf", required=True)
-    ap.add_argument("--size-tool", required=True,
+    ap.add_argument("--elf")
+    ap.add_argument("--size-tool",
                     help="e.g. arm-none-eabi-size")
+    ap.add_argument("--idf-report",
+                    help="idf.py size output; reads Total image size/DIRAM")
     ap.add_argument("--budgets", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "size-budgets.json"))
     args = ap.parse_args(argv)
 
-    sizes = measure(args.size_tool, args.elf)
+    if args.idf_report:
+        sizes = measure_idf(args.idf_report)
+    elif args.elf and args.size_tool:
+        sizes = measure(args.size_tool, args.elf)
+    else:
+        ap.error("provide --idf-report, or both --elf and --size-tool")
     if sizes is None:
         return 2
     flash, ram = sizes

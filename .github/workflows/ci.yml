@@ -124,12 +124,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Enforce size budget
-        shell: bash
         run: |
-          . "$IDF_PATH/export.sh"
           python3 scripts/check-size.py --board esp32s3 \
-            --elf examples/esp32/build/pecs_thermostat.elf \
-            --size-tool xtensa-esp32s3-elf-size
+            --idf-report examples/esp32/size.log
 
       - name: Upload firmware image
         uses: actions/upload-artifact@v4
