@@ -37,21 +37,32 @@ typedef struct popopx_signer {
 void popopx_signer_software(popopx_signer *signer,
                             const popopx_identity *identity);
 
-/* ---- Reserved identity-provider ABI (v1.2, no runtime use yet). --------
- * Hardware boundaries that want to own more of the identity lifecycle than
- * signing (attestation quotes, on-die key derivation, SE-backed identity
- * rotation) will implement this ABI. v1.2 ships popopx_signer only and the
- * core never calls these hooks; the layout is frozen so adapters can be
- * built today without a future header break. */
-#define POPOPX_IDENTITY_PROVIDER_ABI 1
+/* ---- Identity-provider ABI 2 (v1.2.1). --------------------------------
+ * A hardware boundary that owns the whole identity lifecycle: the Ed25519
+ * public key, Ed25519 signing AND the X25519 static-key Diffie-Hellman used
+ * by the Noise handshake. With a provider configured, popopx_session never
+ * copies the seed into its state; the static scalar never leaves the
+ * boundary. ABI 1 (v1.2.0) was header-only and never called by the core,
+ * so the layout is replaced rather than extended. */
+#define POPOPX_IDENTITY_PROVIDER_ABI 2
 
 typedef struct popopx_identity_provider {
     uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI      */
-    int (*pubkey)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
+    int (*public_key)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
     int (*sign)(void *ctx, const void *msg, size_t len,
                 uint8_t sig[PECS_ED25519_SIG_LEN]);
+    /* X25519(static_scalar, peer_u), output must not be all-zero.
+     * dh(ctx, out, {9}) must return the Montgomery public key matching the
+     * static scalar, i.e. the same value the handshake transmits. */
+    int (*dh)(void *ctx, uint8_t out[32],
+              const uint8_t peer_x25519_pub[32]);
     void *ctx;
 } popopx_identity_provider;
+
+/* Fill `provider` with the software reference backend for `identity`
+ * (ABI 2). The identity storage must outlive the provider. */
+void popopx_identity_provider_software(popopx_identity_provider *provider,
+                                       const popopx_identity *identity);
 
 /* Sign and immediately verify against the signer's own public key.
  * Rejects broken HSM adapters before a malformed credential is emitted. */

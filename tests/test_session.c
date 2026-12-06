@@ -689,6 +689,275 @@ static void test_rekey_stragglers(void)
     CHECK_INT(st.rekey_stragglers, PECS_REKEY_TOMBSTONE_FRAMES);
 }
 
+/* ---- ABI 2 identity-provider boundary --------------------------------- */
+
+typedef struct fake_hsm {
+    const popopx_identity *id;      /* reported public key and default key  */
+    const popopx_identity *dh_id;   /* NULL = id; scalar actually used      */
+    const popopx_identity *sign_id; /* NULL = id; seed actually used        */
+    int zero_dh;
+} fake_hsm;
+
+static int test_all_zero(const uint8_t *p, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++)
+        if (p[i])
+            return 0;
+    return 1;
+}
+
+static int hsm_public_key(void *ctx, uint8_t ed_pub[32])
+{
+    const fake_hsm *hsm = (const fake_hsm *)ctx;
+
+    memcpy(ed_pub, hsm->id->pub, 32);
+    return POPOPX_OK;
+}
+
+static void hsm_scalar(uint8_t sk[32], const uint8_t seed[32])
+{
+    uint8_t az[64];
+
+    popopx_sha512(az, seed, 32);
+    memcpy(sk, az, 32);
+    sk[0] &= 248;
+    sk[31] &= 127;
+    sk[31] |= 64;
+    popopx_wipe(az, sizeof(az));
+}
+
+static int hsm_dh(void *ctx, uint8_t out[32], const uint8_t peer[32])
+{
+    const fake_hsm *hsm = (const fake_hsm *)ctx;
+    uint8_t sk[32];
+    int rc;
+
+    if (hsm->zero_dh) {
+        memset(out, 0, 32);
+        return POPOPX_OK;
+    }
+    hsm_scalar(sk, (hsm->dh_id ? hsm->dh_id : hsm->id)->seed);
+    rc = popopx_x25519(out, sk, peer);
+    popopx_wipe(sk, sizeof(sk));
+    return rc == POPOPX_OK ? POPOPX_OK : POPOPX_ERR_CRYPTO;
+}
+
+static int hsm_sign(void *ctx, const void *msg, size_t len,
+                    uint8_t sig[PECS_ED25519_SIG_LEN])
+{
+    const fake_hsm *hsm = (const fake_hsm *)ctx;
+
+    return popopx_ed25519_sign(
+        sig, (hsm->sign_id ? hsm->sign_id : hsm->id)->seed, msg, len);
+}
+
+static void hsm_provider(popopx_identity_provider *p, fake_hsm *hsm)
+{
+    p->abi_version = POPOPX_IDENTITY_PROVIDER_ABI;
+    p->public_key = hsm_public_key;
+    p->sign = hsm_sign;
+    p->dh = hsm_dh;
+    p->ctx = hsm;
+}
+
+static void hs_to_bind_provider(popopx_session *ini, popopx_session *res,
+                                const popopx_identity_provider *pini,
+                                const popopx_identity *idr)
+{
+    uint8_t eph_i[32], eph_r[32], m[300], p[8];
+    size_t l, pl;
+
+    make_bytes(eph_i, 0x40);
+    make_bytes(eph_r, 0x60);
+    CHECK_INT(popopx_session_init_provider(ini, POPOPX_ROLE_INITIATOR, pini,
+                                           eph_i),
+              0);
+    CHECK_INT(popopx_session_init_ex(res, POPOPX_ROLE_RESPONDER, idr, eph_r),
+              0);
+    CHECK_INT(popopx_session_write(ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_INT(popopx_session_read(res, m, l, p, sizeof(p), &pl), 0);
+    CHECK_INT(popopx_session_write(res, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_INT(popopx_session_read(ini, m, l, p, sizeof(p), &pl), 0);
+    CHECK_INT(popopx_session_write(ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_INT(popopx_session_read(res, m, l, p, sizeof(p), &pl), 0);
+}
+
+/* The provider path must produce the byte-identical transcript pinned above
+ * and keep the identity secret out of the session state. */
+static void test_provider_transcript(void)
+{
+    popopx_session ini, res;
+    popopx_identity idi, idr;
+    fake_hsm hi, hr;
+    popopx_identity_provider pi, pr;
+    uint8_t eph_i[32], eph_r[32];
+    uint8_t m[300], bind[128], payload[300];
+    size_t l, lb, pl;
+    uint8_t h1[32], h2[32], remote[32];
+
+    make_identity(&idi, 0x00);
+    make_identity(&idr, 0x20);
+    make_bytes(eph_i, 0x40);
+    make_bytes(eph_r, 0x60);
+    memset(&hi, 0, sizeof(hi));
+    memset(&hr, 0, sizeof(hr));
+    hi.id = &idi;
+    hr.id = &idr;
+    hsm_provider(&pi, &hi);
+    hsm_provider(&pr, &hr);
+
+    CHECK_INT(popopx_session_init_provider(&ini, POPOPX_ROLE_INITIATOR, &pi,
+                                           eph_i),
+              0);
+    CHECK_INT(popopx_session_init_provider(&res, POPOPX_ROLE_RESPONDER, &pr,
+                                           eph_r),
+              0);
+    CHECK(ini.px_provider == &pi);
+    CHECK(memcmp(ini.px_local_ed, idi.pub, 32) == 0);
+    CHECK(test_all_zero(ini.px_local_seed, 32));
+    CHECK(test_all_zero(ini.px_s_priv, 32));
+
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_HEX("provider m1", m, l, M1_HEX);
+    CHECK_INT(popopx_session_read(&res, m, l, payload, sizeof(payload), &pl),
+              0);
+    CHECK_INT(popopx_session_write(&res, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_HEX("provider m2", m, l, M2_HEX);
+    CHECK_INT(popopx_session_read(&ini, m, l, payload, sizeof(payload), &pl),
+              0);
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_HEX("provider m3", m, l, M3_HEX);
+    CHECK_INT(popopx_session_read(&res, m, l, payload, sizeof(payload), &pl),
+              0);
+    CHECK_INT(popopx_session_handshake_hash(&ini, h1), 0);
+    CHECK_INT(popopx_session_handshake_hash(&res, h2), 0);
+    CHECK_HEX("provider h_final", h1, 32, H_FINAL_HEX);
+    CHECK(memcmp(h1, h2, 32) == 0);
+
+    CHECK_INT(popopx_session_write(&ini, bind, sizeof(bind), NULL, 0, &lb),
+              0);
+    CHECK_HEX("provider bind_i", bind, lb, BIND_I_HEX);
+    CHECK_INT(popopx_session_read(&res, bind, 97, payload, sizeof(payload),
+                                  &pl),
+              0);
+    CHECK_INT(popopx_session_established(&res), 1);
+    CHECK_INT(popopx_session_remote_identity(&res, remote), 0);
+    CHECK_HEX("provider res sees idi", remote, 32, I_ED_HEX);
+
+    CHECK_INT(popopx_session_write(&res, bind, sizeof(bind), NULL, 0, &lb),
+              0);
+    CHECK_HEX("provider bind_r", bind, lb, BIND_R_HEX);
+    CHECK_INT(popopx_session_read(&ini, bind, 97, payload, sizeof(payload),
+                                  &pl),
+              0);
+    CHECK_INT(popopx_session_established(&ini), 1);
+    CHECK_INT(popopx_session_remote_identity(&ini, remote), 0);
+    CHECK_HEX("provider ini sees idr", remote, 32, R_ED_HEX);
+}
+
+static void test_provider_dh_contract(void)
+{
+    popopx_session ini, res;
+    popopx_identity idi, idr, liar;
+    fake_hsm hi;
+    popopx_identity_provider pi;
+    uint8_t eph_i[32], m[300], p[8];
+    size_t l, pl;
+
+    make_identity(&idi, 0x00);
+    make_identity(&idr, 0x20);
+    make_identity(&liar, 0x70);
+    make_bytes(eph_i, 0x40);
+
+    /* An all-zero shared secret is refused at init: the boundary must
+     * surface low-order points instead of keying the session on zero. */
+    memset(&hi, 0, sizeof(hi));
+    hi.id = &idi;
+    hi.zero_dh = 1;
+    hsm_provider(&pi, &hi);
+    CHECK_INT(popopx_session_init_provider(&ini, POPOPX_ROLE_INITIATOR, &pi,
+                                           eph_i),
+              POPOPX_ERR_CRYPTO);
+
+    /* A dh() backed by a scalar that does not belong to the advertised
+     * Ed25519 key still yields matching Noise secrets (the published static
+     * matches the scalar actually used), so only the identity-proof binding
+     * can catch it — and it must. */
+    memset(&hi, 0, sizeof(hi));
+    hi.id = &idi;
+    hi.dh_id = &liar;
+    hsm_provider(&pi, &hi);
+    hs_to_bind_provider(&ini, &res, &pi, &idr);
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_INT(popopx_session_read(&res, m, l, p, sizeof(p), &pl),
+              POPOPX_ERR_BINDING);
+    CHECK_INT(popopx_session_established(&res), 0);
+    CHECK_INT(popopx_session_poisoned(&res), 1);
+
+    /* The honest wrapper agrees with the seed path. */
+    memset(&hi, 0, sizeof(hi));
+    hi.id = &idi;
+    hsm_provider(&pi, &hi);
+    hs_to_bind_provider(&ini, &res, &pi, &idr);
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l), 0);
+    CHECK_INT(popopx_session_read(&res, m, l, p, sizeof(p), &pl), 0);
+}
+
+static void test_provider_sign_contract(void)
+{
+    popopx_session ini, res;
+    popopx_identity idi, idr, mallory;
+    fake_hsm hi;
+    popopx_identity_provider pi;
+    uint8_t m[300];
+    size_t l;
+
+    make_identity(&idi, 0x00);
+    make_identity(&idr, 0x20);
+    make_identity(&mallory, 0x70);
+
+    /* A signer that signs with a different key than it advertises must be
+     * rejected locally, before the proof leaves the device. */
+    memset(&hi, 0, sizeof(hi));
+    hi.id = &idi;
+    hi.sign_id = &mallory;
+    hsm_provider(&pi, &hi);
+    hs_to_bind_provider(&ini, &res, &pi, &idr);
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l),
+              POPOPX_ERR_CREDENTIAL);
+    CHECK_INT(popopx_session_established(&ini), 0);
+}
+
+static void test_provider_zeroization(void)
+{
+    popopx_session ini;
+    popopx_identity idi;
+    popopx_identity_provider pi;
+    uint8_t eph[32], m[64];
+    size_t l;
+
+    make_identity(&idi, 0x00);
+    make_bytes(eph, 0x40);
+    memset(&pi, 0, sizeof(pi));
+    popopx_identity_provider_software(&pi, &idi);
+    CHECK_INT(popopx_session_init_provider(&ini, POPOPX_ROLE_INITIATOR, &pi,
+                                           eph),
+              0);
+    CHECK(ini.px_provider == &pi);
+    CHECK(test_all_zero(ini.px_local_seed, 32));
+    CHECK(test_all_zero(ini.px_s_priv, 32));
+    CHECK_INT((int)popopx_session_next_tx_seq(&ini), 0);
+
+    /* Poison wipes the whole session, including the provider reference. */
+    popopx_session_poison(&ini);
+    CHECK(ini.px_provider == NULL);
+    CHECK(test_all_zero(ini.px_s_priv, 32));
+    CHECK_INT(popopx_session_write(&ini, m, sizeof(m), NULL, 0, &l),
+              POPOPX_ERR_STATE);
+}
+
 int main(void)
 {
     test_pal_install();
@@ -701,5 +970,9 @@ int main(void)
     test_stats_counters();
     test_rekey_roundtrip();
     test_rekey_stragglers();
+    test_provider_transcript();
+    test_provider_dh_contract();
+    test_provider_sign_contract();
+    test_provider_zeroization();
     return test_report("test_session");
 }

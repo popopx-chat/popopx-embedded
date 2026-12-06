@@ -37,6 +37,39 @@ void popopx_signer_software(popopx_signer *signer,
     signer->ctx = (void *)identity;
 }
 
+static int software_dh(void *ctx, uint8_t out[32],
+                       const uint8_t peer_x25519_pub[32])
+{
+    const popopx_identity *id = (const popopx_identity *)ctx;
+    uint8_t az[64];
+    uint8_t sk[32];
+    int rc;
+
+    if (!id || !peer_x25519_pub)
+        return POPOPX_ERR_ARG;
+    popopx_sha512(az, id->seed, 32);
+    memcpy(sk, az, 32);
+    sk[0] &= 248;
+    sk[31] &= 127;
+    sk[31] |= 64;
+    popopx_wipe(az, sizeof(az));
+    rc = popopx_x25519(out, sk, peer_x25519_pub);
+    popopx_wipe(sk, sizeof(sk));
+    return rc == POPOPX_OK ? POPOPX_OK : POPOPX_ERR_CRYPTO;
+}
+
+void popopx_identity_provider_software(popopx_identity_provider *provider,
+                                       const popopx_identity *identity)
+{
+    if (!provider)
+        return;
+    provider->abi_version = POPOPX_IDENTITY_PROVIDER_ABI;
+    provider->public_key = software_pubkey;
+    provider->sign = software_sign;
+    provider->dh = software_dh;
+    provider->ctx = (void *)identity;
+}
+
 int popopx_signer_sign_checked(const popopx_signer *signer, const void *msg,
                                size_t len, uint8_t sig[PECS_ED25519_SIG_LEN])
 {

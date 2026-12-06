@@ -26,6 +26,7 @@
 #include "popopx/pecs_config.h"
 #include "popopx/pecs_identity.h"
 #include "popopx/pecs_replay.h"
+#include "popopx/secure_storage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +81,9 @@ typedef struct popopx_session {
     uint8_t px_local_seed[32];
     uint8_t px_local_ed[32];
     uint8_t px_remote_ed[32];
+    /* ABI-2 identity provider; NULL = seed-based software path. In provider
+     * mode the seed and the static scalar are never stored here. */
+    const popopx_identity_provider *px_provider;
     int px_bind_sent;
     int px_bind_verified;
     /* v1.2 hardening state */
@@ -108,6 +112,12 @@ int popopx_session_init(popopx_session *s, popopx_role role,
 int popopx_session_init_ex(popopx_session *s, popopx_role role,
                            const popopx_identity *local,
                            const uint8_t eph_priv[32]);
+/* Provider-backed init (ABI 2). The static Ed25519 key, the identity-proof
+ * signature and the Noise static DH all run inside the provider; the seed
+ * is never copied into the session. Identical transcript to init_ex(). */
+int popopx_session_init_provider(popopx_session *s, popopx_role role,
+                                 const popopx_identity_provider *provider,
+                                 const uint8_t eph_priv[32]);
 
 /* Emit the next handshake message or the identity proof. Returns
  * POPOPX_ERR_WAIT when it is the peer's turn. payload may be NULL/0. */

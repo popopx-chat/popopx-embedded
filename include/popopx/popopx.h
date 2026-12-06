@@ -65,6 +65,9 @@ typedef struct popopx_config {
     uint32_t session_timeout_ms;       /* handshake/bind deadline, 0 = off   */
     uint32_t (*time_ms)(void *ctx);    /* monotonic ms; required if timeout  */
     void *time_ms_ctx;
+    /* ABI-2 hardware identity provider; NULL = seed-based software path.
+     * When set, sessions keep the Noise static scalar behind the boundary. */
+    const popopx_identity_provider *identity_provider;
 } popopx_config;
 
 /* Internal CONTROL payload kinds carried in D2D CONTROL frames. */
@@ -116,6 +119,7 @@ typedef struct popopx {
     popopx_identity identity;
     popopx_signer soft_signer;
     const popopx_signer *signer;
+    const popopx_identity_provider *identity_provider;
     const popopx_transport *transport;
     popopx_storage *storage;
     uint8_t anchor[32];

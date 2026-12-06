@@ -860,6 +860,101 @@ static void test_time_trust(const popopx_identity *phone)
     popopx_deinit(&w.h);
 }
 
+static void test_provider_binding(const popopx_identity *phone)
+{
+    static frame_q qa;
+    node_fix n;
+    popopx_identity mallory;
+    popopx_identity_provider prov;
+    popopx_config cfg;
+
+    q_reset(&qa);
+    make_identity(&mallory, 0xe0);
+    node_prepare(&n, 0x60, &qa);
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &n.id;
+    cfg.transport = &n.tx;
+    cfg.storage = &n.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+
+    /* The provider must describe the configured identity. */
+    popopx_identity_provider_software(&prov, &mallory);
+    cfg.identity_provider = &prov;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_BINDING);
+
+    /* ABI version and callback completeness are enforced. */
+    popopx_identity_provider_software(&prov, &n.id);
+    prov.abi_version = 1;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    popopx_identity_provider_software(&prov, &n.id);
+    prov.public_key = NULL;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    popopx_identity_provider_software(&prov, &n.id);
+    prov.sign = NULL;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    popopx_identity_provider_software(&prov, &n.id);
+    prov.dh = NULL;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+
+    popopx_identity_provider_software(&prov, &n.id);
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_OK);
+    popopx_deinit(&n.h);
+}
+
+static void test_provider_peer_up(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la, lb;
+    node_fix a, b;
+    popopx_identity_provider prov;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE], cred_b[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0, cred_b_len = 0;
+    popopx_config cfg;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    make_cred(phone, &b.id, PECS_CAP_MESSAGE, 2, cred_b, sizeof(cred_b),
+              &cred_b_len);
+    CHECK_INT(b.storage.write(b.storage.ctx, PECS_STORE_KEY_PAIR, cred_b,
+                              cred_b_len),
+              POPOPX_OK);
+    node_start(&b, phone);
+
+    /* a runs behind the hardware-style boundary, b stays on the seed path:
+     * the two modes must interoperate on the same transcript. */
+    popopx_identity_provider_software(&prov, &a.id);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &a.id;
+    cfg.transport = &a.tx;
+    cfg.storage = &a.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    cfg.identity_provider = &prov;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(log_count(&la, POPOPX_EVENT_PEER_UP), 1);
+    CHECK_INT(log_count(&lb, POPOPX_EVENT_PEER_UP), 1);
+
+    CHECK_INT(popopx_subscribe(&b.h, "lamp"), POPOPX_OK);
+    log_reset(&lb);
+    CHECK_INT(popopx_publish(&a.h, "lamp", "on", 2), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 2);
+    CHECK_INT(log_has_message(&lb, "lamp", "on", 2), 1);
+
+    popopx_deinit(&a.h);
+    popopx_deinit(&b.h);
+}
+
 int main(void)
 {
     popopx_identity phone;
@@ -876,6 +971,8 @@ int main(void)
     test_gate_and_stats(&phone);
     test_signer_binding(&phone);
     test_time_trust(&phone);
+    test_provider_binding(&phone);
+    test_provider_peer_up(&phone);
 
     return test_report("test_highlevel");
 }

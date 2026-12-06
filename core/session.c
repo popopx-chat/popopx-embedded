@@ -63,6 +63,23 @@ static int session_dh(popopx_session *s, uint8_t out[32],
     return POPOPX_OK;
 }
 
+/* Static-key DH (es / se). In provider mode the static scalar stays inside
+ * the hardware boundary; the session only ever holds the public key. */
+static int session_static_dh(popopx_session *s, uint8_t out[32],
+                             const uint8_t pub[32])
+{
+    int rc;
+
+    if (!s->px_provider)
+        return session_dh(s, out, s->px_s_priv, pub);
+    rc = s->px_provider->dh(s->px_provider->ctx, out, pub);
+    if (rc != POPOPX_OK || popopx_ct_is_zero(out, 32)) {
+        s->phase = POPOPX_SESSION_PHASE_FAILED;
+        return POPOPX_ERR_CRYPTO;
+    }
+    return POPOPX_OK;
+}
+
 /* EncryptAndHash for a non-empty chunk. */
 static int hs_encrypt(popopx_session *s, uint8_t *out, const uint8_t *pt,
                       size_t len, size_t *written)
@@ -167,6 +184,23 @@ static int verify_bind(popopx_session *s, const uint8_t *in, size_t len)
     return POPOPX_OK;
 }
 
+static int bind_sign(popopx_session *s, const uint8_t *msg, size_t len,
+                     uint8_t sig[PECS_ED25519_SIG_LEN])
+{
+    int rc;
+
+    if (!s->px_provider)
+        return popopx_ed25519_sign(sig, s->px_local_seed, msg, len);
+    rc = s->px_provider->sign(s->px_provider->ctx, msg, len, sig);
+    if (rc != POPOPX_OK)
+        return rc;
+    /* A provider that signs with a different key than the one it claims is
+     * rejected here instead of emitting a proof the peer cannot verify. */
+    if (popopx_ed25519_verify(s->px_local_ed, msg, len, sig) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
+    return POPOPX_OK;
+}
+
 static int write_bind(popopx_session *s, uint8_t *out, size_t cap,
                       size_t *out_len)
 {
@@ -182,8 +216,8 @@ static int write_bind(popopx_session *s, uint8_t *out, size_t cap,
     memcpy(msg + 64, s->px_local_ed, PECS_ED25519_PUB_LEN);
     out[0] = PX_BIND_MAGIC;
     memcpy(out + 1, s->px_local_ed, PECS_ED25519_PUB_LEN);
-    rc = popopx_ed25519_sign(out + 1 + PECS_ED25519_PUB_LEN, s->px_local_seed,
-                             msg, sizeof(msg));
+    rc = bind_sign(s, msg, sizeof(msg),
+                   out + 1 + PECS_ED25519_PUB_LEN);
     if (rc != POPOPX_OK)
         return rc;
     s->px_bind_sent = 1;
@@ -191,26 +225,13 @@ static int write_bind(popopx_session *s, uint8_t *out, size_t cap,
     return POPOPX_OK;
 }
 
-int popopx_session_init_ex(popopx_session *s, popopx_role role,
-                           const popopx_identity *local,
-                           const uint8_t eph_priv[32])
+static int session_bootstrap(popopx_session *s, popopx_role role,
+                             const uint8_t eph_priv[32])
 {
     uint8_t base[32] = {9};
 
-    if (!s || !local ||
-        (role != POPOPX_ROLE_INITIATOR && role != POPOPX_ROLE_RESPONDER))
-        return POPOPX_ERR_ARG;
-
-    memset(s, 0, sizeof(*s));
     s->role = role;
     s->phase = POPOPX_SESSION_PHASE_HANDSHAKE;
-    memcpy(s->px_local_seed, local->seed, 32);
-    memcpy(s->px_local_ed, local->pub, 32);
-
-    if (popopx_identity_to_x25519(local, s->px_s_priv, s->px_s_pub) !=
-        POPOPX_OK)
-        return POPOPX_ERR_CRYPTO;
-
     popopx_sha256(s->px_h, PX_PROTOCOL_NAME, strlen(PX_PROTOCOL_NAME));
     memcpy(s->px_ck, s->px_h, 32);
 
@@ -222,6 +243,55 @@ int popopx_session_init_ex(popopx_session *s, popopx_role role,
         return POPOPX_ERR_CRYPTO;
     px_x25519_scalarmult(s->px_e_pub, s->px_e_priv, base);
     return POPOPX_OK;
+}
+
+int popopx_session_init_ex(popopx_session *s, popopx_role role,
+                           const popopx_identity *local,
+                           const uint8_t eph_priv[32])
+{
+    if (!s || !local ||
+        (role != POPOPX_ROLE_INITIATOR && role != POPOPX_ROLE_RESPONDER))
+        return POPOPX_ERR_ARG;
+
+    memset(s, 0, sizeof(*s));
+    memcpy(s->px_local_seed, local->seed, 32);
+    memcpy(s->px_local_ed, local->pub, 32);
+
+    if (popopx_identity_to_x25519(local, s->px_s_priv, s->px_s_pub) !=
+        POPOPX_OK)
+        return POPOPX_ERR_CRYPTO;
+
+    return session_bootstrap(s, role, eph_priv);
+}
+
+int popopx_session_init_provider(popopx_session *s, popopx_role role,
+                                 const popopx_identity_provider *provider,
+                                 const uint8_t eph_priv[32])
+{
+    uint8_t base[32] = {9};
+    uint8_t s_pub[32];
+    int rc;
+
+    if (!s || !provider ||
+        (role != POPOPX_ROLE_INITIATOR && role != POPOPX_ROLE_RESPONDER) ||
+        provider->abi_version != POPOPX_IDENTITY_PROVIDER_ABI)
+        return POPOPX_ERR_ARG;
+    if (!provider->public_key || !provider->sign || !provider->dh)
+        return POPOPX_ERR_ARG;
+
+    memset(s, 0, sizeof(*s));
+    s->px_provider = provider;
+    rc = provider->public_key(provider->ctx, s->px_local_ed);
+    if (rc != POPOPX_OK)
+        return rc;
+    rc = provider->dh(provider->ctx, s_pub, base);
+    if (rc != POPOPX_OK || popopx_ct_is_zero(s_pub, 32)) {
+        popopx_wipe(s_pub, sizeof(s_pub));
+        return POPOPX_ERR_CRYPTO;
+    }
+    memcpy(s->px_s_pub, s_pub, 32);
+    popopx_wipe(s_pub, sizeof(s_pub));
+    return session_bootstrap(s, role, eph_priv);
 }
 
 int popopx_session_init(popopx_session *s, popopx_role role,
@@ -297,7 +367,7 @@ static int write_msg2(popopx_session *s, uint8_t *out, size_t cap,
     if (hs_encrypt(s, out + w, s->px_s_pub, 32, &pw) != POPOPX_OK)
         return POPOPX_ERR_CRYPTO;
     w += pw;
-    rc = session_dh(s, dh, s->px_s_priv, s->px_re);
+    rc = session_static_dh(s, dh, s->px_re);
     if (rc != POPOPX_OK)
         return rc;
     mix_key_bytes(s, dh);
@@ -368,7 +438,7 @@ static int write_msg3(popopx_session *s, uint8_t *out, size_t cap,
     if (hs_encrypt(s, out, s->px_s_pub, 32, &pw) != POPOPX_OK)
         return POPOPX_ERR_CRYPTO;
     w += pw;
-    rc = session_dh(s, dh, s->px_s_priv, s->px_re);
+    rc = session_static_dh(s, dh, s->px_re);
     if (rc != POPOPX_OK)
         return rc;
     mix_key_bytes(s, dh);

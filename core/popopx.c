@@ -244,11 +244,18 @@ static int slot_arm(popopx *h, popopx_peer_slot *slot, uint64_t node_id,
         memcpy(slot->own_cred, h->own_cred, h->own_cred_len);
         slot->own_cred_len = h->own_cred_len;
     }
-    rc = popopx_session_init(&slot->session,
-                             role == POPOPX_ROLE_INITIATOR
-                                 ? POPOPX_ROLE_INITIATOR
-                                 : POPOPX_ROLE_RESPONDER,
-                             &h->identity);
+    if (h->identity_provider)
+        rc = popopx_session_init_provider(
+            &slot->session,
+            role == POPOPX_ROLE_INITIATOR ? POPOPX_ROLE_INITIATOR
+                                          : POPOPX_ROLE_RESPONDER,
+            h->identity_provider, NULL);
+    else
+        rc = popopx_session_init(&slot->session,
+                                 role == POPOPX_ROLE_INITIATOR
+                                     ? POPOPX_ROLE_INITIATOR
+                                     : POPOPX_ROLE_RESPONDER,
+                                 &h->identity);
     if (rc != POPOPX_OK) {
         slot->state = SLOT_FREE;
         return rc;
@@ -513,6 +520,23 @@ int popopx_init(popopx *h, const popopx_config *cfg)
     } else {
         popopx_signer_software(&h->soft_signer, &h->identity);
         h->signer = &h->soft_signer;
+    }
+    if (cfg->identity_provider) {
+        uint8_t provider_pub[PECS_ED25519_PUB_LEN];
+
+        if (cfg->identity_provider->abi_version !=
+                POPOPX_IDENTITY_PROVIDER_ABI ||
+            !cfg->identity_provider->public_key ||
+            !cfg->identity_provider->sign || !cfg->identity_provider->dh)
+            return POPOPX_ERR_ARG;
+        h->identity_provider = cfg->identity_provider;
+        rc = h->identity_provider->public_key(h->identity_provider->ctx,
+                                              provider_pub);
+        if (rc != POPOPX_OK)
+            return rc;
+        if (!popopx_ct_compare(provider_pub, h->identity.pub,
+                               PECS_ED25519_PUB_LEN))
+            return POPOPX_ERR_BINDING;
     }
 
     popopx_router_init(&h->router, popopx_node_id(h->identity.pub));
