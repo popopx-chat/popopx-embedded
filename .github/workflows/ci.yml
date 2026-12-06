@@ -64,12 +64,13 @@ jobs:
       - name: Coverage floor (gcovr)
         run: |
           # Pin the reporter: gcovr 8 renamed flags, apt versions vary.
+          # Floor = the run-47672691089 measurement (89.1%) minus 2 points.
           pipx install 'gcovr==8.5' || python3 -m pip install --user \
             --break-system-packages 'gcovr==8.5'
           cmake -S . -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DPECS_COVERAGE=ON
           cmake --build build-coverage -j"$(nproc)"
           ctest --test-dir build-coverage --output-on-failure
-          gcovr --root . --filter 'core/' --fail-under-line 60 \
+          gcovr --root . --filter 'core/' --fail-under-line 87 \
             --print-summary --txt | tee coverage.log
 
       - name: Package release

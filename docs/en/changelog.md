@@ -110,7 +110,7 @@
 
 - Host CI adds a variant-limits differential build (`-DPECS_MAX_ROUTES=24
   -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`), a 200k-mutation fuzz smoke
-  (`PECS_FUZZ_ITERATIONS=200000`) and a gcovr coverage floor (60% over
+  (`PECS_FUZZ_ITERATIONS=200000`) and a gcovr coverage floor (87% over
   `core/`). Every firmware job enforces flash/RAM budgets through
   `scripts/check-size.py` and `scripts/size-budgets.json`.
 - CTest grows to 18 entries (17 suites plus `cli_tools`); new suites are

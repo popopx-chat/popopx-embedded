@@ -95,7 +95,7 @@
 - 主机 CI 新增变体限制差分构建（`-DPECS_MAX_ROUTES=24
   -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`）、20 万次变异的模糊
   测试冒烟（`PECS_FUZZ_ITERATIONS=200000`）与 gcovr 覆盖率下限
-  （`core/` 60%）。每个固件任务都通过 `scripts/check-size.py` 与
+  （`core/` 87%）。每个固件任务都通过 `scripts/check-size.py` 与
   `scripts/size-budgets.json` 强制执行 Flash/RAM 预算。
 - CTest 增至 18 个条目（17 个套件加 `cli_tools`）；新增套件为
   `test_router`、`test_mesh`、`test_entropy` 与 `test_fuzz`。

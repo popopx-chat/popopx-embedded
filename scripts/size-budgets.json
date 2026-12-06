@@ -1,10 +1,10 @@
 {
-  "_comment": "Flash = text + data, RAM = data + bss from `<toolchain>-size -B`. esp32s3 is pinned from the IDF size report instead: flash = Total image size, RAM = DIRAM used (run 47631722643 measured 266100/72007) + 3%. The calibration commit re-pins every board to CI-measured values + 3%.",
+  "_comment": "Flash = text + data, RAM = data + bss from `<toolchain>-size -B`; esp32s3 uses the IDF size report (flash = Total image size, RAM = used DIRAM). Every value is the run 47672691089 measurement plus 3% (ceil); the coverage floor is that run's 89.1% line figure minus 2 points.",
   "boards": {
-    "esp32s3": {"flash": 274083, "ram": 74167},
-    "stm32-f407": {"flash": 22300, "ram": 5800},
-    "stm32-h563": {"flash": 22200, "ram": 5800},
-    "zephyr-nrf52840": {"flash": 49000, "ram": 51200},
-    "rp2040": {"flash": 94500, "ram": 36400}
+    "esp32s3": {"flash": 274083, "ram": 74168},
+    "stm32-f407": {"flash": 17861, "ram": 2139},
+    "stm32-h563": {"flash": 17778, "ram": 2139},
+    "zephyr-nrf52840": {"flash": 44661, "ram": 39601},
+    "rp2040": {"flash": 89833, "ram": 27848}
   }
 }
