@@ -168,7 +168,11 @@ jobs:
     name: Nordic nRF52840 (Zephyr)
     needs: host
     runs-on: ubuntu-latest
-    container: zephyrprojectrtos/zephyr-build:latest
+    container:
+      image: zephyrprojectrtos/zephyr-build:latest
+      # The image defaults to a non-root user, which cannot write the
+      # runner's file-command temp dir on the mounted volume.
+      options: --user root
     timeout-minutes: 30
     env:
       ZEPHYR_TAG: v3.7.1

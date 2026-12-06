@@ -3,7 +3,14 @@
 # Copyright (c) 2026 POPOPX
 cmake_minimum_required(VERSION 3.13)
 
-include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+if(NOT PICO_SDK_PATH AND DEFINED ENV{PICO_SDK_PATH})
+  set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}")
+endif()
+if(NOT PICO_SDK_PATH)
+  message(FATAL_ERROR "PICO_SDK_PATH is not set; pass -DPICO_SDK_PATH=... or export it")
+endif()
+
+include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 
 project(pecs_rp2040 LANGUAGES C CXX ASM)
 
