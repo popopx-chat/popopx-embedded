@@ -78,6 +78,7 @@ add_executable(pecs_stm32_demo
     ${PECS_SYSTEM_SRC}
     ${PECS_CORE_SRC}
 )
+set_target_properties(pecs_stm32_demo PROPERTIES SUFFIX ".elf")
 
 target_include_directories(pecs_stm32_demo PRIVATE
     ${PECS_ROOT}/include

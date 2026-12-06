@@ -27,6 +27,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 POPOPX
  */
+#define _POSIX_C_SOURCE 200809L /* fchmod: not visible under -std=c11 */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
