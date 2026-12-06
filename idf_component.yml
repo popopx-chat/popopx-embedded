@@ -1,10 +1,12 @@
 name: popopx/pecs
-version: "1.1.0"
+version: "1.2.0"
 description: >-
-  PECS v1.1 - self-sovereign Ed25519 identity, signed capability
-  credentials, Noise XX end-to-end encrypted sessions, multi-hop D2D
-  routing, signed OTA verification, dynamic pairing, CRL revocation and
-  a five-call high-level API for embedded devices.
+  PECS v1.2 - self-sovereign Ed25519 identity, signed capability
+  credentials, Noise XX end-to-end encrypted sessions with rekey and
+  stall timeouts, multi-hop D2D routing with advertisements and storm
+  suppression, multi-publisher signed OTA with streaming progress,
+  dynamic pairing, CRL revocation and a five-call high-level API for
+  embedded devices.
 license: MIT
 repository: https://github.com/popopx-chat/popopx-embedded.git
 documentation: https://embedded.popopx.chat/en/

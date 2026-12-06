@@ -495,7 +495,7 @@ CONFIG_HEADER = "include/popopx/pecs_config.h"
 def constants_doc():
     return {
         "schema": "popopx-pecs-constants/1",
-        "sdk_version": "1.1.0",
+        "sdk_version": "1.2.0",
         "wire_version": 1,
         "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
         "handshake": {"m1": 32, "m2": 80, "m3": 48},
@@ -525,7 +525,35 @@ def constants_doc():
             ],
             "types": {"data": 1, "control": 2},
             "encrypted_flag": 1,
+            "flags": {"encrypted": 1, "rekey": 2},
+            "control_kinds": {"handshake": 1, "credential": 2, "rekey": 3},
             "broadcast": "0xFFFFFFFFFFFFFFFF",
+        },
+        "router": {
+            "advert": {
+                "kind": 82,
+                "version": 1,
+                "header_len": 3,
+                "entry_len": 9,
+                "entry": "dst u64 LE || metric u8; entry 0 is the sender (0)",
+                "relay": "ttl-1 and metric+1 per hop; 0xFF means unreachable",
+            },
+            "advertise_interval_ms": 30000,
+            "bcast_dedup_slots": 16,
+            "queue_policies": {"drop_newest": 0, "drop_oldest": 1},
+            "default_overflow_policy": "drop_newest",
+        },
+        "session": {
+            "rekey_label": "POPOPX-PECS-REKEY-v1",
+            "rekey_tombstone_frames": 16,
+            "timeout_default_ms": 0,
+        },
+        "ota": {
+            "format_version": 1,
+            "header_len": 148,
+            "prefix_len": 84,
+            "max_publishers": 4,
+            "erased_code_on_failure": True,
         },
         "credential": {
             "version": 1,
@@ -602,6 +630,15 @@ def constants_consistency():
         "PECS_MAX_LINKS": doc["limits"]["max_links"],
         "PECS_REPLAY_WINDOW": doc["limits"]["replay_window"],
         "PECS_MAX_TTL": doc["limits"]["max_ttl"],
+        "PECS_ROUTE_ADVERTISE_MS": doc["router"]["advertise_interval_ms"],
+        "PECS_BCAST_DEDUP_SLOTS": doc["router"]["bcast_dedup_slots"],
+        "PECS_QUEUE_DROP_NEWEST": doc["router"]["queue_policies"][
+            "drop_newest"],
+        "PECS_QUEUE_DROP_OLDEST": doc["router"]["queue_policies"][
+            "drop_oldest"],
+        "PECS_OTA_MAX_PUBLISHERS": doc["ota"]["max_publishers"],
+        "PECS_REKEY_TOMBSTONE_FRAMES": doc["session"][
+            "rekey_tombstone_frames"],
     }
     failures = []
     for name, expected in want.items():
@@ -658,7 +695,7 @@ def main(argv):
         if stale:
             return 1
 
-    print("== PECS v1.1 frozen transcript ==")
+    print("== PECS v1.2 frozen transcript ==")
     for name, value in transcript():
         print("%-8s = %s" % (name, value.hex()))
     return 0

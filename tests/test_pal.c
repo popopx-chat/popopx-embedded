@@ -8,11 +8,17 @@
 #include <string.h>
 
 static uint64_t g_rand_state = 0x9e3779b97f4a7c15ull;
+static uint64_t g_time_ms = 1700000000000ull;
 
 static uint64_t pal_time_ms(void *ctx)
 {
     (void)ctx;
-    return 1700000000000ull;
+    return g_time_ms;
+}
+
+void test_pal_set_time_ms(uint64_t ms)
+{
+    g_time_ms = ms;
 }
 
 static int pal_random(void *ctx, uint8_t *buf, size_t len)

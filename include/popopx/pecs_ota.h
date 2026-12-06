@@ -77,8 +77,13 @@ int popopx_ota_verify(const void *header_bytes, size_t header_len,
                       uint32_t current_version,
                       const uint8_t trusted_publisher[32]);
 
-/* Streaming verification. The state is caller-owned and around 300 bytes;
- * treat all fields as opaque. */
+/* Streaming progress: called after every accepted update() with the running
+ * byte count, and once with (image_len, image_len) on a successful finish. */
+typedef void (*popopx_ota_progress_cb)(void *ctx, uint32_t done,
+                                       uint32_t total);
+
+/* Streaming verification. The state is caller-owned; treat all fields as
+ * opaque. */
 typedef struct popopx_ota_verifier {
     popopx_ota_header header;
     uint32_t received;
@@ -88,21 +93,43 @@ typedef struct popopx_ota_verifier {
         uint64_t align_;
         uint8_t bytes[192];
     } sha_state;
+    popopx_ota_progress_cb progress;
+    void *progress_ctx;
 } popopx_ota_verifier;
 
 /* Parse the header, enforce the anti-rollback policy and pin the publisher.
  * After OK, feed exactly header.image_len bytes with popopx_ota_update(),
- * then popopx_ota_finish(). Any failure returns before state becomes active. */
+ * then popopx_ota_finish(). Any failure returns before state becomes active
+ * and leaves the verifier wiped. */
 int popopx_ota_begin(popopx_ota_verifier *v, const void *header_bytes,
                      size_t header_len, uint32_t current_version,
                      const uint8_t trusted_publisher[32]);
+
+/* Attach/clear a progress callback between begin and finish. */
+void popopx_ota_set_progress(popopx_ota_verifier *v, popopx_ota_progress_cb cb,
+                             void *ctx);
+
+/* Multi-publisher variants: the envelope is accepted when its embedded
+ * publisher key matches ANY of the up to PECS_OTA_MAX_PUBLISHERS pinned
+ * keys, which allows rolling a publisher key without a service window:
+ * provision {new, old}, publish under the new key, then drop the old key.
+ * count must be 1..PECS_OTA_MAX_PUBLISHERS. */
+int popopx_ota_begin_multi(popopx_ota_verifier *v, const void *header_bytes,
+                           size_t header_len, uint32_t current_version,
+                           const uint8_t (*publishers)[32], uint8_t count);
+int popopx_ota_verify_multi(const void *header_bytes, size_t header_len,
+                            const void *image, size_t image_len,
+                            uint32_t current_version,
+                            const uint8_t (*publishers)[32], uint8_t count);
 
 /* Feed image bytes. Returns ERR_BUFFER if the total exceeds the declared
  * image length, ERR_STATE if the verifier is not active. */
 int popopx_ota_update(popopx_ota_verifier *v, const void *chunk, size_t len);
 
 /* Finish: requires exactly image_len bytes seen, hash match and a valid
- * signature. Wipes the verifier on every path. */
+ * signature. The verifier is wiped on every path. Short streams and
+ * integrity/signature failures return POPOPX_ERR_ERASED: the context is
+ * destroyed and the caller must restart the transfer from the header. */
 int popopx_ota_finish(popopx_ota_verifier *v);
 
 #ifdef __cplusplus

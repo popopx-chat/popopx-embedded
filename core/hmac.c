@@ -89,9 +89,17 @@ int popopx_random(uint8_t *buf, size_t len)
 {
     const popopx_pal *pal = popopx_pal_get();
 
+    if (!buf)
+        return POPOPX_ERR_ARG;
     if (!pal || !pal->random)
         return POPOPX_ERR_CRYPTO;
     if (pal->random(pal->ctx, buf, len) != 0)
         return POPOPX_ERR_CRYPTO;
+    /* Fail closed on a dead entropy source: an all-zero "success" is never a
+     * usable key, nonce or ephemeral. */
+    if (len && popopx_ct_is_zero(buf, len)) {
+        popopx_wipe(buf, len);
+        return POPOPX_ERR_CRYPTO;
+    }
     return POPOPX_OK;
 }

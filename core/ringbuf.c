@@ -172,3 +172,21 @@ int popopx_pktring_pop(popopx_pktring *q, void *out, size_t cap, size_t *len)
     *len = plen;
     return POPOPX_OK;
 }
+
+int popopx_pktring_drop_oldest(popopx_pktring *q)
+{
+    size_t head, tail, plen;
+
+    if (!q || !q->cap)
+        return 0;
+    head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    if (head - tail < 2)
+        return 0;
+    plen = (size_t)pkt_at(q->buf, q->cap, tail) |
+           ((size_t)pkt_at(q->buf, q->cap, tail + 1) << 8);
+    if (head - tail < 2 + plen)
+        return 0;
+    atomic_store_explicit(&q->tail, tail + 2 + plen, memory_order_release);
+    return 1;
+}

@@ -15,6 +15,8 @@
 /* Deterministic PAL from test_pal.c. */
 const popopx_pal *test_pal(void);
 void test_pal_install(void);
+/* Move the deterministic clock (milliseconds). */
+void test_pal_set_time_ms(uint64_t ms);
 
 static int g_checks;
 static int g_failures;

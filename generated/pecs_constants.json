@@ -32,6 +32,11 @@
   "frame": {
     "aad": "header with ttl byte (offset 5) zeroed",
     "broadcast": "0xFFFFFFFFFFFFFFFF",
+    "control_kinds": {
+      "credential": 2,
+      "handshake": 1,
+      "rekey": 3
+    },
     "encrypted_flag": 1,
     "fields": [
       {
@@ -85,6 +90,10 @@
         "size": 2
       }
     ],
+    "flags": {
+      "encrypted": 1,
+      "rekey": 2
+    },
     "header_len": 34,
     "magic": "PX",
     "types": {
@@ -106,6 +115,13 @@
     "max_ttl": 16,
     "replay_window": 64
   },
+  "ota": {
+    "erased_code_on_failure": true,
+    "format_version": 1,
+    "header_len": 148,
+    "max_publishers": 4,
+    "prefix_len": 84
+  },
   "pair": {
     "cred_uri_scheme": "popopx://cred",
     "label": "POPOPX-PECS-PAIR-v1",
@@ -116,8 +132,30 @@
     "uri_scheme": "popopx://pair",
     "version": 1
   },
+  "router": {
+    "advert": {
+      "entry": "dst u64 LE || metric u8; entry 0 is the sender (0)",
+      "entry_len": 9,
+      "header_len": 3,
+      "kind": 82,
+      "relay": "ttl-1 and metric+1 per hop; 0xFF means unreachable",
+      "version": 1
+    },
+    "advertise_interval_ms": 30000,
+    "bcast_dedup_slots": 16,
+    "default_overflow_policy": "drop_newest",
+    "queue_policies": {
+      "drop_newest": 0,
+      "drop_oldest": 1
+    }
+  },
   "schema": "popopx-pecs-constants/1",
-  "sdk_version": "1.1.0",
+  "sdk_version": "1.2.0",
+  "session": {
+    "rekey_label": "POPOPX-PECS-REKEY-v1",
+    "rekey_tombstone_frames": 16,
+    "timeout_default_ms": 0
+  },
   "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
   "topic": {
     "header_len": 1,

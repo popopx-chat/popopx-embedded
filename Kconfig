@@ -61,4 +61,36 @@ menu "PECS (Popopx Embedded Communication Standard)"
             Bounds popopx_crl storage; the encoded list is
             56 + 40 * entries + 64 bytes.
 
+    config PECS_ROUTE_ADVERTISE_MS
+        int "Route advertisement interval (ms)"
+        range 0 3600000
+        default 30000
+        help
+            Minimum interval between ROUTE_ADVERTISE control frames emitted
+            by popopx_router_advertise(); 0 disables advertisement.
+
+    config PECS_BCAST_DEDUP_SLOTS
+        int "Broadcast dedup table slots"
+        range 4 256
+        default 16
+        help
+            Sliding (src, seq) dedup table that suppresses broadcast storms.
+            Each entry costs 20 bytes of static RAM.
+
+    config PECS_OTA_MAX_PUBLISHERS
+        int "Pinned OTA publisher keys"
+        range 1 8
+        default 4
+        help
+            Size of the multi-publisher trust set accepted by
+            popopx_ota_verify_multi() during key rotation.
+
+    config PECS_REKEY_TOMBSTONE_FRAMES
+        int "Old-key straggler budget after rekey"
+        range 0 255
+        default 16
+        help
+            Number of old-key frames a receiver still accepts after a
+            rekey completes before it drops to the new key only.
+
 endmenu

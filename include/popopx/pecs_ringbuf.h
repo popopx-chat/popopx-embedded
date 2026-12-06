@@ -49,6 +49,10 @@ size_t popopx_pktring_count(const popopx_pktring *q);
 int popopx_pktring_push(popopx_pktring *q, const void *data, size_t len);
 /* POPOPX_OK, POPOPX_ERR_EMPTY, or POPOPX_ERR_BUFFER (caller buffer small). */
 int popopx_pktring_pop(popopx_pktring *q, void *out, size_t cap, size_t *len);
+/* Discard the oldest packet. Producer-side helper: only valid while producer
+ * and consumer are the same context (single-threaded contract); violates
+ * SPSC when used concurrently. Returns 1 when a packet was dropped. */
+int popopx_pktring_drop_oldest(popopx_pktring *q);
 
 #ifdef __cplusplus
 }

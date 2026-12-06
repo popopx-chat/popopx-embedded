@@ -11,9 +11,9 @@
 
 /* ---- Version ----------------------------------------------------------- */
 #define PECS_VERSION_MAJOR 1
-#define PECS_VERSION_MINOR 1
+#define PECS_VERSION_MINOR 2
 #define PECS_VERSION_PATCH 0
-#define PECS_VERSION_STRING "1.1.0"
+#define PECS_VERSION_STRING "1.2.0"
 
 /* ---- Wire sizes (normative, do not tune) ------------------------------- */
 #define PECS_NODE_ID_LEN 8          /* truncated SHA-256 of Ed25519 pubkey   */
@@ -99,6 +99,36 @@
 #define PECS_CRL_MAX_ENTRIES 16
 #endif
 
+/* ---- v1.2 hardening tunables ------------------------------------------- */
+
+/* Route advertisement cadence in milliseconds; 0 disables periodic adverts. */
+#ifndef PECS_ROUTE_ADVERTISE_MS
+#define PECS_ROUTE_ADVERTISE_MS 30000
+#endif
+
+/* Sliding broadcast dedup table size (round-robin, linear scan). */
+#ifndef PECS_BCAST_DEDUP_SLOTS
+#define PECS_BCAST_DEDUP_SLOTS 16
+#endif
+
+/* Queue overflow policy. DROP_OLDEST is only valid on the router's
+ * single-threaded contract; the default keeps the lock-free SPSC ring. */
+#define PECS_QUEUE_DROP_NEWEST 0
+#define PECS_QUEUE_DROP_OLDEST 1
+#ifndef PECS_QUEUE_OVERFLOW_POLICY
+#define PECS_QUEUE_OVERFLOW_POLICY PECS_QUEUE_DROP_NEWEST
+#endif
+
+/* Maximum trusted publisher keys accepted by one OTA begin call. */
+#ifndef PECS_OTA_MAX_PUBLISHERS
+#define PECS_OTA_MAX_PUBLISHERS 4
+#endif
+
+/* Old-key frames tolerated after a rekey switch (both directions). */
+#ifndef PECS_REKEY_TOMBSTONE_FRAMES
+#define PECS_REKEY_TOMBSTONE_FRAMES 16
+#endif
+
 /* Broadcast destination node id. */
 #define PECS_NODE_BROADCAST ((uint64_t)0xFFFFFFFFFFFFFFFFULL)
 
@@ -110,11 +140,19 @@ static_assert(PECS_D2D_HEADER_SIZE == 34, "frozen D2D header size");
 static_assert(PECS_BIND_PACKET_LEN == 97, "frozen identity bind size");
 static_assert(PECS_CRED_HEADER_SIZE == 97, "frozen credential header size");
 static_assert(PECS_CRED_MAX_SIZE == 193, "frozen credential max size");
+static_assert((PECS_RX_QUEUE_BYTES & (PECS_RX_QUEUE_BYTES - 1)) == 0,
+              "PECS_RX_QUEUE_BYTES must be a power of two");
+static_assert(PECS_BCAST_DEDUP_SLOTS >= 1, "dedup table needs a slot");
+static_assert(PECS_OTA_MAX_PUBLISHERS >= 1, "need a publisher slot");
 #else
 _Static_assert(PECS_D2D_HEADER_SIZE == 34, "frozen D2D header size");
 _Static_assert(PECS_BIND_PACKET_LEN == 97, "frozen identity bind size");
 _Static_assert(PECS_CRED_HEADER_SIZE == 97, "frozen credential header size");
 _Static_assert(PECS_CRED_MAX_SIZE == 193, "frozen credential max size");
+_Static_assert((PECS_RX_QUEUE_BYTES & (PECS_RX_QUEUE_BYTES - 1)) == 0,
+               "PECS_RX_QUEUE_BYTES must be a power of two");
+_Static_assert(PECS_BCAST_DEDUP_SLOTS >= 1, "dedup table needs a slot");
+_Static_assert(PECS_OTA_MAX_PUBLISHERS >= 1, "need a publisher slot");
 #endif
 
 #endif /* POPOPX_PECS_CONFIG_H */

@@ -103,28 +103,59 @@ int popopx_ota_sign(void *header_out, size_t cap,
     return popopx_ota_header_write(header_out, cap, &hdr);
 }
 
-int popopx_ota_begin(popopx_ota_verifier *v, const void *header_bytes,
-                     size_t header_len, uint32_t current_version,
-                     const uint8_t trusted_publisher[32])
+int popopx_ota_begin_multi(popopx_ota_verifier *v, const void *header_bytes,
+                           size_t header_len, uint32_t current_version,
+                           const uint8_t (*publishers)[32], uint8_t count)
 {
-    int rc;
+    int rc, i, pinned = 0;
 
-    if (!v || !trusted_publisher)
+    if (!v || !publishers || count == 0 || count > PECS_OTA_MAX_PUBLISHERS)
         return POPOPX_ERR_ARG;
     memset(v, 0, sizeof(*v));
     rc = popopx_ota_header_parse(&v->header, header_bytes, header_len);
-    if (rc != POPOPX_OK)
-        return rc;
-    if (!(v->header.flags & PECS_OTA_FLAG_ALLOW_DOWNGRADE) &&
+    if (rc == POPOPX_OK &&
+        !(v->header.flags & PECS_OTA_FLAG_ALLOW_DOWNGRADE) &&
         v->header.image_version <= current_version)
-        return POPOPX_ERR_VERSION;
-    if (!popopx_ct_compare(v->header.publisher_pub, trusted_publisher,
-                           sizeof(v->header.publisher_pub)))
-        return POPOPX_ERR_AUTH;
+        rc = POPOPX_ERR_VERSION;
+    if (rc == POPOPX_OK) {
+        for (i = 0; i < count; i++) {
+            if (popopx_ct_compare(v->header.publisher_pub, publishers[i],
+                                  sizeof(v->header.publisher_pub))) {
+                pinned = 1;
+                break;
+            }
+        }
+        if (!pinned)
+            rc = POPOPX_ERR_AUTH;
+    }
+    if (rc != POPOPX_OK) {
+        popopx_wipe(v, sizeof(*v));
+        return rc;
+    }
     px_sha256_init((px_sha256_ctx *)(void *)v->sha_state.bytes);
     v->received = 0;
     v->active = 1;
     return POPOPX_OK;
+}
+
+int popopx_ota_begin(popopx_ota_verifier *v, const void *header_bytes,
+                     size_t header_len, uint32_t current_version,
+                     const uint8_t trusted_publisher[32])
+{
+    if (!trusted_publisher)
+        return POPOPX_ERR_ARG;
+    return popopx_ota_begin_multi(
+        v, header_bytes, header_len, current_version,
+        (const uint8_t(*)[32])trusted_publisher, 1);
+}
+
+void popopx_ota_set_progress(popopx_ota_verifier *v, popopx_ota_progress_cb cb,
+                             void *ctx)
+{
+    if (!v)
+        return;
+    v->progress = cb;
+    v->progress_ctx = ctx;
 }
 
 int popopx_ota_update(popopx_ota_verifier *v, const void *chunk, size_t len)
@@ -137,6 +168,8 @@ int popopx_ota_update(popopx_ota_verifier *v, const void *chunk, size_t len)
         return POPOPX_ERR_BUFFER;
     px_sha256_update((px_sha256_ctx *)(void *)v->sha_state.bytes, chunk, len);
     v->received += (uint32_t)len;
+    if (v->progress)
+        v->progress(v->progress_ctx, v->received, v->header.image_len);
     return POPOPX_OK;
 }
 
@@ -144,38 +177,44 @@ int popopx_ota_finish(popopx_ota_verifier *v)
 {
     uint8_t digest[32];
     uint8_t msg[32 + PECS_OTA_PREFIX_SIZE];
-    int rc = POPOPX_ERR_AUTH;
+    int rc = POPOPX_ERR_ERASED;
 
     if (!v)
         return POPOPX_ERR_ARG;
-    if (v->active != 1 || v->received != v->header.image_len) {
-        popopx_wipe(v, sizeof(*v));
+    if (v->active != 1)
         return POPOPX_ERR_STATE;
+    if (v->received != v->header.image_len) {
+        popopx_wipe(v, sizeof(*v));
+        return POPOPX_ERR_ERASED;
     }
     px_sha256_final((px_sha256_ctx *)(void *)v->sha_state.bytes, digest);
     if (popopx_ct_compare(digest, v->header.image_sha256,
                           sizeof(v->header.image_sha256))) {
         ota_signed_message(msg, &v->header);
         if (popopx_ed25519_verify(v->header.publisher_pub, msg, sizeof(msg),
-                                  v->header.signature) == POPOPX_OK)
+                                  v->header.signature) == POPOPX_OK) {
             rc = POPOPX_OK;
+            if (v->progress)
+                v->progress(v->progress_ctx, v->header.image_len,
+                            v->header.image_len);
+        }
     }
     popopx_wipe(v, sizeof(*v));
     return rc;
 }
 
-int popopx_ota_verify(const void *header_bytes, size_t header_len,
-                      const void *image, size_t image_len,
-                      uint32_t current_version,
-                      const uint8_t trusted_publisher[32])
+int popopx_ota_verify_multi(const void *header_bytes, size_t header_len,
+                            const void *image, size_t image_len,
+                            uint32_t current_version,
+                            const uint8_t (*publishers)[32], uint8_t count)
 {
     popopx_ota_verifier v;
     int rc;
 
-    if (!header_bytes || !trusted_publisher || (!image && image_len))
+    if (!header_bytes || !publishers || (!image && image_len))
         return POPOPX_ERR_ARG;
-    rc = popopx_ota_begin(&v, header_bytes, header_len, current_version,
-                          trusted_publisher);
+    rc = popopx_ota_begin_multi(&v, header_bytes, header_len, current_version,
+                                publishers, count);
     if (rc != POPOPX_OK)
         return rc;
     rc = popopx_ota_update(&v, image, image_len);
@@ -184,4 +223,16 @@ int popopx_ota_verify(const void *header_bytes, size_t header_len,
         return rc;
     }
     return popopx_ota_finish(&v);
+}
+
+int popopx_ota_verify(const void *header_bytes, size_t header_len,
+                      const void *image, size_t image_len,
+                      uint32_t current_version,
+                      const uint8_t trusted_publisher[32])
+{
+    if (!trusted_publisher)
+        return POPOPX_ERR_ARG;
+    return popopx_ota_verify_multi(
+        header_bytes, header_len, image, image_len, current_version,
+        (const uint8_t(*)[32])trusted_publisher, 1);
 }

@@ -100,19 +100,20 @@ static void test_verify_paths(void)
                                 sizeof(k_image) - 1, 3, other_pub),
               POPOPX_ERR_AUTH);
 
-    /* Any image modification fails the hash gate. */
+    /* Any image modification fails the hash gate; the verifier is destroyed
+     * and the distinct ERASED code tells the caller to restart the transfer. */
     {
         uint8_t bad[sizeof(k_image)];
         memcpy(bad, k_image, sizeof(bad));
         bad[3] ^= 0x01;
         CHECK_INT(popopx_ota_verify(hdr, sizeof(hdr), bad, sizeof(k_image) - 1,
                                     3, k_publisher_pub),
-                  POPOPX_ERR_AUTH);
+                  POPOPX_ERR_ERASED);
     }
     /* A truncated stream fails at finish. */
     CHECK_INT(popopx_ota_verify(hdr, sizeof(hdr), k_image,
                                 sizeof(k_image) - 2, 3, k_publisher_pub),
-              POPOPX_ERR_STATE);
+              POPOPX_ERR_ERASED);
     /* More bytes than declared are refused. */
     {
         uint8_t big[sizeof(k_image) + 4];
@@ -129,7 +130,7 @@ static void test_verify_paths(void)
         bad[PECS_OTA_HEADER_SIZE - 1] ^= 0x80;
         CHECK_INT(popopx_ota_verify(bad, sizeof(bad), k_image,
                                     sizeof(k_image) - 1, 3, k_publisher_pub),
-                  POPOPX_ERR_AUTH);
+                  POPOPX_ERR_ERASED);
     }
     /* Publisher field flip is caught by the pin before the signature. */
     {
@@ -151,7 +152,7 @@ static void test_verify_paths(void)
         memcpy(bad + 20, digest, 32);
         CHECK_INT(popopx_ota_verify(bad, sizeof(bad), alt, strlen(alt), 3,
                                     k_publisher_pub),
-                  POPOPX_ERR_AUTH);
+                  POPOPX_ERR_ERASED);
     }
 }
 
@@ -199,11 +200,11 @@ static void test_streaming(void)
     CHECK_INT(popopx_ota_update(&v, k_image, 1), POPOPX_ERR_BUFFER);
     CHECK_INT(popopx_ota_finish(&v), POPOPX_OK); /* received == total still */
 
-    /* Finishing early is a state error. */
+    /* Finishing early destroys the verifier: ERASED, not a resumable state. */
     CHECK_INT(popopx_ota_begin(&v, hdr, sizeof(hdr), 1, k_publisher_pub),
               POPOPX_OK);
     CHECK_INT(popopx_ota_update(&v, k_image, 4), POPOPX_OK);
-    CHECK_INT(popopx_ota_finish(&v), POPOPX_ERR_STATE);
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_ERR_ERASED);
 
     /* A zero-length image is legal. */
     CHECK_INT(popopx_ota_sign(hdr, sizeof(hdr), k_publisher_seed, 10, 0, NULL,
@@ -272,6 +273,153 @@ static void test_argument_guards(void)
     CHECK_INT(popopx_ota_finish(NULL), POPOPX_ERR_ARG);
 }
 
+static void test_multi_publisher(void)
+{
+    static const uint8_t seed_b[32] = {
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+        0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+        0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    };
+    uint8_t hdr[PECS_OTA_HEADER_SIZE];
+    uint8_t pins[2][32];
+    uint8_t pins_rev[2][32];
+    uint8_t one[1][32];
+    popopx_identity pub_b;
+    popopx_ota_verifier v;
+    size_t total = sizeof(k_image) - 1;
+
+    CHECK_INT(popopx_identity_from_seed(&pub_b, seed_b), POPOPX_OK);
+    memcpy(pins[0], k_publisher_pub, 32);
+    memcpy(pins[1], pub_b.pub, 32);
+    memcpy(pins_rev[0], pub_b.pub, 32);
+    memcpy(pins_rev[1], k_publisher_pub, 32);
+
+    /* The envelope is signed by the new publisher (rotation window). */
+    CHECK_INT(popopx_ota_sign(hdr, sizeof(hdr), seed_b, 7, 0, k_image, total),
+              POPOPX_OK);
+
+    /* A rolling key set {old, new} accepts the new signature in any order. */
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])pins, 2),
+              POPOPX_OK);
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])pins_rev, 2),
+              POPOPX_OK);
+
+    /* Old-only pins still refuse the new publisher; new-only accepts it. */
+    memcpy(one[0], k_publisher_pub, 32);
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])one, 1),
+              POPOPX_ERR_AUTH);
+    memcpy(one[0], pub_b.pub, 32);
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])one, 1),
+              POPOPX_OK);
+
+    /* Count bounds and NULL guards. */
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])pins, 0),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])pins,
+                                      PECS_OTA_MAX_PUBLISHERS + 1),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_ota_verify_multi(NULL, sizeof(hdr), k_image, total, 3,
+                                      (const uint8_t(*)[32])pins, 2),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_ota_verify_multi(hdr, sizeof(hdr), k_image, total, 3,
+                                      NULL, 2),
+              POPOPX_ERR_ARG);
+
+    /* A failed multi begin leaves a wiped (inactive) verifier. */
+    memcpy(one[0], k_publisher_pub, 32);
+    CHECK_INT(popopx_ota_begin_multi(&v, hdr, sizeof(hdr), 3,
+                                     (const uint8_t(*)[32])one, 1),
+              POPOPX_ERR_AUTH);
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_ERR_STATE);
+
+    /* The streaming path works through the multi entry as well. */
+    CHECK_INT(popopx_ota_begin_multi(&v, hdr, sizeof(hdr), 3,
+                                     (const uint8_t(*)[32])pins, 2),
+              POPOPX_OK);
+    CHECK_INT(popopx_ota_update(&v, k_image, total), POPOPX_OK);
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_OK);
+}
+
+typedef struct progress_probe {
+    int calls;
+    int monotonic;
+    uint32_t prev;
+    uint32_t last_done;
+    uint32_t last_total;
+} progress_probe;
+
+static void probe_cb(void *ctx, uint32_t done, uint32_t total)
+{
+    progress_probe *p = ctx;
+
+    if (p->calls > 0 && done < p->prev)
+        p->monotonic = 0;
+    p->prev = done;
+    p->calls++;
+    p->last_done = done;
+    p->last_total = total;
+}
+
+static void test_streaming_progress(void)
+{
+    uint8_t hdr[PECS_OTA_HEADER_SIZE];
+    popopx_ota_verifier v;
+    progress_probe p;
+    size_t total = sizeof(k_image) - 1;
+    size_t off = 0;
+    int chunks = 0;
+
+    CHECK_INT(popopx_ota_sign(hdr, sizeof(hdr), k_publisher_seed, 11, 0,
+                              k_image, total),
+              POPOPX_OK);
+
+    memset(&p, 0, sizeof(p));
+    p.monotonic = 1;
+    CHECK_INT(popopx_ota_begin(&v, hdr, sizeof(hdr), 10, k_publisher_pub),
+              POPOPX_OK);
+    popopx_ota_set_progress(&v, probe_cb, &p);
+    while (off < total) {
+        size_t n = (total - off) < 5 ? (total - off) : 5;
+
+        CHECK_INT(popopx_ota_update(&v, k_image + off, n), POPOPX_OK);
+        off += n;
+        chunks++;
+        CHECK_INT(p.calls, chunks);
+        CHECK_INT((int)p.last_done, (int)off);
+        CHECK_INT((int)p.last_total, (int)total);
+    }
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_OK);
+    CHECK_INT(p.calls, chunks + 1); /* final (total, total) delivery */
+    CHECK_INT((int)p.last_done, (int)total);
+    CHECK_INT(p.monotonic, 1);
+
+    /* A rejected update never fires the callback. */
+    memset(&p, 0, sizeof(p));
+    p.monotonic = 1;
+    CHECK_INT(popopx_ota_begin(&v, hdr, sizeof(hdr), 10, k_publisher_pub),
+              POPOPX_OK);
+    popopx_ota_set_progress(&v, probe_cb, &p);
+    CHECK_INT(popopx_ota_update(&v, k_image, total), POPOPX_OK);
+    CHECK_INT(popopx_ota_update(&v, k_image, 1), POPOPX_ERR_BUFFER);
+    CHECK_INT(p.calls, 1);
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_OK);
+    CHECK_INT(p.calls, 2);
+
+    /* Clearing the callback silences the final notification. */
+    CHECK_INT(popopx_ota_begin(&v, hdr, sizeof(hdr), 10, k_publisher_pub),
+              POPOPX_OK);
+    popopx_ota_set_progress(&v, NULL, NULL);
+    CHECK_INT(popopx_ota_update(&v, k_image, total), POPOPX_OK);
+    CHECK_INT(popopx_ota_finish(&v), POPOPX_OK);
+}
+
 int main(void)
 {
     test_sign_vector();
@@ -280,5 +428,7 @@ int main(void)
     test_streaming();
     test_parse_rejects();
     test_argument_guards();
+    test_multi_publisher();
+    test_streaming_progress();
     return test_report("test_ota");
 }

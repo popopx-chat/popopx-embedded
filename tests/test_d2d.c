@@ -212,17 +212,19 @@ static void test_delivery_and_forwarding(void)
     CHECK_INT(popopx_router_poll(&r, out, sizeof(out), &out_len),
               POPOPX_ERR_EMPTY);
 
-    /* Broadcast is delivered locally too. */
+    /* Broadcast is delivered locally and flooded to the other links. */
     len = mkframe(frame, PECS_FRAME_CONTROL, 0, 4, NODE_B,
                   PECS_NODE_BROADCAST, 0, payload, 4);
     CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
     CHECK_INT(popopx_router_poll(&r, out, sizeof(out), &out_len), 0);
     CHECK_INT((int)out_len, (int)len);
+    CHECK_INT(c0.calls, 1); /* egress on link 0, not the ingress link 1 */
+    CHECK_INT(c1.calls, 0);
 
     /* Forwarding: TTL decremented, payload untouched, out the other link. */
     len = mkframe(frame, PECS_FRAME_DATA, 0, 3, SELF, NODE_B, 0, payload, 4);
     CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
-    CHECK_INT(c0.calls, 1);
+    CHECK_INT(c0.calls, 2);
     CHECK_INT(c1.calls, 0);
     CHECK_INT((int)c0.len, (int)len);
     CHECK_INT(popopx_d2d_parse(&f, c0.buf, c0.len), 0);
@@ -234,7 +236,7 @@ static void test_delivery_and_forwarding(void)
     /* The last TTL step still leaves the node (receiver will deliver). */
     len = mkframe(frame, PECS_FRAME_DATA, 0, 1, SELF, NODE_B, 0, payload, 4);
     CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
-    CHECK_INT(c0.calls, 2);
+    CHECK_INT(c0.calls, 3);
     CHECK_INT(popopx_d2d_parse(&f, c0.buf, c0.len), 0);
     CHECK_INT(f.ttl, 0);
 
@@ -250,12 +252,12 @@ static void test_delivery_and_forwarding(void)
      * NODE_B is reached through) is dropped instead of bounced back. */
     len = mkframe(frame, PECS_FRAME_DATA, 0, 4, SELF, NODE_B, 0, payload, 4);
     CHECK_INT(popopx_router_handle(&r, 0, frame, len), POPOPX_ERR_NOTFOUND);
-    CHECK_INT(c0.calls, 2);
+    CHECK_INT(c0.calls, 3);
 
     /* TTL exhausted before any hop. */
     len = mkframe(frame, PECS_FRAME_DATA, 0, 0, SELF, NODE_B, 0, payload, 4);
     CHECK_INT(popopx_router_handle(&r, -1, frame, len), POPOPX_ERR_TTL);
-    CHECK_INT(c0.calls, 2);
+    CHECK_INT(c0.calls, 3);
 
     /* Unknown destination. */
     len = mkframe(frame, PECS_FRAME_DATA, 0, 4, SELF, 0x9999, 0, payload, 4);

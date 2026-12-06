@@ -1,4 +1,4 @@
-# PECS v1.0 - Popopx Embedded Communication Standard
+# PECS v1.2 - Popopx Embedded Communication Standard
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 POPOPX
 
@@ -72,6 +72,22 @@ if(DEFINED ESP_PLATFORM)
         list(APPEND PECS_IDF_DEFINITIONS
             "PECS_CRL_MAX_ENTRIES=${CONFIG_PECS_CRL_MAX_ENTRIES}")
     endif()
+    if(CONFIG_PECS_ROUTE_ADVERTISE_MS)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_ROUTE_ADVERTISE_MS=${CONFIG_PECS_ROUTE_ADVERTISE_MS}")
+    endif()
+    if(CONFIG_PECS_BCAST_DEDUP_SLOTS)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_BCAST_DEDUP_SLOTS=${CONFIG_PECS_BCAST_DEDUP_SLOTS}")
+    endif()
+    if(CONFIG_PECS_OTA_MAX_PUBLISHERS)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_OTA_MAX_PUBLISHERS=${CONFIG_PECS_OTA_MAX_PUBLISHERS}")
+    endif()
+    if(CONFIG_PECS_REKEY_TOMBSTONE_FRAMES)
+        list(APPEND PECS_IDF_DEFINITIONS
+            "PECS_REKEY_TOMBSTONE_FRAMES=${CONFIG_PECS_REKEY_TOMBSTONE_FRAMES}")
+    endif()
     if(PECS_IDF_DEFINITIONS)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC
             ${PECS_IDF_DEFINITIONS})
@@ -80,12 +96,15 @@ if(DEFINED ESP_PLATFORM)
 endif()
 
 cmake_minimum_required(VERSION 3.16)
-project(pecs VERSION 1.1.0 LANGUAGES C)
+project(pecs VERSION 1.2.0 LANGUAGES C)
 
 option(PECS_BUILD_TESTS "Build the unit test suite" ON)
 option(PECS_BUILD_TOOLS "Build the host CLI tools" ON)
 option(PECS_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(PECS_WERROR "Treat compiler warnings as errors" ON)
+option(PECS_COVERAGE "Build the host tests with gcov instrumentation" OFF)
+set(PECS_FUZZ_ITERATIONS "5000" CACHE STRING
+    "Mutation iterations for the deterministic fuzz smoke test")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -102,6 +121,11 @@ endif()
 if(PECS_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
+endif()
+
+if(PECS_COVERAGE)
+    add_compile_options(--coverage -O0 -g)
+    add_link_options(--coverage)
 endif()
 
 add_library(pecs STATIC
@@ -163,6 +187,10 @@ if(PECS_BUILD_TESTS)
         test_revocation
         test_pairing
         test_highlevel
+        test_router
+        test_mesh
+        test_entropy
+        test_fuzz
     )
     foreach(suite ${PECS_TEST_SUITES})
         add_executable(${suite} tests/${suite}.c tests/test_pal.c)
@@ -172,6 +200,8 @@ if(PECS_BUILD_TESTS)
         target_compile_options(${suite} PRIVATE ${PECS_WARNINGS})
         add_test(NAME ${suite} COMMAND ${suite})
     endforeach()
+    target_compile_definitions(test_fuzz PRIVATE
+        PECS_FUZZ_ITERATIONS=${PECS_FUZZ_ITERATIONS})
 
     if(UNIX AND PECS_BUILD_TOOLS)
         add_test(NAME cli_tools
