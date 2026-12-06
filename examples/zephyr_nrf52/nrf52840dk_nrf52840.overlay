@@ -1,0 +1,5 @@
+/* PECS D2D bench link runs on UART1 (board default pin routing). */
+&uart1 {
+	status = "okay";
+	current-speed = <115200>;
+};

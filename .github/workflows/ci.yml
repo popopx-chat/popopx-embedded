@@ -163,3 +163,125 @@ jobs:
             build-${{ matrix.board }}/pecs_stm32_demo.hex
             build-${{ matrix.board }}/pecs_stm32_demo.bin
           if-no-files-found: error
+
+  zephyr-nrf52:
+    name: Nordic nRF52840 (Zephyr)
+    needs: host
+    runs-on: ubuntu-latest
+    container: zephyrprojectrtos/zephyr-build:latest
+    timeout-minutes: 30
+    env:
+      ZEPHYR_TAG: v3.7.1
+      ZEPHYR_SHA: 9f824289b28d7aea2eee74f62787c385a5005453
+      WORKSPACE: ${{ github.workspace }}/../zephyrproject
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore pinned Zephyr workspace
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORKSPACE }}
+          key: zephyr-${{ env.ZEPHYR_TAG }}-${{ env.ZEPHYR_SHA }}
+
+      - name: Init pinned Zephyr workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "$WORKSPACE/zephyr/.git" ]; then
+            mkdir -p "$WORKSPACE"
+            git clone --depth 1 --branch "$ZEPHYR_TAG" \
+              https://github.com/zephyrproject-rtos/zephyr.git \
+              "$WORKSPACE/zephyr"
+            command -v west >/dev/null || pip install west
+            (cd "$WORKSPACE" && west init -l zephyr &&
+             west update --narrow -o=--depth=1)
+          fi
+          have=$(git -C "$WORKSPACE/zephyr" rev-parse HEAD)
+          if [ "$have" != "$ZEPHYR_SHA" ]; then
+            echo "zephyr HEAD $have != pinned $ZEPHYR_SHA" >&2
+            exit 1
+          fi
+          echo "ZEPHYR_BASE=$WORKSPACE/zephyr" >> "$GITHUB_ENV"
+
+      - name: Build nrf52840dk
+        shell: bash
+        run: |
+          cd "$WORKSPACE"
+          west build -b nrf52840dk/nrf52840 \
+            "$GITHUB_WORKSPACE/examples/zephyr_nrf52" \
+            -d build-nrf52 --pristine
+
+      - name: Flash/RAM report
+        shell: bash
+        run: |
+          SIZE=$(command -v arm-zephyr-eabi-size ||
+                 find /opt/toolchains -name arm-zephyr-eabi-size -type f |
+                 head -1)
+          "$SIZE" -B "$WORKSPACE/build-nrf52/zephyr/zephyr.elf" |
+            tee size.log
+          {
+            echo "### nRF52840 Flash/RAM"
+            echo '```'
+            cat size.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: zephyr-nrf52840
+          path: |
+            ${{ env.WORKSPACE }}/build-nrf52/zephyr/zephyr.elf
+            ${{ env.WORKSPACE }}/build-nrf52/zephyr/zephyr.hex
+            ${{ env.WORKSPACE }}/build-nrf52/zephyr/zephyr.map
+          if-no-files-found: error
+
+  rp2040:
+    name: RP2040 (pico-sdk)
+    needs: host
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build
+          arm-none-eabi-gcc --version | head -1
+
+      - name: Fetch pinned pico-sdk
+        run: sh scripts/fetch-pico-sdk.sh
+
+      - name: Configure and build
+        run: |
+          cmake -S examples/rp2040 -B build-rp2040 \
+            -DPICO_SDK_PATH="$PWD/third_party/pico-sdk" \
+            -DPICO_BOARD=pico
+          cmake --build build-rp2040 -j"$(nproc)"
+          arm-none-eabi-size -B build-rp2040/pecs_rp2040.elf
+
+      - name: Flash/RAM report
+        run: |
+          {
+            echo "### RP2040 Flash/RAM"
+            echo '```'
+            arm-none-eabi-size -B build-rp2040/pecs_rp2040.elf
+            echo '```'
+            echo "### RP2040 section sizes"
+            echo '```'
+            arm-none-eabi-size -A build-rp2040/pecs_rp2040.elf
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp2040-demo
+          path: |
+            build-rp2040/pecs_rp2040.elf
+            build-rp2040/pecs_rp2040.bin
+            build-rp2040/pecs_rp2040.hex
+            build-rp2040/pecs_rp2040.elf.map
+          if-no-files-found: error
