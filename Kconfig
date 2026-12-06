@@ -69,6 +69,43 @@ menu "PECS (Popopx Embedded Communication Standard)"
             Minimum interval between ROUTE_ADVERTISE control frames emitted
             by popopx_router_advertise(); 0 disables advertisement.
 
+    config PECS_ROUTE_ADVERTISE_LIFETIME_MS
+        int "Learned-route lifetime (ms)"
+        range 0 86400000
+        default 90000
+        help
+            Non-static routes that have not been refreshed by an
+            advertisement for this long are purged by
+            popopx_router_tick(). 0 disables aging; keep this at least
+            twice the advertisement interval so one lost advert does not
+            expire a live path.
+
+    config PECS_ADVERT_RATE_WINDOW_MS
+        int "Advert rate-limit window (ms)"
+        range 100 60000
+        default 1000
+        help
+            Sliding window used by the per-ingress-link advertisement
+            rate limit.
+
+    config PECS_ADVERT_RATE_MAX
+        int "Adverts per window per link"
+        range 1 64
+        default 8
+        help
+            Maximum advertisements accepted from one link inside
+            PECS_ADVERT_RATE_WINDOW_MS. The excess is dropped before
+            signature verification to bound CPU use under flood.
+
+    config PECS_PAIR_REPLAY_SLOTS
+        int "Persisted pairing replay slots"
+        range 1 15
+        default 4
+        help
+            Ring of consumed pairing challenge hashes persisted across
+            reboots, so an offer cannot be replayed on devices without
+            an RTC.
+
     config PECS_BCAST_DEDUP_SLOTS
         int "Broadcast dedup table slots"
         range 4 256

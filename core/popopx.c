@@ -565,6 +565,13 @@ int popopx_init(popopx *h, const popopx_config *cfg)
         if (rc != POPOPX_OK)
             return rc;
     }
+    /* Adverts are always signed by the node identity; only an anchor-pinned
+     * issuer gets its adverts promoted to TRUSTED routes. */
+    if (h->have_anchor)
+        (void)popopx_router_set_advert_issuer(&h->router, h->anchor);
+    rc = popopx_router_set_advert_signer(&h->router, h->signer);
+    if (rc != POPOPX_OK)
+        return rc;
 
     if (h->storage && h->have_anchor) {
         int valid = 0;
@@ -733,6 +740,7 @@ static void housekeeping(popopx *h)
     if (!h->time_ms)
         return;
     now_ms = (uint64_t)h->time_ms(h->time_ms_ctx);
+    (void)popopx_router_tick(&h->router, now_ms);
     if (h->session_timeout_ms) {
         for (i = 0; i < POPOPX_MAX_PEERS; i++) {
             popopx_peer_slot *slot = &h->peers[i];

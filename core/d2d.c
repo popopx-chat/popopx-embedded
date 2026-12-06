@@ -105,6 +105,7 @@ int popopx_router_route_add(popopx_router *r, uint64_t dst, uint8_t link,
     r->routes[free_slot].dst = dst;
     r->routes[free_slot].link = link;
     r->routes[free_slot].metric = metric;
+    r->routes[free_slot].kind = PECS_ROUTE_KIND_STATIC;
     r->routes[free_slot].used = 1;
     return POPOPX_OK;
 }
@@ -172,37 +173,190 @@ static int router_queue(popopx_router *r, const uint8_t *frame, size_t len)
     return rc;
 }
 
+#if PECS_ADVERT_V2_ENABLED
+/* Canonical message a v2 advert signs: label(32, zero padded) || 0x52 ||
+ * 0x02 || count || dst ids (8B LE each) || origin key. Metrics live outside
+ * the signed region so every relay can bump them without invalidating the
+ * frame for downstream verifiers. */
+static size_t advert_signed_message(uint8_t *msg, uint8_t count,
+                                    const uint8_t *payload,
+                                    const uint8_t *origin)
+{
+    size_t len = PECS_ADVERT_SIGN_LABEL_SIZE;
+    size_t i;
+
+    memset(msg, 0, PECS_ADVERT_SIGN_LABEL_SIZE);
+    memcpy(msg, PECS_ADVERT_SIGN_LABEL,
+           sizeof(PECS_ADVERT_SIGN_LABEL) - 1);
+    msg[len++] = (uint8_t)PECS_CTRL_ROUTE_ADVERTISE;
+    msg[len++] = (uint8_t)PECS_ADVERT_VERSION_SIGNED;
+    msg[len++] = count;
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = payload + PECS_ADVERT_HEADER_SIZE +
+                           i * PECS_ADVERT_ENTRY_SIZE;
+
+        px_st64le(msg + len + 8 * i, px_ld64le(e));
+    }
+    len += 8 * (size_t)count;
+    memcpy(msg + len, origin, PECS_ED25519_PUB_LEN);
+    return len + PECS_ED25519_PUB_LEN;
+}
+#endif
+
+/* Apply one advert entry. TRUSTED evidence always supersedes notice-level
+ * routes; notice-level adverts never downgrade a TRUSTED route; within one
+ * tier the lower metric wins. The winning (or tying) advert refreshes
+ * seen_ms so live paths survive popopx_router_tick(). Operator-pinned
+ * STATIC routes ignore adverts entirely. */
+static void advert_upsert(popopx_router *r, uint64_t dst, uint8_t link,
+                          uint8_t metric, uint8_t kind, uint64_t now_ms)
+{
+    int i, free_slot = -1;
+
+    if (link >= PECS_MAX_LINKS)
+        return;
+    if (dst == r->self_id || dst == PECS_NODE_BROADCAST || metric == 0xFF)
+        return;
+    metric = (uint8_t)(metric + 1); /* distance from us, not from origin */
+    for (i = 0; i < PECS_MAX_ROUTES; i++) {
+        popopx_route *rt = &r->routes[i];
+
+        if (!rt->used) {
+            if (free_slot < 0)
+                free_slot = i;
+            continue;
+        }
+        if (rt->dst != dst)
+            continue;
+        if (rt->kind == PECS_ROUTE_KIND_STATIC)
+            return;
+        if (kind < rt->kind)
+            return; /* notice-level evidence cannot downgrade TRUSTED */
+        if (kind > rt->kind) {
+            rt->kind = kind;
+            rt->link = link;
+            rt->metric = metric;
+            rt->seen_ms = now_ms;
+            return;
+        }
+        if (metric < rt->metric) {
+            rt->link = link;
+            rt->metric = metric;
+            rt->seen_ms = now_ms;
+        } else if (metric == rt->metric) {
+            rt->seen_ms = now_ms; /* tie still proves liveness */
+        }
+        return;
+    }
+    if (free_slot < 0)
+        return; /* table full: keep the existing mesh knowledge */
+    r->routes[free_slot].dst = dst;
+    r->routes[free_slot].link = link;
+    r->routes[free_slot].metric = metric;
+    r->routes[free_slot].kind = kind;
+    r->routes[free_slot].seen_ms = now_ms;
+    r->routes[free_slot].used = 1;
+}
+
+/* Per-ingress-link advert rate window. A zero clock disables the limit
+ * (targets without a monotonic reference cannot run a meaningful window). */
+static int advert_rate_ok(popopx_router *r, int in_link, uint64_t now_ms)
+{
+    if (in_link < 0 || in_link >= PECS_MAX_LINKS || now_ms == 0)
+        return 1;
+    if (r->adv_rate[in_link].win_start == 0 ||
+        now_ms - r->adv_rate[in_link].win_start >=
+            (uint64_t)PECS_ADVERT_RATE_WINDOW_MS) {
+        r->adv_rate[in_link].win_start = now_ms;
+        r->adv_rate[in_link].count = 0;
+    }
+    if (r->adv_rate[in_link].count >= (uint32_t)PECS_ADVERT_RATE_MAX) {
+        r->stats.adverts_rate_limited++;
+        return 0;
+    }
+    r->adv_rate[in_link].count++;
+    return 1;
+}
+
 /* Learn routes from an advert, then relay it with TTL-1 to every other
  * configured link. Adverts are consumed here, never queued for the app. */
-static int handle_advert(popopx_router *r, int in_link,
-                         const popopx_d2d_frame *f, const uint8_t *frame,
-                         size_t len)
+static int handle_advert_at(popopx_router *r, int in_link,
+                            const popopx_d2d_frame *f, const uint8_t *frame,
+                            size_t len, uint64_t now_ms)
 {
     const uint8_t *p = f->payload;
     uint8_t count;
+    uint8_t kind = PECS_ROUTE_KIND_ADVERT;
+#if PECS_ADVERT_V2_ENABLED
+    const uint8_t *origin = NULL;
+    const uint8_t *sig = NULL;
+#endif
     int i;
 
     r->stats.adverts_recv++;
-    if (f->payload_len < PECS_ADVERT_HEADER_SIZE ||
-        p[1] != PECS_ADVERT_VERSION || p[2] == 0 ||
-        (size_t)f->payload_len !=
-            (size_t)PECS_ADVERT_HEADER_SIZE +
-                (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)p[2]) {
+    if (f->payload_len < PECS_ADVERT_HEADER_SIZE || p[2] == 0 ||
+        (p[1] != PECS_ADVERT_VERSION &&
+         p[1] != PECS_ADVERT_VERSION_SIGNED)) {
         r->stats.dropped_malformed++;
         return POPOPX_ERR_ARG;
     }
     count = p[2];
+    if (p[1] == PECS_ADVERT_VERSION) {
+        if ((size_t)f->payload_len !=
+            (size_t)PECS_ADVERT_HEADER_SIZE +
+                (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count) {
+            r->stats.dropped_malformed++;
+            return POPOPX_ERR_ARG;
+        }
+    } else {
+#if PECS_ADVERT_V2_ENABLED
+        if (count > PECS_ADVERT_MAX_ENTRIES ||
+            (size_t)f->payload_len !=
+                (size_t)PECS_ADVERT_HEADER_SIZE +
+                    (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count +
+                    PECS_ADVERT_TRAILER_SIZE) {
+            r->stats.dropped_malformed++;
+            return POPOPX_ERR_ARG;
+        }
+        origin = p + PECS_ADVERT_HEADER_SIZE +
+                 (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count;
+        sig = origin + PECS_ED25519_PUB_LEN;
+#else
+        r->stats.dropped_malformed++; /* v2 compiled out */
+        return POPOPX_ERR_ARG;
+#endif
+    }
+    if (!advert_rate_ok(r, in_link, now_ms))
+        return POPOPX_ERR_WAIT;
+#if PECS_ADVERT_V2_ENABLED
+    if (origin) {
+        uint8_t msg[PECS_ADVERT_SIGNED_MSG_MAX];
+        size_t msglen;
+
+        /* Anti-forgery: the frame source must be the claimed origin, and
+         * the origin must have signed this exact route list. */
+        if (f->src != popopx_node_id(origin)) {
+            r->stats.adverts_sig_rejected++;
+            return POPOPX_ERR_CREDENTIAL;
+        }
+        msglen = advert_signed_message(msg, count, p, origin);
+        if (popopx_ed25519_verify(origin, msg, msglen, sig) != POPOPX_OK) {
+            r->stats.adverts_sig_rejected++;
+            return POPOPX_ERR_CREDENTIAL;
+        }
+        if (r->adv_trusted_set &&
+            popopx_ct_compare(origin, r->adv_trusted_ed,
+                              PECS_ED25519_PUB_LEN)) {
+            kind = PECS_ROUTE_KIND_TRUSTED;
+            r->stats.adverts_trusted++;
+        }
+    }
+#endif
     for (i = 0; i < count; i++) {
         const uint8_t *e = p + PECS_ADVERT_HEADER_SIZE +
                            (size_t)i * PECS_ADVERT_ENTRY_SIZE;
-        uint64_t dst = px_ld64le(e);
-        uint8_t metric = e[8];
 
-        if (dst == r->self_id || dst == PECS_NODE_BROADCAST ||
-            metric == 0xFF)
-            continue;
-        (void)popopx_router_route_add(r, dst, (uint8_t)in_link,
-                                      (uint8_t)(metric + 1));
+        advert_upsert(r, px_ld64le(e), (uint8_t)in_link, e[8], kind, now_ms);
     }
     if (f->ttl == 0) {
         r->stats.dropped_ttl++;
@@ -217,7 +371,9 @@ static int handle_advert(popopx_router *r, int in_link,
 
         memcpy(buf, frame, len);
         buf[5] = (uint8_t)(f->ttl - 1);
-        /* Distance-vector relay: every entry costs one more hop from us. */
+        /* Distance-vector relay: every entry costs one more hop from us.
+         * The trailer (origin, signature) copied verbatim keeps the frame
+         * verifiable downstream. */
         for (i = 0; i < count; i++) {
             uint8_t *metric = entries + (size_t)i * PECS_ADVERT_ENTRY_SIZE + 8;
 
@@ -264,8 +420,9 @@ static void flood_broadcast(popopx_router *r, int in_link,
     }
 }
 
-int popopx_router_handle(popopx_router *r, int in_link, const uint8_t *frame,
-                         size_t len)
+int popopx_router_handle_at(popopx_router *r, int in_link,
+                            const uint8_t *frame, size_t len,
+                            uint64_t now_ms)
 {
     popopx_d2d_frame f;
     const popopx_route *route;
@@ -292,7 +449,7 @@ int popopx_router_handle(popopx_router *r, int in_link, const uint8_t *frame,
             return POPOPX_ERR_ARG;
         if (f.src == r->self_id)
             return POPOPX_OK; /* our own advert came back */
-        return handle_advert(r, in_link, &f, frame, len);
+        return handle_advert_at(r, in_link, &f, frame, len, now_ms);
     }
     if (f.dst == PECS_NODE_BROADCAST &&
         dedup_seen(r, f.src, f.seq)) {
@@ -338,12 +495,87 @@ int popopx_router_handle(popopx_router *r, int in_link, const uint8_t *frame,
     return POPOPX_OK;
 }
 
+int popopx_router_handle(popopx_router *r, int in_link, const uint8_t *frame,
+                         size_t len)
+{
+    if (!r)
+        return POPOPX_ERR_ARG;
+    return popopx_router_handle_at(r, in_link, frame, len, r->now_ms);
+}
+
+int popopx_router_tick(popopx_router *r, uint64_t now_ms)
+{
+    int i;
+
+    if (!r)
+        return POPOPX_ERR_ARG;
+    if (now_ms == 0)
+        return POPOPX_OK;
+    r->now_ms = now_ms;
+    if (PECS_ROUTE_ADVERTISE_LIFETIME_MS == 0)
+        return POPOPX_OK;
+    for (i = 0; i < PECS_MAX_ROUTES; i++) {
+        popopx_route *rt = &r->routes[i];
+
+        if (!rt->used || rt->kind == PECS_ROUTE_KIND_STATIC)
+            continue;
+        if (rt->seen_ms == 0) {
+            rt->seen_ms = now_ms; /* learned before the first tick */
+            continue;
+        }
+        if (now_ms - rt->seen_ms >=
+            (uint64_t)PECS_ROUTE_ADVERTISE_LIFETIME_MS) {
+            rt->used = 0;
+            r->stats.routes_expired++;
+        }
+    }
+    return POPOPX_OK;
+}
+
+int popopx_router_set_advert_signer(popopx_router *r,
+                                    const popopx_signer *signer)
+{
+    uint8_t ed[PECS_ED25519_PUB_LEN];
+    int rc;
+
+    if (!r)
+        return POPOPX_ERR_ARG;
+    if (!signer) {
+        r->adv_signer = NULL;
+        r->adv_signer_set = 0;
+        memset(r->adv_signer_ed, 0, sizeof(r->adv_signer_ed));
+        return POPOPX_OK;
+    }
+    if (!signer->pubkey || !signer->sign)
+        return POPOPX_ERR_ARG;
+    rc = signer->pubkey(signer->ctx, ed);
+    if (rc != POPOPX_OK)
+        return rc;
+    r->adv_signer = signer;
+    memcpy(r->adv_signer_ed, ed, sizeof(ed));
+    r->adv_signer_set = 1;
+    return POPOPX_OK;
+}
+
+int popopx_router_set_advert_issuer(popopx_router *r,
+                                    const uint8_t ed_pub[PECS_ED25519_PUB_LEN])
+{
+    if (!r)
+        return POPOPX_ERR_ARG;
+    if (!ed_pub) {
+        r->adv_trusted_set = 0;
+        memset(r->adv_trusted_ed, 0, sizeof(r->adv_trusted_ed));
+        return POPOPX_OK;
+    }
+    memcpy(r->adv_trusted_ed, ed_pub, PECS_ED25519_PUB_LEN);
+    r->adv_trusted_set = 1;
+    return POPOPX_OK;
+}
+
 int popopx_router_advertise(popopx_router *r, uint64_t now_ms)
 {
-    uint8_t frame[PECS_D2D_HEADER_SIZE + PECS_ADVERT_HEADER_SIZE +
-                  PECS_ADVERT_ENTRY_SIZE * (PECS_MAX_ROUTES + 1)];
-    uint8_t *p = frame + PECS_D2D_HEADER_SIZE;
-    popopx_d2d_frame f;
+    uint8_t payload[PECS_ADVERT_HEADER_SIZE +
+                    PECS_ADVERT_ENTRY_SIZE * PECS_ADVERT_MAX_ENTRIES];
     uint8_t count = 0;
     int i;
 
@@ -355,11 +587,11 @@ int popopx_router_advertise(popopx_router *r, uint64_t now_ms)
         now_ms - r->last_advert_ms < (uint64_t)PECS_ROUTE_ADVERTISE_MS)
         return POPOPX_ERR_WAIT;
 
-    p[0] = (uint8_t)PECS_CTRL_ROUTE_ADVERTISE;
-    p[1] = (uint8_t)PECS_ADVERT_VERSION;
+    payload[0] = (uint8_t)PECS_CTRL_ROUTE_ADVERTISE;
+    payload[1] = (uint8_t)PECS_ADVERT_VERSION;
     /* self first (first-hop learning), then every used route */
     {
-        uint8_t *e = p + PECS_ADVERT_HEADER_SIZE;
+        uint8_t *e = payload + PECS_ADVERT_HEADER_SIZE;
         px_st64le(e, r->self_id);
         e[8] = 0;
         count++;
@@ -369,33 +601,80 @@ int popopx_router_advertise(popopx_router *r, uint64_t now_ms)
 
         if (!r->routes[i].used || r->routes[i].dst == PECS_NODE_BROADCAST)
             continue;
-        if (count >= PECS_MAX_ROUTES + 1)
+        if (count >= PECS_ADVERT_MAX_ENTRIES)
             break;
-        e = p + PECS_ADVERT_HEADER_SIZE +
+        e = payload + PECS_ADVERT_HEADER_SIZE +
             (size_t)count * PECS_ADVERT_ENTRY_SIZE;
         px_st64le(e, r->routes[i].dst);
         e[8] = r->routes[i].metric;
         count++;
     }
-    p[2] = count;
+    payload[2] = count;
 
-    memset(&f, 0, sizeof(f));
-    f.type = PECS_FRAME_CONTROL;
-    f.ttl = PECS_MAX_TTL;
-    f.src = r->self_id;
-    f.dst = PECS_NODE_BROADCAST;
-    f.seq = r->adv_seq++;
-    f.payload_len = (uint16_t)(PECS_ADVERT_HEADER_SIZE +
-                               (size_t)PECS_ADVERT_ENTRY_SIZE * count);
-    if (popopx_d2d_header_write(frame, &f) != PECS_D2D_HEADER_SIZE)
-        return POPOPX_ERR_ARG;
+#if PECS_ADVERT_V2_ENABLED
+    if (r->adv_signer && r->adv_signer_set) {
+        uint8_t msg[PECS_ADVERT_SIGNED_MSG_MAX];
+        uint8_t frame[PECS_D2D_HEADER_SIZE + PECS_ADVERT_MAX_PAYLOAD_V2];
+        uint8_t *p = frame + PECS_D2D_HEADER_SIZE;
+        uint8_t *origin;
+        size_t plen = PECS_ADVERT_HEADER_SIZE +
+                      (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count +
+                      PECS_ADVERT_TRAILER_SIZE;
+        size_t msglen;
+        popopx_d2d_frame vf;
+        int rc;
+
+        p[0] = payload[0];
+        p[1] = (uint8_t)PECS_ADVERT_VERSION_SIGNED;
+        p[2] = count;
+        memcpy(p + PECS_ADVERT_HEADER_SIZE,
+               payload + PECS_ADVERT_HEADER_SIZE,
+               (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count);
+        origin = p + plen - PECS_ADVERT_TRAILER_SIZE;
+        memcpy(origin, r->adv_signer_ed, PECS_ED25519_PUB_LEN);
+        msglen = advert_signed_message(msg, count, p, origin);
+        rc = popopx_signer_sign_checked(r->adv_signer, msg, msglen,
+                                        origin + PECS_ED25519_PUB_LEN);
+        if (rc != POPOPX_OK)
+            return rc; /* a faulty signer must not leak an unsigned frame */
+        memset(&vf, 0, sizeof(vf));
+        vf.type = PECS_FRAME_CONTROL;
+        vf.ttl = PECS_MAX_TTL;
+        vf.src = r->self_id;
+        vf.dst = PECS_NODE_BROADCAST;
+        vf.seq = r->adv_seq++;
+        vf.payload_len = (uint16_t)plen;
+        if (popopx_d2d_header_write(frame, &vf) != PECS_D2D_HEADER_SIZE)
+            return POPOPX_ERR_ARG;
+        for (i = 0; i < PECS_MAX_LINKS; i++) {
+            if (r->links[i])
+                r->links[i](r->link_ctx[i], frame,
+                            PECS_D2D_HEADER_SIZE + plen);
+        }
+    }
+#endif
+    /* v1 copy: pre-v1.2.1 nodes still learn the routes at notice level. */
     {
-        size_t len = PECS_D2D_HEADER_SIZE + f.payload_len;
+        uint8_t frame[PECS_D2D_HEADER_SIZE + PECS_ADVERT_HEADER_SIZE +
+                      PECS_ADVERT_ENTRY_SIZE * PECS_ADVERT_MAX_ENTRIES];
+        popopx_d2d_frame f;
+        size_t plen = PECS_ADVERT_HEADER_SIZE +
+                      (size_t)PECS_ADVERT_ENTRY_SIZE * (size_t)count;
 
+        memcpy(frame + PECS_D2D_HEADER_SIZE, payload, plen);
+        memset(&f, 0, sizeof(f));
+        f.type = PECS_FRAME_CONTROL;
+        f.ttl = PECS_MAX_TTL;
+        f.src = r->self_id;
+        f.dst = PECS_NODE_BROADCAST;
+        f.seq = r->adv_seq++;
+        f.payload_len = (uint16_t)plen;
+        if (popopx_d2d_header_write(frame, &f) != PECS_D2D_HEADER_SIZE)
+            return POPOPX_ERR_ARG;
         for (i = 0; i < PECS_MAX_LINKS; i++) {
             if (!r->links[i])
                 continue;
-            r->links[i](r->link_ctx[i], frame, len);
+            r->links[i](r->link_ctx[i], frame, PECS_D2D_HEADER_SIZE + plen);
         }
     }
     r->last_advert_ms = now_ms;

@@ -106,6 +106,25 @@
 #define PECS_ROUTE_ADVERTISE_MS 30000
 #endif
 
+/* Learned-route lifetime in milliseconds; popopx_router_tick() purges
+ * non-STATIC routes not refreshed within this window. 0 disables aging.
+ * Keep at least twice the advert interval so a lost advert does not
+ * expire a live path. */
+#ifndef PECS_ROUTE_ADVERTISE_LIFETIME_MS
+#define PECS_ROUTE_ADVERTISE_LIFETIME_MS 90000
+#endif
+
+/* Per-ingress-link advert rate limit: at most PECS_ADVERT_RATE_MAX adverts
+ * are accepted from one link per PECS_ADVERT_RATE_WINDOW_MS; the excess is
+ * dropped before signature verification. */
+#ifndef PECS_ADVERT_RATE_WINDOW_MS
+#define PECS_ADVERT_RATE_WINDOW_MS 1000
+#endif
+
+#ifndef PECS_ADVERT_RATE_MAX
+#define PECS_ADVERT_RATE_MAX 8
+#endif
+
 /* Sliding broadcast dedup table size (round-robin, linear scan). */
 #ifndef PECS_BCAST_DEDUP_SLOTS
 #define PECS_BCAST_DEDUP_SLOTS 16
