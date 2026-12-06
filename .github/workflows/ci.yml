@@ -169,7 +169,9 @@ jobs:
     needs: host
     runs-on: ubuntu-latest
     container:
-      image: zephyrprojectrtos/zephyr-build:latest
+      # v0.26.18 ships Zephyr SDK 0.16.9; Zephyr 3.7.1 requires 0.16.x
+      # (FindHostTools.cmake: 0.16...<0.17). latest carries SDK 1.x.
+      image: zephyrprojectrtos/zephyr-build:v0.26.18
       # The image defaults to a non-root user, which cannot write the
       # runner's file-command temp dir on the mounted volume.
       options: --user root
@@ -178,6 +180,9 @@ jobs:
       ZEPHYR_TAG: v3.7.1
       ZEPHYR_SHA: 9f824289b28d7aea2eee74f62787c385a5005453
       WORKSPACE: ${{ github.workspace }}/../zephyrproject
+      # The image registers the SDK only in /home/user/.cmake, but the
+      # runner HOME differs; point Zephyr at the installed SDK directly.
+      ZEPHYR_SDK_INSTALL_DIR: /opt/toolchains/zephyr-sdk-0.16.9
     steps:
       - uses: actions/checkout@v4
 

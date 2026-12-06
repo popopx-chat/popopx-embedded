@@ -48,7 +48,7 @@ add_executable(pecs_rp2040
 )
 
 target_include_directories(pecs_rp2040 PRIVATE ${PECS_ROOT}/include)
-target_link_libraries(pecs_rp2040 pico_stdlib hardware_uart hardware_gpio)
+target_link_libraries(pecs_rp2040 pico_stdlib pico_rand hardware_uart hardware_gpio)
 
 # Console on UART0, D2D bench link on UART1 (GP4 TX / GP5 RX).
 pico_enable_stdio_usb(pecs_rp2040 0)

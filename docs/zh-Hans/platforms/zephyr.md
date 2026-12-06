@@ -85,7 +85,8 @@ CRL 与 CRL epoch 因此只存在于 RAM：重启后全部重新生成。Zephyr 
 ## CI
 
 `zephyr-nrf52` 任务在 host 任务之后运行于
-`zephyrprojectrtos/zephyr-build:latest`，按标签 `v3.7.1`、提交
+`zephyrprojectrtos/zephyr-build:v0.26.18`（Zephyr SDK 0.16.9，即 Zephyr
+3.7.1 要求的 0.16.x 系列），按标签 `v3.7.1`、提交
 `9f824289b28d7aea2eee74f62787c385a5005453` 克隆 Zephyr（标签被移动时
 大声失败），缓存工作区，用 `west build ... --pristine` 构建示例，把
 `arm-zephyr-eabi-size` 输出到任务摘要，并上传 `zephyr.elf`、`zephyr.hex`

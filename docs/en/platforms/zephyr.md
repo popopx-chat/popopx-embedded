@@ -96,7 +96,8 @@ the identity, as `main.c` does.
 ## CI
 
 The `zephyr-nrf52` job runs after the host job in
-`zephyrprojectrtos/zephyr-build:latest`, clones Zephyr at tag `v3.7.1`
+`zephyrprojectrtos/zephyr-build:v0.26.18` (Zephyr SDK 0.16.9, the 0.16.x
+line that Zephyr 3.7.1 requires), clones Zephyr at tag `v3.7.1`
 pinned to commit `9f824289b28d7aea2eee74f62787c385a5005453` (failing
 loudly if the tag moved), caches the workspace, builds the example with
 `west build ... --pristine`, publishes `arm-zephyr-eabi-size` to the job
