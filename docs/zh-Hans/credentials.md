@@ -53,18 +53,56 @@ popopx_credential_issue(&issuer_id, &cred, buf, sizeof(buf), &len);
 
 ```c
 popopx_credential parsed;
-int rc = popopx_credential_verify(&parsed, buf, len, now_unix);
+int rc = popopx_credential_verify(&parsed, buf, len, anchor_pub, now_unix);
 ```
 
-`popopx_credential_verify()` 解码、检查 Ed25519 签名与有效期窗口。它
-**不**判断发行方是否可信 —— 那是应用策略，通常用固化授权公钥配合
-`popopx_ct_compare()` 完成。
+v1.1 的 `popopx_credential_verify()` 接收五个参数：解码、检查发行方是否
+等于 `trust_anchor`、验证 Ed25519 签名与有效期窗口。锚点**必须**提供：
+传 NULL 会被拒绝并返回 `POPOPX_ERR_ARG`，发行方不匹配返回
+`POPOPX_ERR_CREDENTIAL`。v1.1 中锚定不是可选项，调用方不能再把信任
+决策推迟。
+
+## 委托
+
+`popopx_credential_issue_delegated()` 基于父凭证签发子凭证，并在签发时
+强制衰减：
+
+- 签名者的公钥必须等于 `parent.subject`（否则
+  `POPOPX_ERR_CREDENTIAL`）；
+- `child.capabilities` 必须是父凭证能力的子集
+  （`POPOPX_ERR_CREDENTIAL`）；
+- 子凭证的有效期必须落在父凭证之内：`not_before` 不得更早，父凭证
+  过期时子凭证必须同时过期（`POPOPX_ERR_TIME`）。
+
+子凭证随后通过签名器 vtable 签名，与
+`popopx_credential_issue_signed()` 完全一致，因此父凭证私钥可以留在
+安全元件里（见[安全存储](secure-storage.md)）。子凭证就是一份普通凭证：
+父凭证的签名不会随线路携带，验证方信任它是因为其发行方就是锚点，而不是
+因为存在一条链。
+
+## 两层权限模型
+
+凭证上的能力位只是授权决策的一半。本地设备持有一份策略掩码
+（`popopx_config.policy_caps`，`0` 表示全部拒绝），生效能力是两者的
+交集：
+
+```c
+uint16_t effective = popopx_credential_effective_caps(&cred, policy_caps);
+int ok = popopx_credential_permits(&cred, PECS_CAP_MESSAGE, policy_caps);
+```
+
+`popopx_credential_has_cap()` 只测试凭证层；
+`popopx_credential_permits()` 仅在要求的每一位都通过本地掩码时返回 1。
+高层句柄使用的正是第二层：只有当凭证在 `policy_caps` 下允许
+`PECS_CAP_MESSAGE` 时，对端才能进入 `POPOPX_EVENT_PEER_UP`。
 
 ## 自签引导
 
 当 `issuer == subject` 且置位 `PECS_CRED_FLAG_SELF_ISSUED` 时，凭证在
 没有任何授权机构的情况下声明设备自身的能力。它适用于配对流程与台架
-测试；并不会让设备获得他人的信任。
+测试；并不会让设备获得他人的信任。在锚定校验下，自签凭证仅当发行方、
+主体与信任锚是同一把公钥时才会被接受 —— 仅限首次启动引导，除此之外
+没有别的含义。
 
 ## 生产签发
 

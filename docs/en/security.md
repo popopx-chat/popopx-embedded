@@ -13,6 +13,11 @@
   can drop frames but cannot read, redirect or alter them undetected.
 - **Firmware authenticity** — OTA envelopes are Ed25519-signed; devices pin
   the publisher key and enforce anti-rollback.
+- **Revocable authorization** — signed CRLs let an issuer retire a
+  credential before its validity window ends; see [Revocation](revocation.md).
+- **Key isolation** — signing can stay behind the signer vtable, so an
+  Ed25519 private key never has to enter the host address space; see
+  [Secure storage](secure-storage.md).
 
 ## Out of scope / non-goals
 
@@ -35,7 +40,7 @@
 | Passive radio observer | see metadata | decrypt payloads |
 | On-path relay | drop traffic | modify frames undetected |
 | Rogue device | present its own keys | forge the bind of another identity |
-| Stolen credential | assert granted caps until expiry | change its caps or subject |
+| Stolen credential | assert granted caps until expiry or revocation | change its caps or subject |
 | Extracted seed | impersonate the device | decrypt old sessions (ephemeral DH) |
 
 ## Implementation notes

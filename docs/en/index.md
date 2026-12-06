@@ -16,26 +16,47 @@ traffic:
   read, with header-bound AEAD and a sliding anti-replay window.
 - **Signed OTA** envelopes with publisher pinning and anti-rollback.
 - **Factory provisioning** bundles signed by a provisioning authority.
+- **v1.1:** a five-call pub/sub API, dynamic QR pairing, signed
+  revocation lists, and secure-element signing boundaries.
 
 ## Status
 
 | Item | State |
 |------|-------|
-| Version | 1.0.0 |
+| Version | 1.1.0 |
 | License | MIT |
-| Host CI | Release + ASan/UBSan CTest, constants check, packaging |
+| Host CI | Release + ASan/UBSan CTest (14 entries), constants check, docs parity, packaging |
 | ESP32 | ESP-IDF component (`popopx/pecs`) + ESP32-S3 thermostat firmware |
 | STM32 | F407 and H563 stand-alone CMSIS cross-builds |
+| Zephyr | nRF52840 DK UART bench example (Zephyr 3.7.1) |
+| RP2040 | Pico UART bench example (pico-sdk 2.1.0) |
 | Site | `https://embedded.popopx.chat` (canonical pages mirrored from `docs/`) |
 
 ## Start here
 
+- [Quickstart](quickstart.md) — the five-call high-level API in one page.
 - [Getting started](getting-started.md) — build, test, flash in ten minutes.
+- [Pairing](pairing.md) — the QR-sized offer/credential exchange and its
+  trust-anchor rules.
+- [Revocation](revocation.md) — signed CRLs with monotonic epochs.
+- [Secure storage](secure-storage.md) — the signer vtable and the
+  persistence adapter.
 - [Architecture](architecture.md) — how the pieces fit together.
 - [Security](security.md) — threat model and guarantees.
-- [ESP32 platform](platforms/esp32.md) / [STM32 platform](platforms/stm32.md) —
-  commercial integration packages.
-- The normative specification: [`../PECS-v1.0.md`](../PECS-v1.0.md).
+- [ESP32 platform](platforms/esp32.md) / [STM32 platform](platforms/stm32.md) /
+  [Zephyr platform](platforms/zephyr.md) / [RP2040 platform](platforms/rp2040.md) —
+  commercial integration packages and bench examples.
+- The normative specification [`../PECS-v1.0.md`](../PECS-v1.0.md) and its
+  v1.1 delta [`../PECS-v1.1.md`](../PECS-v1.1.md).
+
+## Constants registry
+
+`generated/pecs_constants.json` is the cross-language copy of every frozen
+wire number — header sizes, magics, capability bits, CRL and pairing
+layouts, limits and the SDK version. `scripts/gen_constants.py` generates
+it and cross-checks it against `include/popopx/pecs_config.h`; CI runs
+`python3 scripts/gen_constants.py --check` and fails on drift, so the C
+headers and the JSON cannot diverge silently.
 
 ## What PECS is not
 

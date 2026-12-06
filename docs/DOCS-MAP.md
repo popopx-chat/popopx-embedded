@@ -16,29 +16,35 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 |---------------------|---------------|----------|
 | `index.md` | `/en/` | `/zh-Hans/` |
 | `getting-started.md` | `/en/getting-started/` | `/zh-Hans/getting-started/` |
+| `quickstart.md` | `/en/quickstart/` | `/zh-Hans/quickstart/` |
 | `architecture.md` | `/en/architecture/` | `/zh-Hans/architecture/` |
 | `identity.md` | `/en/identity/` | `/zh-Hans/identity/` |
 | `credentials.md` | `/en/credentials/` | `/zh-Hans/credentials/` |
+| `pairing.md` | `/en/pairing/` | `/zh-Hans/pairing/` |
+| `revocation.md` | `/en/revocation/` | `/zh-Hans/revocation/` |
+| `secure-storage.md` | `/en/secure-storage/` | `/zh-Hans/secure-storage/` |
 | `sessions.md` | `/en/sessions/` | `/zh-Hans/sessions/` |
 | `d2d.md` | `/en/d2d/` | `/zh-Hans/d2d/` |
 | `ota.md` | `/en/ota/` | `/zh-Hans/ota/` |
 | `provisioning.md` | `/en/provisioning/` | `/zh-Hans/provisioning/` |
 | `platforms/esp32.md` | `/en/platforms/esp32/` | `/zh-Hans/platforms/esp32/` |
 | `platforms/stm32.md` | `/en/platforms/stm32/` | `/zh-Hans/platforms/stm32/` |
+| `platforms/zephyr.md` | `/en/platforms/zephyr/` | `/zh-Hans/platforms/zephyr/` |
+| `platforms/rp2040.md` | `/en/platforms/rp2040/` | `/zh-Hans/platforms/rp2040/` |
 | `api.md` | `/en/api/` | `/zh-Hans/api/` |
 | `security.md` | `/en/security/` | `/zh-Hans/security/` |
 | `release.md` | `/en/release/` | `/zh-Hans/release/` |
 | `changelog.md` | `/en/changelog/` | `/zh-Hans/changelog/` |
 
-The normative specification `docs/PECS-v1.0.md` is linked from the index
-page but is not part of the bilingual pair set.
+The normative specifications `docs/PECS-v1.0.md` and `docs/PECS-v1.1.md`
+are linked from the index page but are not part of the bilingual pair set.
 
 ## Parity gate
 
 `scripts/check-docs.sh` enforces:
 
 1. `docs/en/` and `docs/zh-Hans/` contain the identical set of `.md` files
-   (15 pages each today);
+   (21 pages each today);
 2. every page is non-empty;
 3. paired pages have the same number of Markdown headings (fenced code
    blocks excluded), so structure cannot drift silently;

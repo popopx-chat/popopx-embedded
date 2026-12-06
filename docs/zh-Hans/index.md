@@ -14,26 +14,44 @@ PECS 是 Popopx 设备到设备（D2D）通信背后的线路与信任标准：
   并带滑动防重放窗口。
 - **签名 OTA** 信封，含发布方公钥固化与防回滚。
 - **产线配对**：由授权机构签名的 PXPR 配置包。
+- **v1.1：** 五调用发布/订阅 API、动态二维码配对、签名撤销列表，
+  以及安全元件签名的边界设计。
 
 ## 状态
 
 | 项目 | 状态 |
 |------|------|
-| 版本 | 1.0.0 |
+| 版本 | 1.1.0 |
 | 许可证 | MIT |
-| 主机 CI | Release + ASan/UBSan CTest、常量校验、打包 |
+| 主机 CI | Release + ASan/UBSan CTest（14 项）、常量校验、文档一致性、打包 |
 | ESP32 | ESP-IDF 组件（`popopx/pecs`）+ ESP32-S3 温控固件 |
 | STM32 | F407 与 H563 独立 CMSIS 交叉构建 |
+| Zephyr | nRF52840 DK UART 台架示例（Zephyr 3.7.1） |
+| RP2040 | Pico UART 台架示例（pico-sdk 2.1.0） |
 | 站点 | `https://embedded.popopx.chat`（规范页面镜像自 `docs/`） |
 
 ## 从这里开始
 
+- [快速开始](quickstart.md) —— 一页看完全部五个调用的高层 API。
 - [快速上手](getting-started.md) —— 十分钟内完成构建、测试与烧录。
+- [配对](pairing.md) —— 二维码大小的 offer/凭证交换及其信任锚规则。
+- [撤销](revocation.md) —— 带单调 epoch 的签名 CRL。
+- [安全存储](secure-storage.md) —— 签名器 vtable 与持久化适配器。
 - [架构](architecture.md) —— 各模块如何拼合。
 - [安全](security.md) —— 威胁模型与安全保证。
-- [ESP32 平台](platforms/esp32.md) / [STM32 平台](platforms/stm32.md) ——
-  商业化接入包。
-- 规范正文：[`../PECS-v1.0.md`](../PECS-v1.0.md)。
+- [ESP32 平台](platforms/esp32.md) / [STM32 平台](platforms/stm32.md) /
+  [Zephyr 平台](platforms/zephyr.md) / [RP2040 平台](platforms/rp2040.md) ——
+  商业化接入包与台架示例。
+- 规范正文 [`../PECS-v1.0.md`](../PECS-v1.0.md) 及其 v1.1 增量
+  [`../PECS-v1.1.md`](../PECS-v1.1.md)。
+
+## 常量注册表
+
+`generated/pecs_constants.json` 是所有冻结线路数字的跨语言副本 —— 头部
+大小、magic、能力位、CRL 与配对布局、各类上限以及 SDK 版本。
+`scripts/gen_constants.py` 负责生成它，并与 `include/popopx/pecs_config.h`
+交叉校验；CI 运行 `python3 scripts/gen_constants.py --check`，一旦漂移
+即失败，因此 C 头文件与 JSON 不可能悄悄分叉。
 
 ## PECS 不是什么
 

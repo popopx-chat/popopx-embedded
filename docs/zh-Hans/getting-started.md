@@ -19,8 +19,9 @@ cmake --build build-san -j
 ```
 
 测试矩阵覆盖 RFC/FIPS 向量、固定的 Noise 会话记录、凭证与 D2D 线路格式、
-路由行为、三节点集成流程、OTA 负路径，以及 CLI 端到端冒烟
-（`cli_tools`）。
+路由行为、三节点集成流程、配对、撤销、安全存储、高层句柄、OTA 负路径，
+以及 CLI 端到端冒烟（`cli_tools`）。合计 13 个单元套件加 `cli_tools` =
+14 个 ctest 条目。
 
 ## 第一个程序
 
@@ -80,5 +81,5 @@ CMSIS 头文件。见 [STM32 平台](platforms/stm32.md)。
 
 ```sh
 sh scripts/package-release.sh
-# -> dist/pecs-sdk-1.0.0.tar.gz、.zip、SHA256SUMS、release-manifest.json
+# -> dist/pecs-sdk-1.1.0.tar.gz、.zip、SHA256SUMS、release-manifest.json
 ```

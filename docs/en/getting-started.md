@@ -19,8 +19,10 @@ cmake --build build-san -j
 ```
 
 The test matrix covers RFC/FIPS vectors, a pinned Noise transcript, credential
-and D2D wire layouts, router behavior, a three-node integration flow, OTA
-negative paths, and CLI end-to-end smoke (`cli_tools`).
+and D2D wire layouts, router behavior, a three-node integration flow,
+pairing, revocation, secure storage, the high-level handle, OTA negative
+paths, and CLI end-to-end smoke (`cli_tools`). That is 13 unit suites plus
+`cli_tools` = 14 ctest entries.
 
 ## First program
 
@@ -81,5 +83,5 @@ See [STM32 platform](platforms/stm32.md).
 
 ```sh
 sh scripts/package-release.sh
-# -> dist/pecs-sdk-1.0.0.tar.gz, .zip, SHA256SUMS, release-manifest.json
+# -> dist/pecs-sdk-1.1.0.tar.gz, .zip, SHA256SUMS, release-manifest.json
 ```

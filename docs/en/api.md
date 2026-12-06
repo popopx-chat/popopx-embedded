@@ -1,13 +1,42 @@
 # API reference
 
 All public headers live under `include/popopx/`. Include `popopx/pecs.h` for
-everything.
+the v1.0 protocol core, or `popopx/popopx.h` for the v1.1 high-level handle
+(it includes `pecs.h` and the new headers).
+
+## High-level API (`popopx.h`)
+
+```c
+int popopx_init(popopx *h, const popopx_config *cfg);
+int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
+                uint32_t timeout_ms);
+int popopx_connect(popopx *h, const uint8_t peer_pub[32],
+                   const uint8_t *cred_buf, size_t cred_len);
+int popopx_publish(popopx *h, const char *topic, const void *payload,
+                   size_t payload_len);
+int popopx_subscribe(popopx *h, const char *topic);
+int popopx_poll(popopx *h, popopx_event *ev);
+int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
+                             size_t len);
+void popopx_deinit(popopx *h);
+```
+
+The handle drives Noise handshakes, credential exchange, the two-layer
+permission model and topic pub/sub over frozen v1 data frames. Start with
+[Quickstart](quickstart.md); the v1.1 subsystems have their own pages:
+
+- [Pairing](pairing.md) — `pecs_pairing.h`: offers, URIs, bearer contract.
+- [Revocation](revocation.md) — `pecs_revocation.h`: signed CRLs.
+- [Secure storage](secure-storage.md) — `secure_storage.h` (signer vtable)
+  and `storage.h` (persistence adapter, `popopx_memstore`).
+- `transport.h` — the one-function transport adapter plus the documented
+  BLE GATT adapter contract.
 
 ## Configuration (`pecs_config.h`)
 
 | macro | default | meaning |
 |-------|---------|---------|
-| `PECS_VERSION_STRING` | `"1.0.0"` | SDK version |
+| `PECS_VERSION_STRING` | `"1.1.0"` | SDK version |
 | `PECS_MAX_FRAME_SIZE` | 1024 | whole D2D frame bound |
 | `PECS_D2D_HEADER_SIZE` | 34 | frame header |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |
@@ -17,8 +46,13 @@ everything.
 | `PECS_MAX_TTL` | 16 | recommended TTL ceiling |
 | `PECS_NOISE_MAX_HS_PAYLOAD` | 256 | payload per handshake message |
 | `PECS_CRED_MAX_SIZE` | 193 | credential wire bound |
+| `PECS_MAX_PEERS` | 4 | high-level peer slots |
+| `PECS_TOPIC_MAX` | 32 | application topic length limit |
+| `PECS_CRL_MAX_ENTRIES` | 16 | entries per revocation list |
 
 Compile-time only; there is no runtime configuration and no allocation.
+The frozen wire numbers are also exported in `generated/pecs_constants.json`
+and cross-checked by `scripts/gen_constants.py --check` in CI.
 
 ## PAL (`pecs_pal.h`)
 
@@ -32,7 +66,7 @@ const popopx_pal *popopx_pal_zephyr(void);
 ```
 
 The bare-metal PAL is wired with `popopx_pal_baremetal_set_entropy()` and
-`popopx_pal_baremetal_set_time()` (see the ESP32 example).
+`popopx_pal_baremetal_set_time()` (see the ESP32 and RP2040 examples).
 
 ## Identity (`pecs_identity.h`)
 
@@ -60,10 +94,25 @@ int popopx_credential_decode(popopx_credential *c, const uint8_t *buf,
 int popopx_credential_issue(const popopx_identity *issuer,
                             popopx_credential *c, uint8_t *out, size_t cap,
                             size_t *out_len);
+int popopx_credential_issue_signed(const popopx_signer *signer,
+                                   popopx_credential *c, uint8_t *out,
+                                   size_t cap, size_t *out_len);
+int popopx_credential_issue_delegated(const popopx_signer *signer,
+                                      const popopx_credential *parent,
+                                      popopx_credential *child, uint8_t *out,
+                                      size_t cap, size_t *out_len);
 int popopx_credential_verify(popopx_credential *c, const uint8_t *buf,
-                             size_t len, int64_t now_s);
+                             size_t len, const uint8_t trust_anchor[32],
+                             int64_t now_s);
 int popopx_credential_has_cap(const popopx_credential *c, uint16_t cap);
+uint16_t popopx_credential_effective_caps(const popopx_credential *c,
+                                          uint16_t local_policy);
+int popopx_credential_permits(const popopx_credential *c, uint16_t required,
+                              uint16_t local_policy);
 ```
+
+Verification is anchored in v1.1: `trust_anchor` must be non-NULL and the
+credential issuer must equal it. See [Credentials](credentials.md).
 
 ## Sessions (`pecs_session.h`)
 

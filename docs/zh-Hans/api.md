@@ -1,12 +1,42 @@
 # API 参考
 
-所有公共头文件位于 `include/popopx/`。引入 `popopx/pecs.h` 即可包含全部。
+所有公共头文件位于 `include/popopx/`。引入 `popopx/pecs.h` 可使用
+v1.0 协议核心；引入 `popopx/popopx.h` 可使用 v1.1 高层句柄
+（它会包含 `pecs.h` 以及新增头文件）。
+
+## 高层 API（`popopx.h`）
+
+```c
+int popopx_init(popopx *h, const popopx_config *cfg);
+int popopx_pair(popopx *h, const popopx_pair_bearer *bearer,
+                uint32_t timeout_ms);
+int popopx_connect(popopx *h, const uint8_t peer_pub[32],
+                   const uint8_t *cred_buf, size_t cred_len);
+int popopx_publish(popopx *h, const char *topic, const void *payload,
+                   size_t payload_len);
+int popopx_subscribe(popopx *h, const char *topic);
+int popopx_poll(popopx *h, popopx_event *ev);
+int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
+                             size_t len);
+void popopx_deinit(popopx *h);
+```
+
+该句柄在冻结的 v1 数据帧之上驱动 Noise 握手、凭证交换、两层权限模型与
+主题发布/订阅。请从[快速开始](quickstart.md)入手；v1.1 各子系统有独立
+页面：
+
+- [配对](pairing.md) —— `pecs_pairing.h`：offer、URI 与承载契约。
+- [撤销](revocation.md) —— `pecs_revocation.h`：签名 CRL。
+- [安全存储](secure-storage.md) —— `secure_storage.h`（签名器 vtable）
+  与 `storage.h`（持久化适配器、`popopx_memstore`）。
+- `transport.h` —— 单函数传输适配器，以及记录在案的 BLE GATT 适配器
+  契约。
 
 ## 配置（`pecs_config.h`）
 
 | 宏 | 默认值 | 含义 |
 |----|--------|------|
-| `PECS_VERSION_STRING` | `"1.0.0"` | SDK 版本 |
+| `PECS_VERSION_STRING` | `"1.1.0"` | SDK 版本 |
 | `PECS_MAX_FRAME_SIZE` | 1024 | 整个 D2D 帧上限 |
 | `PECS_D2D_HEADER_SIZE` | 34 | 帧头部 |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |
@@ -16,8 +46,13 @@
 | `PECS_MAX_TTL` | 16 | 推荐 TTL 上限 |
 | `PECS_NOISE_MAX_HS_PAYLOAD` | 256 | 每条握手消息的载荷上限 |
 | `PECS_CRED_MAX_SIZE` | 193 | 凭证线路格式上限 |
+| `PECS_MAX_PEERS` | 4 | 高层对端槽数 |
+| `PECS_TOPIC_MAX` | 32 | 应用主题长度上限 |
+| `PECS_CRL_MAX_ENTRIES` | 16 | 每份撤销列表的条目数 |
 
-仅编译期生效；没有运行时配置，也没有内存分配。
+仅编译期生效；没有运行时配置，也没有内存分配。冻结的线路数字同时导出
+到 `generated/pecs_constants.json`，并由 CI 中的
+`scripts/gen_constants.py --check` 交叉校验。
 
 ## PAL（`pecs_pal.h`）
 
@@ -31,7 +66,7 @@ const popopx_pal *popopx_pal_zephyr(void);
 ```
 
 裸机 PAL 需要用 `popopx_pal_baremetal_set_entropy()` 与
-`popopx_pal_baremetal_set_time()` 接线（参见 ESP32 示例）。
+`popopx_pal_baremetal_set_time()` 接线（参见 ESP32 与 RP2040 示例）。
 
 ## 身份（`pecs_identity.h`）
 
@@ -59,10 +94,25 @@ int popopx_credential_decode(popopx_credential *c, const uint8_t *buf,
 int popopx_credential_issue(const popopx_identity *issuer,
                             popopx_credential *c, uint8_t *out, size_t cap,
                             size_t *out_len);
+int popopx_credential_issue_signed(const popopx_signer *signer,
+                                   popopx_credential *c, uint8_t *out,
+                                   size_t cap, size_t *out_len);
+int popopx_credential_issue_delegated(const popopx_signer *signer,
+                                      const popopx_credential *parent,
+                                      popopx_credential *child, uint8_t *out,
+                                      size_t cap, size_t *out_len);
 int popopx_credential_verify(popopx_credential *c, const uint8_t *buf,
-                             size_t len, int64_t now_s);
+                             size_t len, const uint8_t trust_anchor[32],
+                             int64_t now_s);
 int popopx_credential_has_cap(const popopx_credential *c, uint16_t cap);
+uint16_t popopx_credential_effective_caps(const popopx_credential *c,
+                                          uint16_t local_policy);
+int popopx_credential_permits(const popopx_credential *c, uint16_t required,
+                              uint16_t local_policy);
 ```
+
+v1.1 的校验改为锚定式：`trust_anchor` 必须非 NULL，且凭证发行方必须等于
+它。详见[凭证](credentials.md)。
 
 ## 会话（`pecs_session.h`）
 

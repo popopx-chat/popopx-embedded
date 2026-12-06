@@ -6,7 +6,7 @@ The SDK follows semantic versioning. The version is defined once in
 `include/popopx/pecs_config.h`:
 
 ```c
-#define PECS_VERSION_STRING "1.0.0"
+#define PECS_VERSION_STRING "1.1.0"
 ```
 
 The ESP-IDF component declares the same version in `idf_component.yml`.
@@ -22,7 +22,8 @@ The script:
 1. configures and builds a Release tree (`build-release/`);
 2. runs the full CTest suite;
 3. stages the SDK (`dist/pecs-sdk-<version>/`) with headers, core, PALs,
-   ports, examples, tools, tests, docs and built libraries/binaries;
+   ports, examples, tools, tests, docs, `generated/` and built
+   libraries/binaries;
 4. writes a reproducible `SHA256SUMS` manifest over every staged file;
 5. creates `pecs-sdk-<version>.tar.gz` and `.zip`;
 6. writes `release-manifest.json` (version, commit, timestamp, test status,
@@ -50,7 +51,12 @@ Every push to `main` and every pull request runs:
 2. **esp32s3** — real `idf.py build` inside `espressif/idf:release-v5.4`,
    `idf.py size` to the job summary, firmware artifacts;
 3. **stm32** — `gcc-arm-none-eabi` cross-builds for F407 and H563 from
-   pinned CMSIS, Flash/RAM report, ELF/HEX/BIN artifacts.
+   pinned CMSIS, Flash/RAM report, ELF/HEX/BIN artifacts;
+4. **zephyr-nrf52** — real `west build` of `examples/zephyr_nrf52` for the
+   nRF52840 DK against Zephyr v3.7.1 (pinned commit), `.elf`/`.hex`/`.map`
+   artifacts;
+5. **rp2040** — `arm-none-eabi` build of `examples/rp2040` against pico-sdk
+   2.1.0 (pinned commit), Flash/RAM report, ELF artifact.
 
 A release tag must be created from a commit whose CI run is fully green.
 
@@ -62,3 +68,5 @@ A release tag must be created from a commit whose CI run is fully green.
 | ESP-IDF | >= 5.1 (CI: release-v5.4) |
 | ARM toolchain | `arm-none-eabi-gcc` with newlib nano |
 | CMSIS | pinned by `scripts/fetch-cmsis.sh` |
+| Zephyr | v3.7.1 (pinned commit in CI) |
+| pico-sdk | 2.1.0 (pinned commit in CI) |
