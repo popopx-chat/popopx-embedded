@@ -168,31 +168,52 @@ static void on_established(popopx *h, popopx_peer_slot *slot)
     maybe_activate(h, slot);
 }
 
-static int authz_check(const popopx *h, const uint8_t *cred_buf,
-                       size_t cred_len, const uint8_t expected_subject[32])
+int popopx_authorization_check_chain(popopx *h, const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32])
 {
-    popopx_credential cred;
-    int64_t now;
+    popopx_credential leaf, link;
+    popopx_time_info ti;
+    size_t i;
     int rc;
 
-    if (!h->have_anchor)
+    if (!h || !creds || !lens || !expected_subject || count == 0 ||
+        count > PECS_CRED_MAX_CHAIN)
+        return POPOPX_ERR_ARG;
+    if (!h->have_anchor) {
+        h->stat_authz_denied++;
         return POPOPX_ERR_CREDENTIAL;
-    now = now_of(h);
-    rc = popopx_credential_verify(&cred, cred_buf, cred_len, h->anchor, now);
-    if (rc != POPOPX_OK)
-        return rc == POPOPX_ERR_TIME ? POPOPX_ERR_TIME
-                                     : POPOPX_ERR_CREDENTIAL;
-    if (!popopx_ct_compare(cred.subject, expected_subject,
-                           PECS_ED25519_PUB_LEN))
+    }
+    ti.now_s = now_of(h);
+    ti.trust = ti.now_s != 0 ? POPOPX_TIME_WALL : POPOPX_TIME_UNTRUSTED;
+    rc = popopx_credential_verify_chain(&leaf, creds, lens, count, h->anchor,
+                                        &ti);
+    if (rc == POPOPX_ERR_ARG)
+        return rc;
+    if (rc == POPOPX_ERR_TIME) {
+        h->stat_authz_denied++;
+        return rc;
+    }
+    if (rc != POPOPX_OK) {
+        h->stat_authz_denied++;
         return POPOPX_ERR_CREDENTIAL;
-    /* No wall clock: a windowed credential cannot be validated, and
-     * treating now_s==0 as "no window" would silently extend it. */
-    if (now == 0 && (cred.not_before != 0 || cred.not_after != 0))
-        return POPOPX_ERR_TIME;
-    if (h->crl_valid) {
-        if (popopx_crl_contains(&h->crl, &cred))
+    }
+    if (!popopx_ct_compare(leaf.subject, expected_subject,
+                           PECS_ED25519_PUB_LEN)) {
+        h->stat_authz_denied++;
+        return POPOPX_ERR_CREDENTIAL;
+    }
+    /* Revocation is checked per link: a revoked intermediate key must not
+     * be able to vouch for a clean leaf. */
+    for (i = 0; i < count; i++) {
+        if (popopx_credential_decode(&link, creds[i], lens[i]) != POPOPX_OK ||
+            (h->crl_valid && popopx_crl_contains(&h->crl, &link))) {
+            h->stat_authz_denied++;
             return POPOPX_ERR_CREDENTIAL;
-    } else if (h->fail_closed) {
+        }
+    }
+    if (!h->crl_valid && h->fail_closed) {
+        h->stat_authz_denied++;
         return POPOPX_ERR_NOTFOUND;
     }
     return POPOPX_OK;
@@ -202,14 +223,13 @@ int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
                                size_t cred_len,
                                const uint8_t expected_subject[32])
 {
-    int rc;
+    const uint8_t *chain[1];
 
     if (!h || !cred_buf || !expected_subject)
         return POPOPX_ERR_ARG;
-    rc = authz_check(h, cred_buf, cred_len, expected_subject);
-    if (rc != POPOPX_OK)
-        h->stat_authz_denied++;
-    return rc;
+    chain[0] = cred_buf;
+    return popopx_authorization_check_chain(h, chain, &cred_len, 1,
+                                            expected_subject);
 }
 
 static int verify_peer_cred(popopx *h, popopx_peer_slot *slot,

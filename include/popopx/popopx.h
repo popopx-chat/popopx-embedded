@@ -210,10 +210,24 @@ int popopx_rekey(popopx *h);
  * fail-open on CRL availability only — revocation of a known subject is
  * always denied. Returns POPOPX_OK, POPOPX_ERR_CREDENTIAL (verify,
  * subject mismatch or revoked serial), POPOPX_ERR_TIME, or
- * POPOPX_ERR_NOTFOUND. */
+ * POPOPX_ERR_NOTFOUND. Equivalent to popopx_authorization_check_chain()
+ * with depth 1. */
 int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
                                size_t cred_len,
                                const uint8_t expected_subject[32]);
+
+/* Delegation-aware authorization gate. creds[] is a root-first chain of
+ * 1..PECS_CRED_MAX_CHAIN credentials: creds[0] is signed by the pinned
+ * anchor and creds[i>0] by creds[i-1].subject. Every link must attenuate
+ * (capability subset, validity window nesting) exactly as issuance
+ * enforces, the leaf must bind to expected_subject, and every link is
+ * checked against the loaded CRL - revocation of an intermediate key
+ * denies the whole chain. Same time-trust and CRL fail-open/fail-closed
+ * rules as popopx_authorization_check(); every refusal except
+ * POPOPX_ERR_ARG bumps authz_denied. */
+int popopx_authorization_check_chain(popopx *h, const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32]);
 
 /* Runtime counters. events_dropped counts pending-queue overflows (the
  * newest event is dropped); authz_denied counts authorization_check

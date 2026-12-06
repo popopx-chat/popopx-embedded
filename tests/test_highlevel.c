@@ -860,6 +860,271 @@ static void test_time_trust(const popopx_identity *phone)
     popopx_deinit(&w.h);
 }
 
+/* Issue a delegation link through the raw issue path (no attenuation
+ * enforcement), so the gate itself is exercised with overreaching
+ * credentials as well as well-formed ones. */
+static void make_link(const popopx_identity *issuer,
+                      const popopx_identity *subject, uint16_t caps,
+                      int64_t not_before, int64_t not_after, uint64_t serial,
+                      uint8_t *buf, size_t cap, size_t *len)
+{
+    popopx_credential cred;
+
+    memset(&cred, 0, sizeof(cred));
+    memcpy(cred.subject, subject->pub, 32);
+    cred.capabilities = caps;
+    cred.serial = serial;
+    cred.not_before = not_before;
+    cred.not_after = not_after;
+    cred.label_len = 4;
+    memcpy(cred.label, "link", 4);
+    CHECK_INT(popopx_credential_issue(issuer, &cred, buf, cap, len),
+              POPOPX_OK);
+}
+
+static void test_authz_chain(const popopx_identity *phone)
+{
+    static frame_q qa;
+    node_fix n, f;
+    popopx_identity mid, mid2, leaf, other;
+    popopx_signer mid_signer, phone_signer;
+    uint8_t c0[PECS_CRED_MAX_SIZE], c0b[PECS_CRED_MAX_SIZE];
+    uint8_t c1[PECS_CRED_MAX_SIZE], c1b[PECS_CRED_MAX_SIZE];
+    uint8_t c1x[PECS_CRED_MAX_SIZE], c2[PECS_CRED_MAX_SIZE];
+    uint8_t w0[PECS_CRED_MAX_SIZE], w1[PECS_CRED_MAX_SIZE];
+    uint8_t w1nb[PECS_CRED_MAX_SIZE], w1wide[PECS_CRED_MAX_SIZE];
+    size_t c0_len = 0, c0b_len = 0, c1_len = 0, c1b_len = 0, c1x_len = 0;
+    size_t c2_len = 0, w0_len = 0, w1_len = 0, w1nb_len = 0;
+    size_t w1wide_len = 0;
+    const uint8_t *chain1[1], *chain2[2], *chain3[3], *swap[2], *skip[2];
+    size_t lens1[1], lens2[2], lens3[3], swap_len[2], skip_len[2];
+    popopx_config cfg;
+    popopx_stats_snapshot st0, st1;
+    popopx_crl crl;
+    uint8_t crl_buf[PECS_CRL_MAX_SIZE];
+    size_t crl_len = 0;
+    uint64_t wall = 1000;
+
+    q_reset(&qa);
+    node_prepare(&n, 0x20, &qa);
+    node_start(&n, phone);
+    make_identity(&mid, 0x80);
+    make_identity(&mid2, 0xa0);
+    make_identity(&leaf, 0xc0);
+    make_identity(&other, 0xe0);
+    popopx_signer_software(&mid_signer, &mid);
+    popopx_signer_software(&phone_signer, phone);
+
+    /* phone -> mid (M|R) -> mid2 (M|R) -> leaf (M). */
+    make_link(phone, &mid, PECS_CAP_MESSAGE | PECS_CAP_ROUTE, 0, 0, 1, c0,
+              sizeof(c0), &c0_len);
+    make_link(&mid, &mid2, PECS_CAP_MESSAGE | PECS_CAP_ROUTE, 0, 0, 2, c1,
+              sizeof(c1), &c1_len);
+    make_link(&mid2, &leaf, PECS_CAP_MESSAGE, 0, 0, 3, c2, sizeof(c2),
+              &c2_len);
+
+    chain1[0] = c0;
+    lens1[0] = c0_len;
+    chain2[0] = c0;
+    chain2[1] = c1;
+    lens2[0] = c0_len;
+    lens2[1] = c1_len;
+    chain3[0] = c0;
+    chain3[1] = c1;
+    chain3[2] = c2;
+    lens3[0] = c0_len;
+    lens3[1] = c1_len;
+    lens3[2] = c2_len;
+
+    /* Depth 1, 2 and 3 all authorize; the single-credential result matches
+     * the classic gate. */
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain1, lens1, 1,
+                                               mid.pub),
+              POPOPX_OK);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain2, lens2, 2,
+                                               mid2.pub),
+              POPOPX_OK);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain3, lens3, 3,
+                                               leaf.pub),
+              POPOPX_OK);
+    CHECK_INT(popopx_authorization_check(&n.h, c0, c0_len, mid.pub),
+              POPOPX_OK);
+
+    /* Leaf binding, link order and skipped links are all refusals. */
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain3, lens3, 3,
+                                               other.pub),
+              POPOPX_ERR_CREDENTIAL);
+    swap[0] = c1;
+    swap[1] = c0;
+    swap_len[0] = c1_len;
+    swap_len[1] = c0_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, swap, swap_len, 2,
+                                               mid.pub),
+              POPOPX_ERR_CREDENTIAL);
+    skip[0] = c0;
+    skip[1] = c2;
+    skip_len[0] = c0_len;
+    skip_len[1] = c2_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, skip, skip_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_CREDENTIAL);
+
+    /* Capability escalation is refused even with a valid signature. */
+    make_link(&mid, &mid2, PECS_CAP_MESSAGE | PECS_CAP_ROUTE | PECS_CAP_PAIR,
+              0, 0, 4, c1b, sizeof(c1b), &c1b_len);
+    skip[1] = c1b;
+    skip_len[1] = c1b_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, skip, skip_len, 2,
+                                               mid2.pub),
+              POPOPX_ERR_CREDENTIAL);
+
+    /* Argument guards never count as denials. */
+    CHECK_INT(popopx_stats(&n.h, &st0), POPOPX_OK);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain2, lens2, 0,
+                                               mid2.pub),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain2, lens2,
+                                               PECS_CRED_MAX_CHAIN + 1,
+                                               mid2.pub),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, NULL, lens2, 1,
+                                               mid2.pub),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain2, NULL, 1,
+                                               mid2.pub),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain2, lens2, 1,
+                                               NULL),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_authorization_check_chain(NULL, chain2, lens2, 1,
+                                               mid2.pub),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_stats(&n.h, &st1), POPOPX_OK);
+    CHECK_INT(st1.authz_denied, st0.authz_denied);
+
+    /* Every refusal bumps the counter exactly once. */
+    CHECK_INT(popopx_stats(&n.h, &st0), POPOPX_OK);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, chain3, lens3, 3,
+                                               other.pub),
+              POPOPX_ERR_CREDENTIAL);
+    CHECK_INT(popopx_stats(&n.h, &st1), POPOPX_OK);
+    CHECK_INT(st1.authz_denied, st0.authz_denied + 1);
+
+    /* A node without an anchor refuses every chain. */
+    node_prepare(&f, 0x70, &qa);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &f.id;
+    cfg.transport = &f.tx;
+    cfg.storage = &f.storage;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    CHECK_INT(popopx_init(&f.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_authorization_check_chain(&f.h, chain2, lens2, 2,
+                                               mid2.pub),
+              POPOPX_ERR_CREDENTIAL);
+
+    /* fail_closed without a loaded CRL is NOTFOUND, for chains and for the
+     * single-credential wrapper alike. */
+    node_prepare(&f, 0xb0, &qa);
+    node_start(&f, phone);
+    f.h.fail_closed = 1;
+    CHECK_INT(popopx_authorization_check_chain(&f.h, chain2, lens2, 2,
+                                               mid2.pub),
+              POPOPX_ERR_NOTFOUND);
+    CHECK_INT(popopx_authorization_check(&f.h, c0, c0_len, mid.pub),
+              POPOPX_ERR_NOTFOUND);
+    popopx_deinit(&f.h);
+
+    /* Revoking the intermediate key denies the chain even though the leaf
+     * is clean; a clean chain through another issuer still passes. */
+    node_prepare(&f, 0x60, &qa);
+    memset(&crl, 0, sizeof(crl));
+    crl.epoch = 7;
+    crl.count = 1;
+    memcpy(crl.entries[0].subject, mid.pub, 32);
+    crl.entries[0].serial = 0;
+    CHECK_INT(popopx_crl_sign(&crl, &phone_signer, crl_buf, sizeof(crl_buf),
+                              &crl_len),
+              POPOPX_OK);
+    CHECK_INT(popopx_crl_store(&f.storage, phone->pub, crl_buf, crl_len, 0),
+              POPOPX_OK);
+    node_start(&f, phone);
+    CHECK_INT(f.h.crl_valid, 1);
+    CHECK_INT(popopx_authorization_check_chain(&f.h, chain2, lens2, 2,
+                                               mid2.pub),
+              POPOPX_ERR_CREDENTIAL);
+    make_link(phone, &other, PECS_CAP_MESSAGE, 0, 0, 20, c0b, sizeof(c0b),
+              &c0b_len);
+    make_link(&other, &mid2, PECS_CAP_MESSAGE, 0, 0, 21, c1x, sizeof(c1x),
+              &c1x_len);
+    swap[0] = c0b;
+    swap[1] = c1x;
+    swap_len[0] = c0b_len;
+    swap_len[1] = c1x_len;
+    CHECK_INT(popopx_authorization_check_chain(&f.h, swap, swap_len, 2,
+                                               mid2.pub),
+              POPOPX_OK);
+    popopx_deinit(&f.h);
+
+    /* Window nesting on a wall-clock node: narrower passes, expanded or
+     * shifted windows and an expired parent are TIME denials. */
+    node_prepare(&n, 0x20, &qa);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &n.id;
+    cfg.transport = &n.tx;
+    cfg.storage = &n.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    cfg.time = hl_time_now;
+    cfg.time_ctx = &wall;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_OK);
+    make_link(phone, &mid, PECS_CAP_MESSAGE, 500, 2000, 30, w0, sizeof(w0),
+              &w0_len);
+    make_link(&mid, &leaf, PECS_CAP_MESSAGE, 600, 1900, 31, w1, sizeof(w1),
+              &w1_len);
+    make_link(&mid, &leaf, PECS_CAP_MESSAGE, 400, 1900, 32, w1nb,
+              sizeof(w1nb), &w1nb_len);
+    make_link(&mid, &leaf, PECS_CAP_MESSAGE, 600, 2500, 33, w1wide,
+              sizeof(w1wide), &w1wide_len);
+    swap[0] = w0;
+    swap[1] = w1;
+    swap_len[0] = w0_len;
+    swap_len[1] = w1_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, swap, swap_len, 2,
+                                               leaf.pub),
+              POPOPX_OK);
+    skip[0] = w0;
+    skip[1] = w1nb;
+    skip_len[0] = w0_len;
+    skip_len[1] = w1nb_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, skip, skip_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_TIME);
+    skip[1] = w1wide;
+    skip_len[1] = w1wide_len;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, skip, skip_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_TIME);
+    wall = 3000;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, swap, swap_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_TIME);
+    wall = 400;
+    CHECK_INT(popopx_authorization_check_chain(&n.h, swap, swap_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_TIME);
+    popopx_deinit(&n.h);
+
+    /* Without a wall clock any windowed link (root included) is TIME. */
+    node_prepare(&n, 0x20, &qa);
+    node_start(&n, phone);
+    CHECK_INT(popopx_authorization_check_chain(&n.h, swap, swap_len, 2,
+                                               leaf.pub),
+              POPOPX_ERR_TIME);
+    CHECK_INT(popopx_authorization_check(&n.h, w0, w0_len, mid.pub),
+              POPOPX_ERR_TIME);
+    popopx_deinit(&n.h);
+}
+
 static void test_provider_binding(const popopx_identity *phone)
 {
     static frame_q qa;
@@ -971,6 +1236,7 @@ int main(void)
     test_gate_and_stats(&phone);
     test_signer_binding(&phone);
     test_time_trust(&phone);
+    test_authz_chain(&phone);
     test_provider_binding(&phone);
     test_provider_peer_up(&phone);
 
