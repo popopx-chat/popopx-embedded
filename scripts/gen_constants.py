@@ -610,6 +610,7 @@ def constants_doc():
             "replay_window": 64,
             "max_ttl": 16,
             "max_peers": 4,
+            "rx_queue_bytes": 8192,
         },
     }
 
@@ -651,6 +652,7 @@ def constants_consistency():
         "PECS_MAX_LINKS": doc["limits"]["max_links"],
         "PECS_REPLAY_WINDOW": doc["limits"]["replay_window"],
         "PECS_MAX_TTL": doc["limits"]["max_ttl"],
+        "PECS_RX_QUEUE_BYTES": doc["limits"]["rx_queue_bytes"],
         "PECS_ROUTE_ADVERTISE_MS": doc["router"]["advertise_interval_ms"],
         "PECS_ROUTE_ADVERTISE_LIFETIME_MS": doc["router"][
             "advertise_lifetime_ms"],

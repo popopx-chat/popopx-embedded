@@ -6,11 +6,13 @@
         "minimal": 269646,
         "recommended": 274986
       },
+      "label": "ESP32-S3",
       "ram": {
         "full": 79525,
         "minimal": 73018,
         "recommended": 74464
-      }
+      },
+      "toolchain": "ESP-IDF"
     },
     "nrf52840": {
       "flash": {
@@ -18,11 +20,13 @@
         "minimal": 46780,
         "recommended": 47706
       },
+      "label": "nRF52840",
       "ram": {
         "full": 47308,
         "minimal": 43438,
         "recommended": 44298
-      }
+      },
+      "toolchain": "Zephyr"
     },
     "rp2040": {
       "flash": {
@@ -30,11 +34,13 @@
         "minimal": 91304,
         "recommended": 93112
       },
+      "label": "RP2040",
       "ram": {
         "full": 34756,
         "minimal": 31912,
         "recommended": 32544
-      }
+      },
+      "toolchain": "Pico SDK"
     },
     "stm32f407": {
       "flash": {
@@ -42,11 +48,13 @@
         "minimal": 17643,
         "recommended": 17993
       },
+      "label": "STM32F407",
       "ram": {
         "full": 2284,
         "minimal": 2097,
         "recommended": 2139
-      }
+      },
+      "toolchain": "CMSIS"
     },
     "stm32h563": {
       "flash": {
@@ -54,12 +62,19 @@
         "minimal": 17554,
         "recommended": 17902
       },
+      "label": "STM32H563",
       "ram": {
         "full": 2284,
         "minimal": 2097,
         "recommended": 2139
-      }
+      },
+      "toolchain": "CMSIS"
     }
+  },
+  "ci": {
+    "budget_run": 47720704686,
+    "coverage_floor_pct": 88,
+    "measured_sdk_commit": "28366e4"
   },
   "product": {
     "license": {
@@ -67,10 +82,50 @@
       "name": "MIT License",
       "spdx": "MIT"
     },
+    "license_url": "https://github.com/popopx-chat/popopx-embedded/blob/main/LICENSE",
     "name": "PECS",
+    "previous_version": "1.2.0",
+    "repository": "https://github.com/popopx-chat/popopx-embedded",
     "version": "1.2.1"
   },
+  "release": {
+    "commit": "28366e4",
+    "from": "1.2.0",
+    "highlights_en": [
+      "Pairing replay persistence: accepted offers are recorded in a 4-slot CRC-protected ring under PECS_STORE_KEY_PAIR_USED before a pairing is reported; a failed write fails the pairing and popopx_pair_used_reset() clears the ring.",
+      "Identity-provider ABI 2: public_key, sign and an X25519 dh hook let a secure element run the Noise static step; the provider proof is self-verified and bound with POPOPX_ERR_BINDING.",
+      "CRL two-slot atomicity: crl_a / crl_b plus the crl_commit marker; a strictly newer epoch is required, a torn slot or marker is POPOPX_ERR_CORRUPT, and a one-time migration imports the v1.1 crl / crl_epoch pair.",
+      "Authorization chain gate: popopx_authorization_check_chain() re-verifies every delegation link against the anchor and consults the CRL per link at decision time; each refusal counts in authz_denied.",
+      "Signed v2 route adverts: POPOPX-PECS-ADVERT-v2 with issuer pinning, 8 adverts per second per link, 90 s route aging and new router counters.",
+      "Concurrency contract, three size tiers and fault-injection tests; every wire format is unchanged from v1.2."
+    ],
+    "highlights_zh": [
+      "\u914d\u5bf9\u91cd\u653e\u6301\u4e45\u5316\uff1a\u5df2\u63a5\u53d7\u7684 offer \u5728\u62a5\u544a\u914d\u5bf9\u6210\u529f\u524d\u5199\u5165 PECS_STORE_KEY_PAIR_USED \u4e0b\u7684 4 \u69fd CRC \u4fdd\u62a4\u73af\uff1b\u5199\u5165\u5931\u8d25\u5219\u914d\u5bf9\u5931\u8d25\uff0cpopopx_pair_used_reset() \u53ef\u6e05\u7a7a\u3002",
+      "\u8eab\u4efd\u63d0\u4f9b\u8005 ABI 2\uff1apublic_key\u3001sign \u4e0e X25519 dh \u94a9\u5b50\u8ba9\u5b89\u5168\u5143\u4ef6\u76f4\u63a5\u6267\u884c Noise \u9759\u6001\u6b65\u9aa4\uff1b\u63d0\u4f9b\u8005\u8bc1\u660e\u81ea\u6821\u9a8c\u5e76\u4ee5 POPOPX_ERR_BINDING \u7ed1\u5b9a\u3002",
+      "CRL \u53cc\u69fd\u539f\u5b50\u6027\uff1acrl_a / crl_b \u52a0 crl_commit \u6807\u8bb0\uff1b\u8981\u6c42 epoch \u4e25\u683c\u66f4\u65b0\uff0c\u6495\u88c2\u69fd\u6216\u6807\u8bb0\u8fd4\u56de POPOPX_ERR_CORRUPT\uff0c\u5e76\u4e00\u6b21\u6027\u8fc1\u79fb v1.1 \u7684 crl / crl_epoch\u3002",
+      "\u6388\u6743\u94fe\u95e8\u7981\uff1apopopx_authorization_check_chain() \u5728\u51b3\u7b56\u70b9\u5bf9\u6bcf\u7ea7\u59d4\u6258\u94fe\u63a5\u91cd\u65b0\u5bf9\u7167\u4fe1\u4efb\u951a\u9a8c\u8bc1\uff0c\u5e76\u9010\u94fe\u68c0\u67e5 CRL\uff1b\u6bcf\u6b21\u62d2\u7edd\u8ba1\u5165 authz_denied\u3002",
+      "\u7b7e\u540d v2 \u8def\u7531\u901a\u544a\uff1aPOPOPX-PECS-ADVERT-v2 \u652f\u6301\u7b7e\u53d1\u8005\u56fa\u5b9a\u3001\u6bcf\u94fe\u8def\u6bcf\u79d2 8 \u6761\u9650\u901f\u300190 \u79d2\u8def\u7531\u8001\u5316\u4e0e\u65b0\u7684\u8def\u7531\u5668\u8ba1\u6570\u5668\u3002",
+      "\u5e76\u53d1\u5951\u7ea6\u3001\u4e09\u7ea7\u5c3a\u5bf8\u9884\u7b97\u4e0e\u6545\u969c\u6ce8\u5165\u6d4b\u8bd5\uff1b\u6240\u6709\u7ebf\u683c\u5f0f\u4e0e v1.2 \u5b8c\u5168\u4e00\u81f4\u3002"
+    ],
+    "kind": "security-closure",
+    "to": "1.2.1",
+    "wire_format_unchanged": true
+  },
   "schema": "popopx-web-manifest/1",
+  "transport_status_labels": {
+    "contract": {
+      "en": "Adapter contract \u00b7 integration required",
+      "zh": "\u9002\u914d\u5668\u5951\u7ea6 \u00b7 \u9700\u81ea\u884c\u96c6\u6210"
+    },
+    "custom": {
+      "en": "Custom adapter \u00b7 bring your own link",
+      "zh": "\u81ea\u5b9a\u4e49\u9002\u914d\u5668 \u00b7 \u81ea\u5907\u94fe\u8def"
+    },
+    "reference": {
+      "en": "Reference implementation",
+      "zh": "\u53c2\u8003\u5b9e\u73b0"
+    }
+  },
   "transport_status_vocabulary": {
     "contract": "dedicated adapter contract documented in-tree; no shipped implementation",
     "custom": "no dedicated contract or code; the integrator writes the adapter against the generic one-function send() seam",
@@ -85,7 +140,14 @@
         "docs/en/mobile-profile.md"
       ],
       "id": "uart",
-      "label": "UART",
+      "label": {
+        "en": "UART",
+        "zh": "UART"
+      },
+      "note": {
+        "en": "Whole-frame link used by the ESP32-S3, nRF52840 and RP2040 examples: u16 LE length prefix, one complete D2D frame per packet.",
+        "zh": "ESP32-S3\u3001nRF52840 \u4e0e RP2040 \u793a\u4f8b\u4f7f\u7528\u7684\u6574\u5e27\u94fe\u8def\uff1au16 \u5c0f\u7aef\u957f\u5ea6\u524d\u7f00\uff0c\u6bcf\u4e2a\u5305\u6070\u597d\u4e00\u4e2a\u5b8c\u6574 D2D \u5e27\u3002"
+      },
       "status": "reference"
     },
     {
@@ -94,7 +156,14 @@
         "docs/en/mobile-profile.md"
       ],
       "id": "ble-gatt",
-      "label": "BLE GATT",
+      "label": {
+        "en": "BLE GATT",
+        "zh": "BLE GATT"
+      },
+      "note": {
+        "en": "Documented GATT contract: one RX/TX characteristic pair carrying whole frames. MTU fragmentation and the BLE stack are application work.",
+        "zh": "\u5df2\u6587\u6863\u5316\u7684 GATT \u5951\u7ea6\uff1a\u4e00\u5bf9 RX/TX \u7279\u5f81\u627f\u8f7d\u6574\u5e27\u3002MTU \u5206\u7247\u4e0e BLE \u534f\u8bae\u6808\u7531\u5e94\u7528\u5b9e\u73b0\u3002"
+      },
       "status": "contract"
     },
     {
@@ -103,7 +172,14 @@
         "docs/en/d2d.md"
       ],
       "id": "esp-now",
-      "label": "ESP-NOW",
+      "label": {
+        "en": "ESP-NOW",
+        "zh": "ESP-NOW"
+      },
+      "note": {
+        "en": "Named as an example link in the docs; radio pairing and the send() adapter are yours to write.",
+        "zh": "\u6587\u6863\u5c06\u5176\u5217\u4e3a\u793a\u4f8b\u94fe\u8def\uff1b\u65e0\u7ebf\u914d\u5bf9\u4e0e send() \u9002\u914d\u5668\u9700\u81ea\u884c\u5b9e\u73b0\u3002"
+      },
       "status": "custom"
     },
     {
@@ -111,7 +187,14 @@
         "docs/en/index.md"
       ],
       "id": "lora",
-      "label": "LoRa",
+      "label": {
+        "en": "LoRa",
+        "zh": "LoRa"
+      },
+      "note": {
+        "en": "Named as an example long-range link; framing, duty cycle and buffering are application work.",
+        "zh": "\u6587\u6863\u5c06\u5176\u5217\u4e3a\u8fdc\u8ddd\u79bb\u793a\u4f8b\u94fe\u8def\uff1b\u5206\u5e27\u3001\u5360\u7a7a\u6bd4\u4e0e\u7f13\u51b2\u7531\u5e94\u7528\u8d1f\u8d23\u3002"
+      },
       "status": "custom"
     },
     {
@@ -119,7 +202,14 @@
         "docs/en/d2d.md"
       ],
       "id": "lwip",
-      "label": "lwIP / IP",
+      "label": {
+        "en": "lwIP / IP",
+        "zh": "lwIP / IP"
+      },
+      "note": {
+        "en": "The D2D chapter names lwIP as an example IP link; the UDP/TCP adapter, discovery and retries are application policies.",
+        "zh": "D2D \u7ae0\u8282\u5c06 lwIP \u5217\u4e3a IP \u793a\u4f8b\u94fe\u8def\uff1bUDP/TCP \u9002\u914d\u5668\u3001\u53d1\u73b0\u4e0e\u91cd\u8bd5\u5c5e\u4e8e\u5e94\u7528\u7b56\u7565\u3002"
+      },
       "status": "custom"
     },
     {
@@ -127,7 +217,14 @@
         "include/popopx/transport.h"
       ],
       "id": "can",
-      "label": "CAN",
+      "label": {
+        "en": "CAN",
+        "zh": "CAN"
+      },
+      "note": {
+        "en": "Whole-frame mapping over CAN; segmentation, arbitration and timing are application work.",
+        "zh": "\u5728 CAN \u4e0a\u6620\u5c04\u6574\u5e27\uff1b\u5206\u6bb5\u3001\u4ef2\u88c1\u4e0e\u65f6\u5e8f\u7531\u5e94\u7528\u5b9e\u73b0\u3002"
+      },
       "status": "custom"
     },
     {
@@ -135,7 +232,14 @@
         "include/popopx/transport.h"
       ],
       "id": "i2c",
-      "label": "I2C",
+      "label": {
+        "en": "I2C",
+        "zh": "I2C"
+      },
+      "note": {
+        "en": "Whole-frame adapter over I2C; no contract or implementation ships in-tree.",
+        "zh": "I2C \u6574\u5e27\u9002\u914d\u5668\uff1b\u4ed3\u5e93\u5185\u65e0\u5951\u7ea6\u6216\u5b9e\u73b0\u3002"
+      },
       "status": "custom"
     },
     {
@@ -144,13 +248,37 @@
         "include/popopx/transport.h"
       ],
       "id": "spi",
-      "label": "SPI",
+      "label": {
+        "en": "SPI",
+        "zh": "SPI"
+      },
+      "note": {
+        "en": "Whole-frame adapter over an SPI radio; the RP2040 README names it as a companion option.",
+        "zh": "SPI \u5c04\u9891\u6574\u5e27\u9002\u914d\u5668\uff1bRP2040 README \u5c06\u5176\u5217\u4e3a\u914d\u5957\u9009\u9879\u3002"
+      },
       "status": "custom"
     }
   ],
   "wire": {
+    "advertise": {
+      "interval_ms": 30000,
+      "lifetime_ms": 90000,
+      "rate_max": 8,
+      "rate_window_ms": 1000
+    },
+    "bcast_dedup_slots": 16,
+    "bind_len": 97,
     "credential_header_len": 97,
+    "credential_max_label": 32,
     "credential_max_size": 193,
+    "credential_min_size": 161,
+    "crl": {
+      "entry_len": 40,
+      "header_len": 56,
+      "max_entries": 16,
+      "slot_max_size": 776,
+      "struct_bytes": 760
+    },
     "frame_header_len": 34,
     "handshake": {
       "m1": 32,
@@ -163,9 +291,18 @@
     "max_peers": 4,
     "max_routes": 16,
     "max_ttl": 16,
+    "ota_max_publishers": 4,
+    "pairing": {
+      "offer_len": 121,
+      "replay_slots": 4
+    },
+    "plaintext_max_bytes": 966,
+    "queue_overflow_policy": "DROP_NEWEST",
+    "rekey_tombstone_frames": 16,
     "replay_window": 64,
+    "rx_queue_bytes": 8192,
+    "sig_len": 64,
     "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
-    "topic_max_len": 32,
     "wire_version": 1
   }
 }

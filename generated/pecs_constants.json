@@ -121,7 +121,8 @@
     "max_peers": 4,
     "max_routes": 16,
     "max_ttl": 16,
-    "replay_window": 64
+    "replay_window": 64,
+    "rx_queue_bytes": 8192
   },
   "ota": {
     "erased_code_on_failure": true,
