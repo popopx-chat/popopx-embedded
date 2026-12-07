@@ -40,6 +40,10 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "store/config/ble_store_config.h"
 
+/* The pinned esp-nimble tree ships no prototype for the store init
+ * (ble_hs_pvcy.c and IDF's NimBLE examples declare it at file scope). */
+void ble_store_config_init(void);
+
 #include "popopx/pecs.h"
 #include "popopx/popopx.h"
 #include "popopx/transport.h"
