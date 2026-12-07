@@ -25,6 +25,31 @@ traffic:
   authorization gate with a mandatory CRL consult, CRL epoch
   anti-rollback, and signer-bound initialization.
 
+## What's new in v1.2.1
+
+v1.2.1 is a security-closure release driven by an adversarial code review
+of v1.2.0. It keeps every wire format and closes six gaps:
+
+1. **Pairing replay across reboots** — accepted offers are recorded in a
+   persisted ring, so a captured offer cannot pair twice on a device
+   without an RTC (see [Pairing](pairing.md)).
+2. **Noise static-key boundary** — identity-provider ABI 2 adds an X25519
+   `dh` hook, so a secure element can run the handshake without the
+   static scalar entering RAM (see [Secure storage](secure-storage.md)).
+3. **CRL power-loss atomicity** — the revocation list now lives in an A/B
+   slot pair with a commit marker and a one-time legacy migration (see
+   [Revocation](revocation.md)).
+4. **Delegation chains at the decision point** —
+   `popopx_authorization_check_chain()` enforces attenuation, windows and
+   per-link revocation when authorization happens (see
+   [Credentials](credentials.md)).
+5. **Route advert anti-forgery** — signed v2 adverts, issuer pinning,
+   route aging and per-link rate limiting; unsigned adverts remain
+   notice-level for mixed fleets (see [D2D frames and routing](d2d.md)).
+6. **Concurrency contract and size tiers** — the threading contract is
+   documented normatively, and CI enforces tiered size budgets plus a
+   report-only stack-usage census (see [Porting](porting.md)).
+
 ## Status
 
 | Item | State |

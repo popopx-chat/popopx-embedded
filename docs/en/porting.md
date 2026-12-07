@@ -5,7 +5,7 @@ libc beyond `memcpy`/`memset`; everything platform-specific enters through
 three seams: the `popopx_pal` vtable (time, entropy, locks, logging), a
 transport adapter that moves whole D2D frames, and a storage adapter for
 the few values that must survive reboot. This guide walks a new port
-through those seams, the tuning knobs of v1.2 and the checks CI runs on
+through those seams, the tuning knobs of v1.2.1 and the checks CI runs on
 every platform already in the tree.
 
 ## The PAL contract
@@ -103,6 +103,32 @@ PAL lock. `PECS_QUEUE_DROP_OLDEST` is only valid under the router's
 single-threaded contract; the default `PECS_QUEUE_DROP_NEWEST` keeps the
 lock-free SPSC ring intact.
 
+## Concurrency contract
+
+The rules below are the contract the router and the high-level handle are
+written against; a port that breaks them gets corruption, not an error
+code.
+
+- The entire `popopx_*` / `popopx_router_*` surface is a thread API, not
+  an ISR API. No router or handle call may run in interrupt context.
+- An ISR may only post received bytes or frames into the transport's own
+  SPSC RX ring and return; the owner thread drains it with
+  `popopx_router_handle()`.
+- Exactly one owner thread per router or high-level `popopx` handle calls
+  `handle`, `poll`, `tick`, `advertise` and the route/signer setters.
+  Handing a router to another thread requires a PAL lock or a queue
+  between the threads.
+- `PECS_QUEUE_DROP_OLDEST` is only valid under that single-thread
+  contract; the default `PECS_QUEUE_DROP_NEWEST` ring stays lock-free
+  between one producer and one consumer.
+- Link send callbacks run in the caller's context (the thread that called
+  `handle`, `poll` or `advertise`). They must not block and must not
+  re-enter the same router; the bench tests chain routers by feeding one
+  router directly from another's callback.
+- `popopx_router_tick()` and `popopx_router_advertise()` must run in the
+  same context as `handle()`; plain `handle()` uses the timestamp of the
+  most recent tick.
+
 ## Transport adapter seam
 
 A transport is one function:
@@ -134,27 +160,34 @@ with whatever `send()` hands over, reassembly before injection). Keep the
 ## Storage and secure-storage seams
 
 `popopx_storage` is a key/value adapter with `read`, `write`, `erase`.
-The SDK uses exactly three keys:
+The SDK uses five keys, plus two legacy keys during a one-time migration:
 
 | key | contents | bound |
 |-----|----------|-------|
 | `pair` | own credential learned by `popopx_pair()` | `PECS_CRED_MAX_SIZE` (193 bytes) |
-| `crl` | encoded revocation list | 760 bytes at 16 entries |
-| `crl_epoch` | monotonic u32 epoch | 4 bytes |
+| `pair_used` | consumed pairing-challenge ring | `PECS_PAIR_REPLAY_SLOTS` records |
+| `crl_a`, `crl_b` | CRL slot records (16-byte header + encoded list) | 776 bytes each |
+| `crl_commit` | commit marker naming the active slot | 12 bytes |
+| `crl`, `crl_epoch` | v1.1 legacy pair, read once and erased by the migration | 760 + 4 bytes |
 
-Writes must be durable before returning, and `write()` must be atomic
-enough that a torn write cannot pair a `crl` with the wrong `crl_epoch`;
-`popopx_crl_store()` writes the list first, then the epoch, and erases the
-list if the epoch write fails. `read()` returns `POPOPX_ERR_NOTFOUND` for
-a missing key and `POPOPX_ERR_BUFFER` when `cap` is too small.
-`popopx_memstore` (4 slots x 1024 bytes) is the RAM reference backend; on
-hardware wrap NVS, a read-protected partition or an encrypted key-value
-store.
+Writes and erases must be durable before returning: the two-slot CRL
+transaction assumes every step it observed as complete survives power
+loss. Per-key torn writes are caught by the magic/CRC each record
+carries, so the adapter needs no cross-key atomicity. `read()` returns
+`POPOPX_ERR_NOTFOUND` for a missing key and `POPOPX_ERR_BUFFER` when
+`cap` is too small; `erase()` returns `POPOPX_OK` once the key is absent
+and `POPOPX_ERR_NOTFOUND` when it already was. `popopx_memstore` (8 slots
+x 1024 bytes) is the RAM reference backend; on hardware wrap NVS, a
+read-protected partition or an encrypted key-value store.
 
-`popopx_signer` is the hardware boundary for the private key: `pubkey()`
-and `sign()` only, with `popopx_signer_sign_checked()` rejecting a broken
+`popopx_signer` is the hardware boundary for private keys: `pubkey()` and
+`sign()` only, with `popopx_signer_sign_checked()` rejecting a broken
 adapter before a malformed credential is emitted. The seed never needs to
-enter the host address space. The signer object must outlive the handle.
+enter the host address space, and the signer object must outlive the
+handle. The ABI 2 `popopx_identity_provider` goes further and keeps the
+Noise static scalar inside the boundary too — its `dh` hook replaces every
+static-key X25519 computation in the session (see
+[Secure storage](secure-storage.md)).
 
 ## Provisioning before init
 
@@ -178,7 +211,7 @@ tooling are covered in [Factory provisioning](provisioning.md).
 ## Memory tuning
 
 Every tunable is a compile-time macro from `include/popopx/pecs_config.h`,
-mirrored as Kconfig options where the range is shown. Defaults for v1.2:
+mirrored as Kconfig options where the range is shown. Defaults for v1.2.1:
 
 | macro | default | Kconfig range | notes |
 |-------|---------|---------------|-------|
@@ -192,6 +225,10 @@ mirrored as Kconfig options where the range is shown. Defaults for v1.2:
 | `PECS_TOPIC_MAX` | 32 | 1..64 | topic length limit |
 | `PECS_CRL_MAX_ENTRIES` | 16 | 1..128 | CRL size 56 + 40n + 64 |
 | `PECS_ROUTE_ADVERTISE_MS` | 30000 | 0..3600000 | 0 disables adverts |
+| `PECS_ROUTE_ADVERTISE_LIFETIME_MS` | 90000 | 0..86400000 | 0 disables route aging |
+| `PECS_ADVERT_RATE_WINDOW_MS` | 1000 | 100..60000 | per-link advert rate window |
+| `PECS_ADVERT_RATE_MAX` | 8 | 1..64 | adverts per window per link |
+| `PECS_PAIR_REPLAY_SLOTS` | 4 | 1..15 | persisted consumed challenges |
 | `PECS_BCAST_DEDUP_SLOTS` | 16 | 4..256 | 20 bytes of static RAM each |
 | `PECS_OTA_MAX_PUBLISHERS` | 4 | 1..8 | trusted publisher keys |
 | `PECS_REKEY_TOMBSTONE_FRAMES` | 16 | 0..255 (header fixes 16) | old-key straggler budget |
@@ -202,7 +239,7 @@ Derived values follow automatically: `PECS_MAX_PAYLOAD` is
 `PECS_MAX_ENCRYPTED_PAYLOAD` is that minus the 8-byte sequence and the
 16-byte tag (966). `PECS_QUEUE_OVERFLOW_POLICY` defaults to
 `PECS_QUEUE_DROP_NEWEST`; `POPOPX_MAX_SUBSCRIPTIONS` is 8 and the RAM
-memstore has 4 slots of 1024 bytes. The frozen wire numbers are exported
+memstore has 8 slots of 1024 bytes. The frozen wire numbers are exported
 in `generated/pecs_constants.json` and checked by
 `python3 scripts/gen_constants.py --check`.
 
@@ -253,31 +290,41 @@ cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Release \
   -DPECS_BUILD_TOOLS=OFF -DPECS_FUZZ_ITERATIONS=200000
 cmake --build build-fuzz --target test_fuzz -j"$(nproc)"
 ctest --test-dir build-fuzz -R '^test_fuzz$' --output-on-failure
+cmake -S . -B build-stack -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-fstack-usage"
+cmake --build build-stack --target pecs -j"$(nproc)"
+python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 The coverage job builds with `-DPECS_COVERAGE=ON` and enforces
-`gcovr --filter 'core/' --fail-under 60`. Release, sanitizer, variant and
-fuzz runs must all stay green: the variant build proves the macros are
+`gcovr --filter 'core/' --fail-under-line 87`. Release, sanitizer, variant
+and fuzz runs must all stay green: the variant build proves the macros are
 really compile-time, and ASan/UBSan catch pointer and arithmetic bugs that
-the functional tests miss.
+the functional tests miss. The stack-usage step is report-only: it parses
+the GCC/Clang `.su` files and prints the largest frames, flagging dynamic
+or unbounded ones so a port can budget its stack.
 
 Firmware targets add a size gate. `scripts/check-size.py` runs
 `<toolchain>-size -B` on the ELF, treats flash as `text + data` and RAM as
-`data + bss`, and compares the result with `scripts/size-budgets.json`:
+`data + bss` (the ESP32-S3 step reads the IDF image report instead), and
+compares the result with `scripts/size-budgets.json`. Schema 2 keeps three
+tiers per board:
 
-| board key | flash budget | RAM budget |
-|-----------|--------------|------------|
-| `esp32s3` | 319300 | 33200 |
-| `stm32-f407` | 22300 | 5800 |
-| `stm32-h563` | 22200 | 5800 |
-| `zephyr-nrf52840` | 49000 | 51200 |
-| `rp2040` | 94500 | 36400 |
+| tier | meaning | CI effect |
+|------|---------|-----------|
+| `minimal` | calibrated +1% | warning only |
+| `recommended` | calibrated +3% | **gate**; the default `--tier` |
+| `full` | calibrated +10% | hard cap, fails even under a wider tier |
 
-Example invocation:
+The ladder must be monotonic — `check-size.py` exits 2 otherwise. The JSON
+is the single source of truth for the numbers; the v1.2.0 calibration
+occupies all three tiers until the v1.2.1 measurement round recalibrates
+them. Example invocation:
 
 ```sh
 python3 scripts/check-size.py --board stm32-f407 \
-    --elf build-f407/pecs_stm32_demo.elf --size-tool arm-none-eabi-size
+    --elf build-f407/pecs_stm32_demo.elf --size-tool arm-none-eabi-size \
+    --tier recommended
 ```
 
 ## Common pitfalls
@@ -304,9 +351,10 @@ python3 scripts/check-size.py --board stm32-f407 \
    `PECS_MAX_LINKS` and must agree with the route entries and the
    adapter's `send()` link argument. The ESP32 example uses link 0 on
    UART1; the Zephyr example uses link 1.
-6. **Non-durable storage.** The CRL epoch protocol assumes that `crl` and
-   `crl_epoch` survive power loss and are not torn against each other.
-   A RAM-only backend silently re-enables revoked credentials after
+6. **Non-durable storage.** The two-slot CRL transaction assumes every
+   write and erase it saw succeed survives power loss. A backend that
+   acknowledges writes it did not persist can lose the newest list, and
+   a RAM-only backend silently re-enables revoked credentials after
    reboot.
 7. **`DROP_OLDEST` with concurrent producers and consumers.** The policy
    is only valid under the router's single-threaded contract; otherwise

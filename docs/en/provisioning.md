@@ -70,6 +70,26 @@ subject == device key all hold. Window failures print
 - **STM32**: the seed is injected into read-protected flash and
   `popopx_identity_from_seed()` restores the identity.
 
+## Persistent-state keys (v1.2.1)
+
+Beyond the identity and credential, a v1.2.1 device owns these
+`popopx_storage` keys:
+
+| key | written by | contents |
+|-----|-----------|----------|
+| `pair` | `popopx_pair()`, `popopx_init()` | own credential |
+| `pair_used` | `popopx_pairing_accept()` | consumed-challenge ring (CRC-protected) |
+| `crl_a`, `crl_b` | `popopx_crl_store()` | CRL slot records (16-byte header + list) |
+| `crl_commit` | `popopx_crl_store()` | 12-byte commit marker |
+| `crl`, `crl_epoch` | v1.1 firmware | legacy pair, read once and erased by the migration |
+
+The station only pre-seeds `pair` (or leaves pairing to first boot); the
+rest is device-owned state. A factory reset therefore has to consider all
+seven keys: `popopx_crl_store_clear()` covers the five CRL keys and
+`popopx_pair_used_reset()` clears the replay ring. Deleting only `pair`
+leaves a device that still refuses replayed offers and still enforces the
+old revocation list — possibly exactly wrong when the unit is re-homed.
+
 ## Secret handling
 
 - The authority seed never leaves the station; use a hardware-backed

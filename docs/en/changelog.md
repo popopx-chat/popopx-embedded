@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.2.1
+
+Security-closure release driven by an adversarial review of 1.2.0. Every
+wire format is unchanged.
+
+### Pairing replay persistence
+
+- `popopx_pairing_accept()` records every accepted offer in a persisted
+  `PECS_PAIR_REPLAY_SLOTS` (4) ring under `PECS_STORE_KEY_PAIR_USED`, so a
+  captured offer cannot pair twice on a device without an RTC. The ring
+  record is CRC-protected (`POPOPX_ERR_CORRUPT` on damage), the store is
+  written before the offer is reported accepted (a failed write fails the
+  pairing with `POPOPX_ERR_IO`), and `popopx_pair_used_reset()` clears it.
+  A pairing without a store keeps the v1 behaviour.
+
+### Identity-provider ABI 2
+
+- `POPOPX_IDENTITY_PROVIDER_ABI` 2 replaces the header-only ABI 1: the
+  struct carries `public_key`, `sign` and a new X25519 `dh` hook, so a
+  secure element runs the static Noise step without the scalar entering
+  RAM (`dh` must reject an all-zero result). `popopx_session_init_provider()`
+  produces the same transcript as `popopx_session_init_ex()` and
+  self-verifies the identity proof before sending it;
+  `popopx_identity_provider_software()` is the reference provider.
+  `popopx_init()` rejects a wrong ABI or missing callback with
+  `POPOPX_ERR_ARG` and a provider key that differs from the identity with
+  `POPOPX_ERR_BINDING`.
+
+### CRL two-slot atomicity
+
+- `popopx_crl_store()` commits through an A/B slot pair plus the
+  `PECS_STORE_KEY_CRL_COMMIT` marker: verify, require a strictly newer
+  epoch (`POPOPX_ERR_VERSION` otherwise), erase the inactive slot, write
+  the new slot, then the marker. Loading trusts only the marker-named slot
+  with a matching epoch and never falls back; a torn marker or slot is
+  `POPOPX_ERR_CORRUPT`, and a backend I/O error is reported regardless of
+  `fail_closed`.
+- One-time migration: when both slot keys are absent, the loader imports
+  the v1.1 `crl` / `crl_epoch` pair once and never reads it again.
+  `popopx_crl_store_clear()` clears all five CRL keys.
+
+### Authorization-time chain gate
+
+- `popopx_authorization_check_chain()` re-runs
+  `popopx_credential_verify_chain()` against the pinned anchor at the
+  decision point, pins the leaf subject in constant time and consults the
+  CRL for every link — revoking an intermediate key denies the whole
+  chain. `popopx_authorization_check()` is the depth-1 case; every
+  refusal except `POPOPX_ERR_ARG` counts in `authz_denied`.
+
+### Route anti-forgery and aging
+
+- Signed v2 adverts: `popopx_router_set_advert_signer()` makes
+  `popopx_router_advertise()` emit the signed form, and
+  `popopx_router_set_advert_issuer()` pins the key whose adverts produce
+  TRUSTED routes. Unsigned v1 adverts keep working at notice level for
+  mixed fleets, and a trusted advert never displaces a STATIC route.
+- Rate limiting and aging: `PECS_ADVERT_RATE_MAX` (8) adverts per ingress
+  link per `PECS_ADVERT_RATE_WINDOW_MS` (1000 ms, applied by
+  `popopx_router_handle_at()`), and `popopx_router_tick()` purges learned
+  routes after `PECS_ROUTE_ADVERTISE_LIFETIME_MS` (90 s) without liveness
+  evidence.
+- New counters: `adverts_rate_limited`, `adverts_sig_rejected`,
+  `adverts_trusted`, `routes_expired`.
+
+### Concurrency contract, size tiers and tests
+
+- The threading contract is documented normatively: a thread API that is
+  never called from ISRs, an SPSC RX ring fed by the transport, single
+  owner-thread calls for handle/tick/advertise, DROP_OLDEST restricted to
+  single-threaded use, and link send callbacks in caller context.
+- CI enforces three size tiers per board (schema 2; minimal +1% warning,
+  recommended +3% gate, full +10% hard cap) and publishes a report-only
+  `-fstack-usage` census.
+- Fault-injection tests cover torn or corrupt CRL slots and markers,
+  epoch rollback, backend I/O failures, pairing persist-before-OK and the
+  provider boundary (all-zero `dh`, lying signer/scalar, zeroization).
+
 ## 1.2.0
 
 ### Session hardening

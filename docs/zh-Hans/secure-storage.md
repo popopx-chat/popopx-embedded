@@ -1,8 +1,9 @@
 # 安全存储与硬件边界签名
 
 v1.1 把密钥处理拆成两个适配器：把私钥留在硬件边界之后的**签名器**
-（signer），以及保存重启后仍需存在状态（配对凭证、撤销列表、CRL epoch）
-的**存储**接口。
+（signer），以及保存重启后仍需存在状态（配对凭证、已消费的配对挑战、
+撤销列表）的**存储**接口。v1.2.1 新增 identity-provider ABI，把 Noise
+静态密钥也搬到同样的边界之后。
 
 ## popopx_signer vtable
 
@@ -77,26 +78,62 @@ int popopx_signer_sign_checked(const popopx_signer *signer, const void *msg,
 `POPOPX_ERR_CREDENTIAL`，硬件故障则透传 `POPOPX_ERR_CRYPTO`。SDK 的每条
 签名路径都调用它，因此静默签错消息的适配器无法产出看似有效的产物。
 
-## 预留的 identity-provider ABI
+## identity-provider ABI 2
 
-`secure_storage.h` 还冻结了一套 ABI，供希望接管更多身份生命周期（认证
-度量引用、片内密钥派生、由安全元件托管的身份轮换）的硬件使用：
+`secure_storage.h` 冻结了一套 ABI，供要接管整个身份生命周期（认证度量
+引用、片内密钥派生、由安全元件托管的身份轮换）的硬件使用 —— 其中也包括
+Noise 握手所需的 X25519 静态密钥 Diffie-Hellman：
 
 ```c
-#define POPOPX_IDENTITY_PROVIDER_ABI 1
+#define POPOPX_IDENTITY_PROVIDER_ABI 2
 
 typedef struct popopx_identity_provider {
-    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI */
-    int (*pubkey)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
+    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI      */
+    int (*public_key)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
     int (*sign)(void *ctx, const void *msg, size_t len,
                 uint8_t sig[PECS_ED25519_SIG_LEN]);
+    /* X25519(static_scalar, peer_u), output must not be all-zero.
+     * dh(ctx, out, {9}) must return the Montgomery public key matching the
+     * static scalar, i.e. the same value the handshake transmits. */
+    int (*dh)(void *ctx, uint8_t out[32],
+              const uint8_t peer_x25519_pub[32]);
     void *ctx;
 } popopx_identity_provider;
 ```
 
-这是预留接口：v1.2 的核心从不调用这些钩子，运行时接口仍然是
-`popopx_signer`。结构布局已经冻结，适配器现在就可以动手实现，而不必担心
-未来的头文件破坏兼容。
+`dh` 预言机让边界变得完整：会话可以跑完整个 Noise 握手，而静态标量
+始终不离开安全元件。`es`/`se` 步骤以对端的 X25519 公钥调用该回调；
+会话初始化时则以基点 `{9}` 调用，取得与静态标量匹配的 Montgomery
+公钥。全零输出以 `POPOPX_ERR_CRYPTO` 拒绝。
+
+ABI 1（v1.2.0）只是头文件预留，核心从未调用，因此 v1.2.1 **整体替换**
+布局而不是扩展它。为 ABI 1 写的适配器不会被悄悄误读：
+`popopx_session_init_provider()` 与 `popopx_init()` 要求
+`abi_version == 2`，否则返回 `POPOPX_ERR_ARG`。移植 ABI 1 适配器就是
+把 `pubkey` 改名为 `public_key` 并补上 `dh` 钩子。
+
+## provider 驱动的 Noise 会话
+
+`popopx_session_init_provider(s, role, provider, eph_priv)` 针对 ABI 2
+provider 运行握手。其 transcript 与 `popopx_session_init_ex()` 完全一致
+—— 逐字节常量测试同时钉住两条路径：
+
+- 初始化时由 `public_key()` 提供静态 Ed25519 公钥；身份证明经
+  `provider->sign()` 签名后立即用该公钥复验，因此用另一把钥匙签名的
+  provider 返回 `POPOPX_ERR_CREDENTIAL`，而不会发出对端验不过的证明。
+- 静态 DH 步骤（`es`/`se`）调用 `provider->dh()`；回调出错或共享密钥
+  全零会让会话锁定为 `FAILED` 并返回 `POPOPX_ERR_CRYPTO`。
+- 种子与静态标量绝不复制进会话：provider 模式的状态里不存在调用方
+  提供的临时标量之外的任何私钥材料。
+
+配置 `popopx_config.identity_provider` 后，`popopx_init()` 会按校验
+`cfg.signer` 的同样方式校验它：`abi_version` 不符、钩子为 NULL 或
+`public_key()` 出错都会让初始化失败，且公钥必须与 `identity.pub` 常数
+时间相等，否则以 `POPOPX_ERR_BINDING` 失败 —— provider 不能冒充设备
+并未声明的身份。已激活的槽位随后改走
+`popopx_session_init_provider()` 而不是种子路径。
+`popopx_identity_provider_software()` 为 host 与测试用
+`popopx_identity` 填充 ABI 2；identity 必须比 provider 更长寿。
 
 ## 接入 HSM 或安全元件
 
@@ -146,10 +183,15 @@ typedef struct popopx_storage {
 } popopx_storage;
 ```
 
-键是短字符串 `pair`、`crl` 与 `crl_epoch`；值最长分别为 193 字节
-（凭证）与 760 字节（CRL）。`read()` 在 `cap` 不足时返回
-`POPOPX_ERR_BUFFER`，键不存在时返回 `POPOPX_ERR_NOTFOUND`。写入必须在
-返回前落盘持久：CRL epoch 协议假定已写入的列表与 epoch 能熬过掉电。
+键是短字符串 `pair`（凭证）、`pair_used`（已消费挑战环）、
+`crl_a`/`crl_b`（载荷槽）与 `crl_commit`（提交标记）；从 v1.1 升级的
+设备在一次性迁移清除之前还会出现旧键 `crl` 与 `crl_epoch`。值最长
+分别为 193 字节（凭证）、数百字节（环记录）与 776 字节（承载 760 字节
+CRL 的槽记录）。`read()` 在 `cap` 不足时返回 `POPOPX_ERR_BUFFER`，
+键不存在时返回 `POPOPX_ERR_NOTFOUND`；`erase()` 区分 `POPOPX_OK`
+（键现已不存在）与 `POPOPX_ERR_NOTFOUND`（本就不存在）。写入与擦除
+必须在返回前落盘持久：两槽 CRL 事务假定它观察为完成的每一步都能熬过
+掉电。
 
 `popopx_memstore` 是参考 RAM 后端：
 
@@ -157,19 +199,23 @@ typedef struct popopx_storage {
 popopx_memstore store;
 popopx_storage storage;
 
-popopx_memstore_init(&store, &storage);   /* 4 slots x 1024 bytes */
+popopx_memstore_init(&store, &storage);   /* 8 slots x 1024 bytes */
 ```
 
-4 个槽覆盖三个键并留一个空位；内容在重启后消失，适用于测试与台架。
-在真实硬件上请封装 NVS、读保护 Flash 分区或加密键值存储；让 `write()`
-足够原子，使撕裂写不会把 `crl` 与错误的 `crl_epoch` 配成一对。
+8 个槽覆盖五个在用键（迁移挂起时再加两个旧键）并留有余量；内容在重启后
+消失，适用于测试与台架。在真实硬件上请封装 NVS、读保护 Flash 分区或
+加密键值存储。单键内的撕裂写由加载器校验的记录 magic/CRC 捕获，键与键
+之间的中断则是[撤销](revocation.md)中记录的恢复情形，因此适配器不需要
+跨键原子性 —— 只需保证返回成功即已持久。
 
 ## 交付内容
 
 已交付：`popopx_signer` 接口、`popopx_signer_software()`、
-`popopx_signer_sign_checked()`、`popopx_storage` 接口以及
+`popopx_signer_sign_checked()`、ABI 2 `popopx_identity_provider` 接口
+及其 `popopx_identity_provider_software()` 参考后端、provider 驱动的
+会话（`popopx_session_init_provider()`）、`popopx_storage` 接口以及
 `popopx_memstore` RAM 后端。
 
-仅为适配器：所有硬件签名器与所有持久化存储后端。本仓库不含安全元件
-驱动、NVS 胶水层或 Flash 磨损均衡代码；这些适配器需要你基于上述两个
-结构体自行实现。
+仅为适配器：所有硬件签名器、所有 identity provider 与所有持久化存储
+后端。本仓库不含安全元件驱动、NVS 胶水层或 Flash 磨损均衡代码；这些
+适配器需要你基于上述结构体自行实现。

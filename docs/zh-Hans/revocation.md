@@ -36,44 +36,59 @@ off     size  field
 
 | 键 | 内容 |
 |----|------|
-| `crl` | 原始签名列表 |
-| `crl_epoch` | 已存列表的 epoch，4 字节小端 |
+| `crl_a`、`crl_b` | 槽记录：magic `"CS"`、版本 1、槽号、epoch、载荷长度、CRC32，随后是原始列表（16 + N 字节） |
+| `crl_commit` | 提交标记：magic `"CM"`、版本 1、活动槽、epoch、CRC32（12 字节） |
 
-`popopx_crl_store()` 先校验列表，再读取已存 epoch，未增大者以
-`POPOPX_ERR_VERSION` 拒绝 —— 重放的旧 CRL 无法让已撤销凭证复活。写入
-顺序是先列表后 epoch；若 epoch 写入失败，会擦除刚写入的列表，避免两者
-不一致，擦除本身失败则报告 `POPOPX_ERR_IO`。后端写入失败映射为
-`POPOPX_ERR_IO`；`POPOPX_ERR_FULL` 原样保留。
+`popopx_crl_store()` 先校验列表，再读取提交标记并要求
+`epoch > marker.epoch` —— 相等即以 `POPOPX_ERR_VERSION` 拒绝，重放的
+旧 CRL 无法让已撤销凭证复活。随后擦除非活动槽、把新记录写入其中，最后
+才写使它生效的标记。任何一步失败都让旧列表保持可读：先擦目标槽保证旧
+字节绝不会被当成数据，标记写入失败时旧标记仍指向完好的旧槽。后端写入
+失败映射为 `POPOPX_ERR_IO`；`POPOPX_ERR_FULL` 原样保留。
 
-`popopx_crl_load()` 在每次启动时读取 `crl` 并对着信任锚重新校验，并按
-失败发生的位置分类：
+`popopx_crl_load()` 读取标记，然后只读它指定的活动槽，并在每次启动时
+对着信任锚重新校验列表：
 
 | 已存状态 | `fail_closed == 0` | `fail_closed == 1` |
 |----------|--------------------|--------------------|
-| `crl` 不存在 | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_NOTFOUND` |
-| 后端读取 `crl` 失败 | `POPOPX_ERR_IO` | `POPOPX_ERR_IO` |
+| 无标记、无旧列表 | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_NOTFOUND` |
+| 后端读取失败（标记或槽） | `POPOPX_ERR_IO` | `POPOPX_ERR_IO` |
+| 标记或活动槽损坏（magic、CRC、版本、槽号） | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_CORRUPT` |
+| 槽 epoch 低于标记 epoch（数据块被回滚） | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_CORRUPT` |
+| 槽 epoch 高于标记 epoch（配对不一致） | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_CORRUPT` |
 | 解码、信任锚或签名校验失败 | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_CORRUPT` |
 | 新鲜度违规（`ttl_s`、`max_age_s`） | `POPOPX_OK`，`*valid = 0` | `POPOPX_ERR_TIME` |
 
-加载还会对照持久化的 epoch 键执行防回滚检查。已加载列表的 epoch 会与
-`crl_epoch` 比较：
-
-- epoch 键不存在表示 epoch 为 0；
-- epoch 键畸形 —— 长度不是 4 字节，或后端返回 `POPOPX_ERR_BUFFER` ——
-  在失败关闭下是 `POPOPX_ERR_CORRUPT`，失败开放下视为列表无效
-  （`*valid = 0`）；
-- 读取 epoch 键时后端失败，无论 `fail_closed` 如何都是 `POPOPX_ERR_IO`；
-- 列表的 epoch 比已持久化的 epoch 更旧时，失败关闭下以
-  `POPOPX_ERR_CORRUPT` 拒绝（失败开放下为无效列表）。
-
-这正是对被恢复的 Flash 镜像的防护：`crl` 数据块被回滚到旧版本，而
-`crl_epoch` 仍保持当前值，数据块就比计数器更旧，不再被信任。
+活动槽缺失或损坏时绝不回退到非活动槽：标记指认真相，其余一切都是撕裂
+写入。这正是对被恢复的 Flash 镜像的防护：槽数据块被回滚到旧版本，而
+标记仍保持当前值。
 
 存储的擦除契约在这里很关键：`erase()` 只在键此刻确实不存在时返回
 `POPOPX_OK`，键本来就不存在时返回 `POPOPX_ERR_NOTFOUND`，调用方把两者
 都视为成功；只有 `POPOPX_ERR_IO` 才算失败。`read()` 则区分
 `POPOPX_ERR_NOTFOUND`、`POPOPX_ERR_BUFFER` 与 `POPOPX_ERR_IO`，使加载器
-能分辨"从未写入"、"内容损坏"与"硬件错误"。
+能分辨"从未写入"、"内容损坏"与"硬件错误"。`popopx_crl_store()` 要求
+read、write、erase 三个回调全部非空，否则返回 `POPOPX_ERR_ARG`。
+
+## 旧格式迁移与断电恢复
+
+从 v1.1 升级的设备把列表留在旧的 `crl`/`crl_epoch` 键下。提交标记不存在
+时，`popopx_crl_load()` 一次性读取这些键，校验列表（其 epoch 不得低于
+旧 epoch），写入 A 槽并提交标记，然后清除旧键。此后再也不读旧键；迁移
+失败返回 `POPOPX_ERR_IO`/`POPOPX_ERR_FULL`，旧格式原样保留、下次启动
+重试。`popopx_crl_store_clear()` 擦除全部五个键，是卡在失败关闭设备的
+恢复钩子。
+
+事务保证在任意单步被打断后仍有可读列表：
+
+- 擦除目标槽后被打断：旧槽与旧标记仍提供上一份列表，重试时先擦脏槽；
+- 写完槽、未写标记：标记仍指向旧槽，提供上一份列表；
+- 写标记过程中被打断：完好的旧标记保留，指向完好的旧槽；
+- 标记已提交：新槽先写后提交，内容必定完整。
+
+残余风险：能同时把标记**与**两个槽整体回滚到一套更旧的一致集合的对手
+无法被检出 —— 本设计没有安全计数器（与 v1.1 同类）。epoch 保护单个
+数据块，不保护整镜像重放。
 
 ## 新鲜度策略（ttl 与 issued_at）
 
@@ -99,9 +114,9 @@ off     size  field
 | 情形 | `fail_closed == 0` | `fail_closed == 1` |
 |------|--------------------|--------------------|
 | 未存列表 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_NOTFOUND`，初始化失败 |
-| 后端读取失败（`crl` 或 `crl_epoch`） | `POPOPX_ERR_IO`，初始化失败 | `POPOPX_ERR_IO`，初始化失败 |
+| 后端读取失败（标记或槽） | `POPOPX_ERR_IO`，初始化失败 | `POPOPX_ERR_IO`，初始化失败 |
 | 列表无效（解码、信任锚或签名） | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_CORRUPT`，初始化失败 |
-| 列表陈旧，或 epoch 回滚/畸形 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_TIME` / `POPOPX_ERR_CORRUPT`，初始化失败 |
+| 列表陈旧，或标记/槽损坏、回滚 | 初始化成功，`crl_valid = 0` | `POPOPX_ERR_TIME` / `POPOPX_ERR_CORRUPT`，初始化失败 |
 | 列表有效 | 初始化成功，`crl_valid = 1` | 同上 |
 | 无存储或无信任锚 | 初始化成功 | `POPOPX_ERR_NOTFOUND`，初始化失败 |
 

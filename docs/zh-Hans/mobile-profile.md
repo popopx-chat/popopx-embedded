@@ -76,6 +76,28 @@ u16 LE 长度 | 一个完整的 PECS D2D 帧（长度范围 [34, 1024]）
 契约下有效。重密钥期间，双向各容忍最多 `PECS_REKEY_TOMBSTONE_FRAMES`
 （16）个旧密钥帧，之后会话失败关闭。
 
+## 并发契约
+
+设备侧适配器必须遵守 SDK 的线程契约；BLE 协议栈在自己的任务上投递
+事件，这些规则恰好在那一侧生效：
+
+- 整个 `popopx_*` / `popopx_router_*` 接口是线程 API，不是 ISR API。
+  任何路由器或句柄调用都不得在中断上下文运行。
+- BLE 的 RX 处理函数只允许把收到的字节或一个完整帧复制进 transport
+  自己的 SPSC RX 环后返回；由应用线程用 `popopx_transport_receive()` 或
+  `popopx_router_handle()` 排空。
+- 每个路由器或高层 `popopx` 句柄只有一个所有者线程调用 `handle`、
+  `poll`、`tick`、`advertise` 以及路由与 signer 设置函数。BLE 任务与
+  应用线程都要进入句柄时，必须有 PAL 锁或两者之间的队列。
+- `PECS_QUEUE_DROP_OLDEST` 只在该单线程契约下有效；默认的
+  `PECS_QUEUE_DROP_NEWEST` 环在单生产者/单消费者之间保持无锁 SPSC。
+- transport 的 `send()` 回调运行在调用者的上下文（调用 `handle`、
+  `poll` 或 `advertise` 的线程）。把通知投递给 BLE 协议栈后即返回 ——
+  绝不阻塞等待 GATT 发送完成，也绝不回调同一个路由器。
+- `popopx_router_tick()` 与 `popopx_router_advertise()` 必须与
+  `handle()` 在同一上下文调用；普通 `handle()` 使用最近一次 tick
+  记录的时间戳。
+
 ## UART 映射
 
 UART 链路使用相同的单元成帧：115200 波特率、8 数据位、无校验、1 停止位：

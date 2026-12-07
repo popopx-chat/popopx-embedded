@@ -90,6 +90,33 @@ valid only under the router's single-threaded contract. During a rekey,
 up to `PECS_REKEY_TOMBSTONE_FRAMES` (16) old-key frames are tolerated in
 both directions before the session fails closed.
 
+## Concurrency contract
+
+The device-side adapter must respect the SDK's threading contract; a BLE
+stack delivers events on its own task, which is exactly where these rules
+bite:
+
+- The entire `popopx_*` / `popopx_router_*` surface is a thread API, not
+  an ISR API. No router or handle call may run in interrupt context.
+- The BLE RX handler may only copy the received bytes or one complete
+  frame into the transport's own SPSC RX ring and return; the application
+  thread drains it with `popopx_transport_receive()` or
+  `popopx_router_handle()`.
+- Exactly one owner thread per router or high-level `popopx` handle calls
+  `handle`, `poll`, `tick`, `advertise` and the route/signer setters.
+  Calling into the handle from the BLE task while the application thread
+  also does requires a PAL lock or a queue between them.
+- `PECS_QUEUE_DROP_OLDEST` is only valid under that single-thread
+  contract; the default `PECS_QUEUE_DROP_NEWEST` ring stays lock-free
+  between one producer and one consumer.
+- The transport `send()` callback runs in the caller's context (the
+  thread that called `handle`, `poll` or `advertise`). Post the notify to
+  the BLE stack and return — never block waiting for a GATT send to
+  complete, and never re-enter the same router.
+- `popopx_router_tick()` and `popopx_router_advertise()` must run in the
+  same context as `handle()`; plain `handle()` uses the timestamp of the
+  most recent tick.
+
 ## UART mapping
 
 A UART link uses the same unit framing at 115200 baud, 8 data bits, no

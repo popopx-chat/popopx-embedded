@@ -35,54 +35,78 @@ serials unique per subject as `popopx-provision` and `pecs_pair issue` do.
 
 ## Monotonic epochs and persistence
 
-Every list carries an `epoch` that must strictly increase. The device
-persists two values under fixed storage keys:
+Every list carries an `epoch` that must strictly increase. v1.2.1 persists
+it through a two-slot transaction so a power cut can never pair a torn list
+with a current epoch. The storage keys are:
 
 | key | contents |
 |-----|----------|
-| `crl` | the raw signed list |
-| `crl_epoch` | the epoch of the stored list, 4 bytes LE |
+| `crl_a`, `crl_b` | slot records: magic `"CS"`, version 1, slot id, epoch, payload length, CRC32, then the raw list (16 + N bytes) |
+| `crl_commit` | commit marker: magic `"CM"`, version 1, active slot, epoch, CRC32 (12 bytes) |
 
-`popopx_crl_store()` verifies the list first, then reads the stored epoch and
-rejects anything that did not increase with `POPOPX_ERR_VERSION` — a
-replayed old CRL cannot resurrect a revoked credential. The list is written
-before the epoch; if the epoch write fails the list is erased again so the
-pair cannot disagree, and an erase failure is reported as `POPOPX_ERR_IO`.
-Backend write failures map to `POPOPX_ERR_IO`; `POPOPX_ERR_FULL` is
-preserved.
+`popopx_crl_store()` verifies the list first, then reads the commit marker
+and requires `epoch > marker.epoch` — an equal epoch is
+`POPOPX_ERR_VERSION`, so a replayed old CRL cannot resurrect a revoked
+credential. It then erases the inactive slot, writes the new record into
+it, and only after that writes the marker that makes it active. Every
+failure leaves the previous list readable: the target slot is erased first
+so stale bytes are never mistaken for data, and a failed marker write
+leaves the old marker pointing at the intact old slot. Backend write
+failures map to `POPOPX_ERR_IO`; `POPOPX_ERR_FULL` is preserved.
 
-`popopx_crl_load()` re-verifies the stored list against the anchor on every
-boot and classifies a failure by where it happened:
+`popopx_crl_load()` reads the marker, then only the active slot it names,
+and re-verifies the list against the anchor on every boot:
 
 | stored state | `fail_closed == 0` | `fail_closed == 1` |
 |--------------|--------------------|--------------------|
-| `crl` absent | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_NOTFOUND` |
-| `crl` read fails in the backend | `POPOPX_ERR_IO` | `POPOPX_ERR_IO` |
+| no marker, no legacy list | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_NOTFOUND` |
+| backend read failure (marker or slot) | `POPOPX_ERR_IO` | `POPOPX_ERR_IO` |
+| marker or active slot corrupt (magic, CRC, version, slot id) | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_CORRUPT` |
+| slot epoch below the marker epoch (rolled-back blob) | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_CORRUPT` |
+| slot epoch above the marker epoch (inconsistent pair) | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_CORRUPT` |
 | decode, anchor or signature failure | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_CORRUPT` |
 | freshness violation (`ttl_s`, `max_age_s`) | `POPOPX_OK`, `*valid = 0` | `POPOPX_ERR_TIME` |
 
-Load also enforces anti-rollback against the persisted epoch key. The loaded
-list's epoch is compared with `crl_epoch`:
-
-- an absent epoch key means epoch 0;
-- a malformed epoch key — a length other than 4 bytes, or a backend
-  `POPOPX_ERR_BUFFER` — is `POPOPX_ERR_CORRUPT` under fail-closed and an
-  invalid list (`*valid = 0`) under fail-open;
-- a backend failure while reading the epoch key is `POPOPX_ERR_IO`
-  regardless of `fail_closed`;
-- a list whose epoch is older than the persisted epoch is rejected as
-  `POPOPX_ERR_CORRUPT` under fail-closed (an invalid list under fail-open).
-
-This is what protects a restored flash image whose `crl` blob rolled back
-while `crl_epoch` stayed current: the blob is older than the counter and is
-not trusted.
+An active slot that is missing or corrupt never falls back to the inactive
+slot: the marker names the truth, and anything else is a torn write. This is
+what protects a restored flash image whose slot blob rolled back while the
+marker stayed current.
 
 The storage erase contract matters here: `erase()` returns `POPOPX_OK` only
 when the key is now absent and `POPOPX_ERR_NOTFOUND` when it already was
 absent, and callers treat both as success; only `POPOPX_ERR_IO` is a
 failure. `read()` keeps `POPOPX_ERR_NOTFOUND`, `POPOPX_ERR_BUFFER` and
 `POPOPX_ERR_IO` apart so the loader can tell "never written" from
-"corrupted" and "hardware error".
+"corrupted" and "hardware error". `popopx_crl_store()` requires all three
+callbacks (read, write, erase) to be non-NULL and returns `POPOPX_ERR_ARG`
+otherwise.
+
+## Legacy migration and power-loss recovery
+
+Devices upgraded from v1.1 keep their list under the old `crl`/`crl_epoch`
+keys. When the commit marker is absent, `popopx_crl_load()` reads those
+keys once, verifies the list (its epoch must be at least the legacy epoch),
+writes it into slot A with a marker and clears the legacy keys. From then
+on the legacy keys are never read again; a failed migration returns
+`POPOPX_ERR_IO`/`POPOPX_ERR_FULL` and is retried on the next boot with the
+old format left untouched. `popopx_crl_store_clear()` erases all five keys
+and is the recovery hook for a device stuck in fail-closed.
+
+The transaction is designed so an interruption at any single step keeps a
+readable list:
+
+- interrupted after erasing the target slot: the old slot and marker still
+  serve the previous list, and a retry erases the dirty slot first;
+- interrupted after writing the slot but before the marker: the marker
+  still names the old slot, so the previous list is served;
+- interrupted while writing the marker: the intact old marker remains and
+  points at the intact old slot;
+- marker committed: the new slot is complete because it was written first.
+
+Residual risk: an adversary who can roll back the marker **and** both slots
+together to an older consistent set cannot be detected — there is no secure
+counter in this design (the same class as v1.1). The epoch protects
+individual blobs, not whole-image replay.
 
 ## Freshness policy (ttl and issued_at)
 
@@ -110,9 +134,9 @@ and `fail_closed`:
 | condition | `fail_closed == 0` | `fail_closed == 1` |
 |-----------|--------------------|--------------------|
 | no list stored | init succeeds, `crl_valid = 0` | `POPOPX_ERR_NOTFOUND`, init fails |
-| backend read failure (`crl` or `crl_epoch`) | `POPOPX_ERR_IO`, init fails | `POPOPX_ERR_IO`, init fails |
+| backend read failure (marker or slot) | `POPOPX_ERR_IO`, init fails | `POPOPX_ERR_IO`, init fails |
 | list invalid (decode, anchor or signature) | init succeeds, `crl_valid = 0` | `POPOPX_ERR_CORRUPT`, init fails |
-| list stale, or epoch malformed/rolled back | init succeeds, `crl_valid = 0` | `POPOPX_ERR_TIME` / `POPOPX_ERR_CORRUPT`, init fails |
+| list stale, or marker/slot corrupt or rolled back | init succeeds, `crl_valid = 0` | `POPOPX_ERR_TIME` / `POPOPX_ERR_CORRUPT`, init fails |
 | valid list | init succeeds, `crl_valid = 1` | same |
 | no storage or no anchor | init succeeds | `POPOPX_ERR_NOTFOUND`, init fails |
 

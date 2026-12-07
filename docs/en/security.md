@@ -18,6 +18,13 @@
 - **Key isolation** — signing can stay behind the signer vtable, so an
   Ed25519 private key never has to enter the host address space; see
   [Secure storage](secure-storage.md).
+- **Replay-resistant pairing** — every offer carries a fresh nonce, and
+  accepted offers are recorded across reboots, so a captured offer cannot
+  re-pair a device; see [Pairing](pairing.md).
+- **Authenticated route origins (opt-in)** — v1.2.1 adverts can be
+  Ed25519-signed and pinned, turning a pinned origin's routes into trusted
+  facts while unsigned adverts stay notice-level; see
+  [D2D frames and routing](d2d.md).
 
 ## Out of scope / non-goals
 
@@ -64,18 +71,27 @@ language: a low-order point that yields an all-zero shared secret is
 
 ## Route advert trust
 
-Route advertisements (see [D2D frames and routing](d2d.md)) are
-**unauthenticated** control traffic: they carry no signature and no session
-tag, because a relay must be able to re-originate them without keys. A
-neighbour can therefore claim reachability it does not have, inflate metrics
-to steer traffic away, deflate them to attract it, or replay an old advert.
+Route advertisements (see [D2D frames and routing](d2d.md)) exist in two
+versions. The v1 format is **unsigned by design**: a relay must be able to
+re-originate it without keys, so a neighbour can claim reachability it does
+not have, inflate or deflate metrics, or replay an old advert. Such routes
+are learned at notice level only.
 
-What the router does about it: an advert is accepted only on a real ingress
-link (locally injected adverts are refused), relayed adverts have their
-metrics recomputed per hop instead of trusted verbatim, `0xFF` means
-unreachable and is never learned, and advert entries never become unicast
-facts beyond a best-metric next hop. What it cannot do is authenticate the
-claim. Treat advert-derived routes as hints, not authenticated facts: the
+v1.2.1 adds a signed v2 advert: the origin binds its route list to an
+Ed25519 public key, and a router with that key pinned through
+`popopx_router_set_advert_issuer()` stores the derived routes as
+`TRUSTED`. Trusted routes cannot be forged without the origin key, and a
+notice-level advert can never overwrite a trusted route (trusted adverts
+may upgrade notice-level ones; static routes are never displaced). The
+metric stays outside the signature because every relay bumps it, so it
+remains advisory even on trusted routes.
+
+Local mitigations are unchanged: an advert is accepted only on a real
+ingress link (locally injected adverts are refused), relayed adverts have
+their metrics recomputed per hop instead of trusted verbatim, `0xFF` means
+unreachable and is never learned, malformed payloads and bad signatures
+are dropped before any state change, and a per-ingress-link rate limit
+(8 adverts per 1000 ms by default) bounds the work a flood can force. The
 session layer still decides whether a data frame is genuine, and
 availability still needs redundant paths.
 
@@ -130,7 +146,12 @@ v1.2 routes every credential decision through one gate,
 pinned anchor, binds `subject` to the expected key in constant time and then
 consults the loaded CRL; the same call backs the peer-credential handshake
 path, the local credential presented by `popopx_connect()` and the adoption
-of the persisted credential inside `popopx_init()`. A revoked
+of the persisted credential inside `popopx_init()`. v1.2.1 extends the gate
+to delegation: `popopx_authorization_check_chain()` takes a root-first
+chain of 1..`PECS_CRED_MAX_CHAIN` credentials, requires every link to
+attenuate, binds the leaf to `expected_subject` and checks every link
+against the CRL — revoking an intermediate key denies the whole chain.
+`popopx_authorization_check()` is exactly the depth-1 case. A revoked
 `(subject, serial)` pair is `POPOPX_ERR_CREDENTIAL` in every configuration.
 `cfg.fail_closed` governs CRL availability only: without a verified list a
 closed node refuses with `POPOPX_ERR_NOTFOUND`, an open node proceeds, and
@@ -141,25 +162,37 @@ revocation of a known subject is never forgiven. Refusals are counted in
   (`not_before` or `not_after`) is denied `POPOPX_ERR_TIME` when the handle
   has no wall clock (`cfg.time` is NULL). The window is never silently
   extended by reading "now" as zero.
-- **Signer binding at init** — with `cfg.signer` set, `popopx_init()`
-  compares the signer's `pubkey()` output with `identity.pub` in constant
-  time; a mismatch is `POPOPX_ERR_BINDING`, a missing callback is
-  `POPOPX_ERR_ARG`, and a failing callback propagates its error. The
-  reserved `popopx_identity_provider` ABI (`POPOPX_IDENTITY_PROVIDER_ABI`
-  1) is header-only in v1.2 and is never called by the core.
-- **CRL load taxonomy** — startup classifies the stored list as
-  `POPOPX_ERR_NOTFOUND` (absent), `POPOPX_ERR_CORRUPT` (a malformed epoch
-  key, or a blob that fails decode/verify) or `POPOPX_ERR_IO` (backend
-  failure). Backend I/O propagates even with `fail_closed = 0`; freshness
-  failures stay `POPOPX_ERR_TIME`. `fail_closed` relaxes only the taxonomy:
-  at `0` every non-I/O outcome becomes "no valid list" and the gate above
-  makes the decision.
-- **Epoch anti-rollback at load** — the stored blob is checked against
-  `PECS_STORE_KEY_CRL_EPOCH`, so an image restored to an older list under a
-  newer counter is rejected instead of trusted. `popopx_crl_store()` keeps
-  the pair consistent by erasing the blob when the epoch write fails; the
-  storage erase contract returns `POPOPX_OK` only when the key is gone and
-  `POPOPX_ERR_NOTFOUND` when it was already absent, and both mean success.
+- **Signer and provider binding at init** — with `cfg.signer` set,
+  `popopx_init()` compares the signer's `pubkey()` output with
+  `identity.pub` in constant time; a mismatch is `POPOPX_ERR_BINDING`, a
+  missing callback is `POPOPX_ERR_ARG`, and a failing callback propagates
+  its error. `cfg.identity_provider` gets the same treatment under ABI 2
+  (`POPOPX_IDENTITY_PROVIDER_ABI` 2): a wrong version or a missing
+  `public_key`/`sign`/`dh` hook is `POPOPX_ERR_ARG`, and a provider whose
+  public key differs from `identity.pub` is `POPOPX_ERR_BINDING`.
+  Provider-backed sessions then sign through the provider and re-verify
+  each proof against its own key.
+- **CRL load taxonomy** — startup classifies the stored state as
+  `POPOPX_ERR_NOTFOUND` (no commit marker and no legacy pair),
+  `POPOPX_ERR_CORRUPT` (a malformed marker or active slot — magic, length,
+  CRC, version, slot id — a slot/marker epoch mismatch, or a blob that
+  fails decode/verify) or `POPOPX_ERR_IO` (backend failure). Backend I/O
+  propagates even with `fail_closed = 0`; freshness failures stay
+  `POPOPX_ERR_TIME`. `fail_closed` relaxes only the taxonomy: at `0` every
+  non-I/O outcome becomes "no valid list" and the gate above makes the
+  decision.
+- **Two-slot anti-rollback at load** — the commit marker names the active
+  slot and carries the epoch; the loader trusts only that slot, requires
+  its epoch to equal the marker's, and never falls back to the inactive
+  slot when the active one is missing or corrupt. A slot blob rolled back
+  under a current marker is therefore rejected, and `popopx_crl_store()`
+  requires each new epoch to be strictly greater (`POPOPX_ERR_VERSION` on
+  an equal epoch, so a replayed list cannot resurrect a revoked
+  credential). The write order — erase inactive, write it, then write the
+  marker — leaves a readable list after an interruption at any single
+  step; the storage erase contract returns `POPOPX_OK` when the key is
+  gone and `POPOPX_ERR_NOTFOUND` when it was already absent, and both mean
+  success.
 - **Re-attenuation at verify time** — `popopx_credential_verify_chain()`
   (depth 1..`PECS_CRED_MAX_CHAIN`, currently 4) anchors the root at the
   pinned key, verifies every link signature, and re-checks the attenuation
@@ -167,10 +200,43 @@ revocation of a known subject is never forgiven. Refusals are counted in
   window lies inside the parent's, and `SELF_ISSUED` is accepted only at the
   root. Without a wall clock — `popopx_time_info` NULL or
   `POPOPX_TIME_UNTRUSTED` — any windowed link is `POPOPX_ERR_TIME`; with
-  `POPOPX_TIME_WALL` the windows are enforced.
+  `POPOPX_TIME_WALL` the windows are enforced. The authorization gate
+  re-applies the same rules at decision time:
+  `popopx_authorization_check_chain()` re-verifies signatures and
+  attenuation and consults the CRL for every link.
 
 Revocation mechanics stay in [Revocation](revocation.md) and the release
 history in the [changelog](changelog.md).
+
+## Security-closure hardening (v1.2.1)
+
+v1.2.1 closes the findings of the v1.2 code review; every item carries a
+regression test in the host suite.
+
+1. **Pairing replay across reboots** — accepted offer bindings persist in
+   a CRC-protected ring under `pair_used` and are written before
+   `popopx_pairing_accept()` returns, so a captured offer cannot pair
+   twice even on a device without an RTC. Residual risk: an offer older
+   than `PECS_PAIR_REPLAY_SLOTS` newer pairings can be replayed again.
+2. **Noise static-key boundary** — identity-provider ABI 2 adds the `dh`
+   hook, so a hardware provider runs the handshake without the static
+   scalar ever entering RAM; provider and seed sessions produce the
+   identical transcript.
+3. **CRL power-loss atomicity** — the two-slot transaction with a commit
+   marker and a one-time legacy migration replaces the single-blob
+   protocol; an interruption at any step leaves a readable list, and a
+   rolled-back slot blob is detected instead of trusted.
+4. **Delegation chains at the decision point** —
+   `popopx_authorization_check_chain()` re-verifies every link, re-checks
+   attenuation and windows, and denies the whole chain when an
+   intermediate key is revoked; the depth-1 gate is not weakened.
+5. **Route advert forgery** — signed v2 adverts, issuer pinning with a
+   `TRUSTED` tier, route aging and per-ingress-link rate limiting;
+   unsigned v1 adverts remain notice-level for mixed fleets.
+6. **Concurrency and resource bounds** — the router threading contract is
+   documented normatively (see [D2D frames and routing](d2d.md)), and CI
+   now enforces tiered size budgets plus a report-only stack-usage
+   census.
 
 ## Implementation notes
 

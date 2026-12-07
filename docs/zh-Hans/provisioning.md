@@ -67,6 +67,24 @@ popopx-provision show device.pxprov
 - **STM32**：种子注入读保护的 Flash，由
   `popopx_identity_from_seed()` 恢复身份。
 
+## 持久状态键（v1.2.1）
+
+除身份与凭证外，v1.2.1 设备还拥有以下 `popopx_storage` 键：
+
+| 键 | 写入方 | 内容 |
+|----|--------|------|
+| `pair` | `popopx_pair()`、`popopx_init()` | 本机凭证 |
+| `pair_used` | `popopx_pairing_accept()` | 已消费挑战环（CRC 保护） |
+| `crl_a`、`crl_b` | `popopx_crl_store()` | CRL 槽记录（16 字节头 + 列表） |
+| `crl_commit` | `popopx_crl_store()` | 12 字节提交标记 |
+| `crl`、`crl_epoch` | v1.1 固件 | 旧格式对，迁移时读取一次后擦除 |
+
+配置站只预置 `pair`（或把配对留给首次启动）；其余都是设备自有状态。
+因此恢复出厂设置必须考虑全部七个键：`popopx_crl_store_clear()` 覆盖
+五个 CRL 键，`popopx_pair_used_reset()` 清空重放环。只删除 `pair` 会
+留下一台仍拒绝重放 offer、仍执行旧撤销列表的设备 —— 当设备要改换
+归属时，这恰恰可能是错的。
+
 ## 秘密处理
 
 - 授权种子永远不离开配置站；条件允许时使用硬件密钥库。

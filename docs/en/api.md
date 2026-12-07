@@ -21,6 +21,10 @@ int popopx_rekey(popopx *h);
 int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
                                size_t cred_len,
                                const uint8_t expected_subject[32]);
+int popopx_authorization_check_chain(popopx *h,
+                                     const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32]);
 int popopx_stats(const popopx *h, popopx_stats_snapshot *out);
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
                              size_t len);
@@ -81,6 +85,15 @@ and at init when it adopts the credential persisted under
 subject-mismatched stored credential is not adopted (`own_cred_len` stays
 0).
 
+`popopx_authorization_check_chain()` is the delegation-aware form: it
+accepts a root-first chain of 1 .. `PECS_CRED_MAX_CHAIN` credentials,
+re-runs the chain verification against the pinned anchor, requires the leaf
+subject to equal `expected_subject` in constant time and consults the CRL
+for every link — revoking an intermediate key denies the whole chain. The
+time-trust and fail-open/fail-closed rules are unchanged; every refusal
+except `POPOPX_ERR_ARG` counts in the same `authz_denied` counter.
+`popopx_authorization_check()` is exactly the depth-1 case.
+
 ### Runtime counters
 
 ```c
@@ -134,9 +147,13 @@ The v1.2 behaviour is described in [Sessions](sessions.md),
 | `PECS_TOPIC_MAX` | 32 | application topic length limit |
 | `PECS_CRL_MAX_ENTRIES` | 16 | entries per revocation list |
 | `PECS_ROUTE_ADVERTISE_MS` | 30000 | route advert cadence, 0 disables |
+| `PECS_ROUTE_ADVERTISE_LIFETIME_MS` | 90000 | learned-route aging window, 0 disables |
+| `PECS_ADVERT_RATE_WINDOW_MS` | 1000 | per-link advert rate window |
+| `PECS_ADVERT_RATE_MAX` | 8 | adverts accepted per link per window |
 | `PECS_BCAST_DEDUP_SLOTS` | 16 | broadcast dedup table slots |
 | `PECS_OTA_MAX_PUBLISHERS` | 4 | trusted publisher keys per OTA begin |
 | `PECS_REKEY_TOMBSTONE_FRAMES` | 16 | old-key frames tolerated after a rekey |
+| `PECS_PAIR_REPLAY_SLOTS` | 4 | persisted pairing replay ring slots (1 .. 15) |
 
 Compile-time only; there is no runtime configuration and no allocation.
 The frozen wire numbers are also exported in `generated/pecs_constants.json`
@@ -224,11 +241,21 @@ states the clock's trust level: `now_s` is only meaningful with
 `time_info`) a link that carries a validity window is rejected with
 `POPOPX_ERR_TIME` instead of being silently extended.
 
+Chain verification proves validity, not authorization: the handle's
+`popopx_authorization_check_chain()` re-runs it at the decision point,
+pins the leaf subject and consults the CRL for every link.
+
 ## Sessions (`pecs_session.h`)
 
 ```c
 int popopx_session_init(popopx_session *s, popopx_role role,
                         const popopx_identity *local);
+int popopx_session_init_ex(popopx_session *s, popopx_role role,
+                           const popopx_identity *local,
+                           const uint8_t eph_priv[32]);
+int popopx_session_init_provider(popopx_session *s, popopx_role role,
+                                 const popopx_identity_provider *provider,
+                                 const uint8_t eph_priv[32]);
 int popopx_session_write(popopx_session *s, uint8_t *out, size_t cap,
                          const void *payload, size_t plen, size_t *out_len);
 int popopx_session_read(popopx_session *s, const uint8_t *msg, size_t len,
@@ -274,6 +301,37 @@ session already FAILED, or the peer proof is verified. The counters in
 `auth_rejects`, `timeouts`, `poisons`, `rekeys` and `rekey_stragglers`; see
 [Sessions](sessions.md) for the rekey sequencing.
 
+## Identity provider (`secure_storage.h`)
+
+```c
+#define POPOPX_IDENTITY_PROVIDER_ABI 2
+
+typedef struct popopx_identity_provider {
+    uint8_t abi_version;                 /* must be ABI 2 */
+    uint8_t public_key[32];              /* Ed25519 public key of the identity */
+    int (*sign)(void *ctx, const void *msg, size_t len, uint8_t sig[64]);
+    int (*dh)(void *ctx, uint8_t out[32], const uint8_t peer_u[32]);
+    void *ctx;
+} popopx_identity_provider;
+```
+
+ABI 2 keeps the static Ed25519 scalar inside the provider. `sign()` must
+produce an Ed25519 signature under `public_key`; `dh()` must compute
+`X25519(static_scalar, peer_u)` and reject an all-zero result
+(`POPOPX_ERR_CRYPTO`) — that is also how a secure element without an
+RTC/PAL RNG still runs the static Noise step. When `peer_u` is the
+Montgomery base point, `dh()` returns the identity's Montgomery public key,
+which the session uses to bind its static key. `popopx_session_init_provider()`
+builds the same handshake transcript as `popopx_session_init_ex()` and
+self-verifies the provider's identity-proof signature against the public key
+before sending it (`POPOPX_ERR_CREDENTIAL` on mismatch); the seed never
+enters the session state. `popopx_identity_provider_software()` returns a
+software provider over a `popopx_identity`. Set `popopx_config.identity_provider`
+before `popopx_init()`: a wrong ABI or a missing callback fails with
+`POPOPX_ERR_ARG`, and a provider whose `public_key` differs from
+`cfg.identity` fails with `POPOPX_ERR_BINDING`. See
+[Secure storage](secure-storage.md).
+
 ## D2D (`pecs_d2d.h`)
 
 ```c
@@ -287,9 +345,16 @@ const popopx_route *popopx_router_route_find(const popopx_router *r,
                                              uint64_t dst);
 int popopx_router_handle(popopx_router *r, int in_link,
                          const uint8_t *frame, size_t len);
+int popopx_router_handle_at(popopx_router *r, int in_link,
+                            const uint8_t *frame, size_t len, uint64_t now_ms);
+int popopx_router_tick(popopx_router *r, uint64_t now_ms);
 int popopx_router_poll(popopx_router *r, uint8_t *out, size_t cap,
                        size_t *len);
 int popopx_router_advertise(popopx_router *r, uint64_t now_ms);
+int popopx_router_set_advert_signer(popopx_router *r,
+                                    const popopx_signer *signer);
+int popopx_router_set_advert_issuer(popopx_router *r,
+                                    const uint8_t ed_pub[32]);
 void popopx_router_set_overflow(popopx_router *r, uint8_t policy);
 void popopx_router_get_stats(const popopx_router *r, popopx_router_stats *out);
 ```
@@ -301,7 +366,20 @@ link is configured. `popopx_router_set_overflow()` accepts
 `PECS_QUEUE_DROP_OLDEST` (1, single-threaded contract only);
 `popopx_router_get_stats()` fills `routes_used`, `rx_frames`, `forwarded`,
 `dropped_ttl`, `dropped_noroute`, `dropped_full`, `dropped_dup`,
-`dropped_malformed`, `adverts_sent`, `adverts_recv` and `adverts_relayed`.
+`dropped_malformed`, `adverts_sent`, `adverts_recv`, `adverts_relayed`,
+plus the v1.2.1 counters `adverts_rate_limited`, `adverts_sig_rejected`,
+`adverts_trusted` and `routes_expired`.
+
+Adverts are signed v2 when `popopx_router_set_advert_signer()` is
+configured; `NULL` reverts to unsigned v1 adverts. Only adverts signed by
+the key pinned with `popopx_router_set_advert_issuer()` become TRUSTED
+routes (all others stay notice level; `NULL` clears the pin), and a trusted
+advert never displaces a STATIC route. `popopx_router_handle_at()` applies
+the per-link rate limit of `PECS_ADVERT_RATE_MAX` adverts per
+`PECS_ADVERT_RATE_WINDOW_MS` (`now_ms == 0` disables it) and
+`popopx_router_tick()` ages learned routes after
+`PECS_ROUTE_ADVERTISE_LIFETIME_MS` without liveness evidence (0 disables
+aging); see [D2D frames and routing](d2d.md).
 
 ## OTA (`pecs_ota.h`)
 

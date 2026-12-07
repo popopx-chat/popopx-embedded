@@ -4,7 +4,7 @@ PECS 不依赖操作系统。核心是纯 C11：没有堆分配，除 `memcpy`/`
 外不依赖 libc；所有平台相关内容只通过三个接缝进入：`popopx_pal` vtable
 （时间、熵、锁、日志）、搬运完整 D2D 帧的传输适配器，以及持久化少量
 重启后仍需保留的数值的存储适配器。本指南按这三个接缝讲解移植步骤、
-v1.2 的调优参数，以及仓库中每个平台都要通过的 CI 检查。
+v1.2.1 的调优参数，以及仓库中每个平台都要通过的 CI 检查。
 
 ## PAL 契约
 
@@ -93,6 +93,27 @@ typedef struct popopx_pal {
 线程契约下有效；默认的 `PECS_QUEUE_DROP_NEWEST` 保持无锁 SPSC 环形
 缓冲区成立。
 
+## 并发契约
+
+以下规则是路由器与高层句柄写入时所依据的契约；破坏它们得到的是损坏，
+而不是错误码。
+
+- 整个 `popopx_*` / `popopx_router_*` 接口是线程 API，不是 ISR API。
+  任何路由器或句柄调用都不得在中断上下文运行。
+- ISR 只允许把收到的字节或帧投进 transport 自己的 SPSC RX 环后返回；
+  由所有者线程用 `popopx_router_handle()` 排空。
+- 每个路由器或高层 `popopx` 句柄只有一个所有者线程调用 `handle`、
+  `poll`、`tick`、`advertise` 以及路由与 signer 设置函数。把路由器交给
+  其他线程需要 PAL 锁或线程之间的队列。
+- `PECS_QUEUE_DROP_OLDEST` 只在该单线程契约下有效；默认的
+  `PECS_QUEUE_DROP_NEWEST` 环在单生产者/单消费者之间保持无锁 SPSC。
+- 链路发送回调运行在调用者的上下文（调用 `handle`、`poll` 或
+  `advertise` 的线程）。回调不得阻塞，也不得回调同一个路由器；测试台
+  把路由器串联起来正是靠回调直接喂给另一个路由器。
+- `popopx_router_tick()` 与 `popopx_router_advertise()` 必须与
+  `handle()` 在同一上下文调用；普通 `handle()` 使用最近一次 tick
+  记录的时间戳。
+
 ## 传输适配器接口
 
 传输只有一个函数：
@@ -119,25 +140,31 @@ typedef struct popopx_transport {
 
 ## 存储与安全存储接口
 
-`popopx_storage` 是带 `read`、`write`、`erase` 的键值适配器。SDK 只用
-三个键：
+`popopx_storage` 是带 `read`、`write`、`erase` 的键值适配器。SDK 使用
+五个键，一次性迁移期间还会出现两个旧键：
 
 | 键 | 内容 | 上限 |
 |----|------|------|
 | `pair` | `popopx_pair()` 学到的本机凭证 | `PECS_CRED_MAX_SIZE`（193 字节） |
-| `crl` | 编码后的撤销列表 | 16 条时 760 字节 |
-| `crl_epoch` | 单调 u32 纪元 | 4 字节 |
+| `pair_used` | 已消费配对挑战环 | `PECS_PAIR_REPLAY_SLOTS` 条记录 |
+| `crl_a`、`crl_b` | CRL 槽记录（16 字节头 + 编码列表） | 各 776 字节 |
+| `crl_commit` | 指明活动槽的提交标记 | 12 字节 |
+| `crl`、`crl_epoch` | v1.1 旧格式对，迁移时读取一次后擦除 | 760 + 4 字节 |
 
-写入必须在返回前持久化，且 `write()` 的原子性要足以保证撕裂写入不会把
-`crl` 与错误的 `crl_epoch` 配在一起；`popopx_crl_store()` 先写列表、
-再写纪元，纪元写入失败时擦除列表。键不存在时 `read()` 返回
-`POPOPX_ERR_NOTFOUND`，`cap` 太小时返回 `POPOPX_ERR_BUFFER`。
-`popopx_memstore`（4 槽 x 1024 字节）是内存参考后端；在硬件上请封装
-NVS、读保护分区或加密键值存储。
+写入与擦除必须在返回前持久化：两槽 CRL 事务假定它观察为完成的每一步
+都能熬过掉电。单键内的撕裂写由每条记录携带的 magic/CRC 捕获，因此
+适配器不需要跨键原子性。键不存在时 `read()` 返回
+`POPOPX_ERR_NOTFOUND`，`cap` 太小时返回 `POPOPX_ERR_BUFFER`；
+`erase()` 在键此刻确实不存在时返回 `POPOPX_OK`，键本来就不存在时
+返回 `POPOPX_ERR_NOTFOUND`。`popopx_memstore`（8 槽 x 1024 字节）是
+内存参考后端；在硬件上请封装 NVS、读保护分区或加密键值存储。
 
 `popopx_signer` 是私钥的硬件边界：只有 `pubkey()` 与 `sign()`，而
 `popopx_signer_sign_checked()` 会在畸形凭证发出之前拒绝损坏的适配器。
-种子无需进入主机地址空间。签名器对象必须比句柄存活更久。
+种子无需进入主机地址空间，签名器对象必须比句柄存活更久。ABI 2 的
+`popopx_identity_provider` 走得更远：它把 Noise 静态标量也留在边界
+之内，其 `dh` 钩子取代会话中每一次静态密钥 X25519 计算（见
+[安全存储](secure-storage.md)）。
 
 ## 初始化前的凭证预置
 
@@ -160,7 +187,7 @@ NVS、读保护分区或加密键值存储。
 ## 内存调优
 
 所有可调项都是 `include/popopx/pecs_config.h` 中的编译期宏，标出范围
-的同时也镜像为 Kconfig 选项。v1.2 的默认值：
+的同时也镜像为 Kconfig 选项。v1.2.1 的默认值：
 
 | 宏 | 默认值 | Kconfig 范围 | 说明 |
 |----|--------|--------------|------|
@@ -174,6 +201,10 @@ NVS、读保护分区或加密键值存储。
 | `PECS_TOPIC_MAX` | 32 | 1..64 | 主题长度上限 |
 | `PECS_CRL_MAX_ENTRIES` | 16 | 1..128 | CRL 大小 56 + 40n + 64 |
 | `PECS_ROUTE_ADVERTISE_MS` | 30000 | 0..3600000 | 0 表示关闭通告 |
+| `PECS_ROUTE_ADVERTISE_LIFETIME_MS` | 90000 | 0..86400000 | 0 表示关闭路由老化 |
+| `PECS_ADVERT_RATE_WINDOW_MS` | 1000 | 100..60000 | 每链路通告限速窗口 |
+| `PECS_ADVERT_RATE_MAX` | 8 | 1..64 | 每链路每窗口通告数 |
+| `PECS_PAIR_REPLAY_SLOTS` | 4 | 1..15 | 持久化的已消费挑战 |
 | `PECS_BCAST_DEDUP_SLOTS` | 16 | 4..256 | 每槽 20 字节静态 RAM |
 | `PECS_OTA_MAX_PUBLISHERS` | 4 | 1..8 | 受信发布方密钥数 |
 | `PECS_REKEY_TOMBSTONE_FRAMES` | 16 | 0..255（头文件固定 16） | 旧密钥滞后帧预算 |
@@ -184,7 +215,7 @@ NVS、读保护分区或加密键值存储。
 `PECS_MAX_ENCRYPTED_PAYLOAD` 再减去 8 字节序列号与 16 字节标签
 （966）。`PECS_QUEUE_OVERFLOW_POLICY` 默认
 `PECS_QUEUE_DROP_NEWEST`；`POPOPX_MAX_SUBSCRIPTIONS` 为 8，内存
-memstore 为 4 个 1024 字节槽。冻结的线上数值导出到
+memstore 为 8 个 1024 字节槽。冻结的线上数值导出到
 `generated/pecs_constants.json`，由
 `python3 scripts/gen_constants.py --check` 校验。
 
@@ -232,30 +263,38 @@ cmake -S . -B build-fuzz -DCMAKE_BUILD_TYPE=Release \
   -DPECS_BUILD_TOOLS=OFF -DPECS_FUZZ_ITERATIONS=200000
 cmake --build build-fuzz --target test_fuzz -j"$(nproc)"
 ctest --test-dir build-fuzz -R '^test_fuzz$' --output-on-failure
+cmake -S . -B build-stack -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="-fstack-usage"
+cmake --build build-stack --target pecs -j"$(nproc)"
+python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 覆盖率任务以 `-DPECS_COVERAGE=ON` 构建，并强制执行
-`gcovr --filter 'core/' --fail-under 60`。Release、消毒器、变体与模糊
-测试都必须保持绿色：变体构建证明这些宏确实是编译期的，而 ASan/UBSan
-能捕获功能测试漏掉的指针与算术错误。
+`gcovr --filter 'core/' --fail-under-line 87`。Release、消毒器、变体与
+模糊测试都必须保持绿色：变体构建证明这些宏确实是编译期的，而
+ASan/UBSan 能捕获功能测试漏掉的指针与算术错误。栈用量步骤只做报告：
+它解析 GCC/Clang 的 `.su` 文件并打印最大的栈帧，标出动态或不设界的
+帧，供移植方预算栈空间。
 
 固件目标还要通过体积门禁。`scripts/check-size.py` 对 ELF 运行
 `<工具链>-size -B`，把 flash 视为 `text + data`、RAM 视为
-`data + bss`，并与 `scripts/size-budgets.json` 比较：
+`data + bss`（ESP32-S3 步骤改读 IDF 镜像报告），并与
+`scripts/size-budgets.json` 比较。Schema 2 为每块板保留三个档位：
 
-| 板卡键 | flash 预算 | RAM 预算 |
-|--------|------------|----------|
-| `esp32s3` | 319300 | 33200 |
-| `stm32-f407` | 22300 | 5800 |
-| `stm32-h563` | 22200 | 5800 |
-| `zephyr-nrf52840` | 49000 | 51200 |
-| `rp2040` | 94500 | 36400 |
+| 档位 | 含义 | CI 效果 |
+|------|------|---------|
+| `minimal` | 校准值 +1% | 仅警告 |
+| `recommended` | 校准值 +3% | **门禁**；默认 `--tier` |
+| `full` | 校准值 +10% | 硬上限，即使所选框位更宽也失败 |
 
-调用示例：
+档位阶梯必须单调 —— 否则 `check-size.py` 以退出码 2 失败。数值以该
+JSON 为唯一来源；在 v1.2.1 测量轮完成校准之前，三档暂取 v1.2.0 的
+校准值。调用示例：
 
 ```sh
 python3 scripts/check-size.py --board stm32-f407 \
-    --elf build-f407/pecs_stm32_demo.elf --size-tool arm-none-eabi-size
+    --elf build-f407/pecs_stm32_demo.elf --size-tool arm-none-eabi-size \
+    --tier recommended
 ```
 
 ## 常见陷阱
@@ -276,9 +315,9 @@ python3 scripts/check-size.py --board stm32-f407 \
 5. **链路索引不一致。** `cfg.link` 必须小于 `PECS_MAX_LINKS`，并与
    路由表项及适配器 `send()` 的 link 参数一致。ESP32 示例在 UART1 上
    使用链路 0；Zephyr 示例使用链路 1。
-6. **存储不持久。** CRL 纪元协议假设 `crl` 与 `crl_epoch` 能在掉电后
-   保留，且不会被撕裂配对。纯 RAM 后端会在重启后静默地让已撤销凭证
-   重新生效。
+6. **存储不持久。** 两槽 CRL 事务假定它观察为成功的每次写入与擦除都能
+   熬过掉电。确认了写入却未真正持久化的后端可能丢失最新列表，纯 RAM
+   后端会在重启后静默地让已撤销凭证重新生效。
 7. **并发生产/消费时使用 `DROP_OLDEST`。** 该策略仅在路由的单线程
    契约下有效；否则会破坏无锁 SPSC 环形缓冲区。保持默认的
    `PECS_QUEUE_DROP_NEWEST`，或串行化访问。

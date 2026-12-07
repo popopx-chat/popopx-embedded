@@ -56,7 +56,9 @@ shasum -a 256 -c SHA256SUMS        # macOS
    `cli_tools` 端到端）、变体限制差分构建
    （`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`）、
    20 万次变异模糊冒烟、gcovr 覆盖率下限（`core/` 上
-   `--fail-under 60`）、生成常量校验、文档一致性、打包、产物上传；
+   `--fail-under-line 87`）、只做报告的 `-fstack-usage` 栈用量普查
+   （`scripts/stack-usage.py`）、生成常量校验、文档一致性、打包、产物
+   上传；
 2. **esp32s3** —— 在 `espressif/idf:release-v5.4` 内真实执行
    `idf.py build`，`idf.py size` 输出到任务摘要，
    `scripts/check-size.py` 强制执行 Flash/RAM 尺寸预算，上传固件产物；
@@ -71,6 +73,21 @@ shasum -a 256 -c SHA256SUMS        # macOS
    产物。
 
 发布标签必须建立在 CI 全绿的提交上。
+
+## 尺寸预算分档
+
+固件预算存放在 `scripts/size-budgets.json`（schema 2），每次发布按实测
+运行重新标定。每块板在同一份镜像上携带三个分档：
+
+| 分档 | 余量 | 执行方式 |
+|------|------|----------|
+| `minimal` | 实测 +1% | 仅警告 |
+| `recommended` | 实测 +3% | CI 门禁（默认 `--tier`） |
+| `full` | 实测 +10% | 任何分档下的硬上限 |
+
+`scripts/check-size.py` 在测量失败或分档阶梯非单调时以 2 退出；镜像
+超过 `full` 或所选分档时以 1 退出。CI 始终以 `--tier recommended`
+把关；JSON 是唯一事实来源 —— 评审里引用的单板数值会过时，文件不会。
 
 ## 支持矩阵
 

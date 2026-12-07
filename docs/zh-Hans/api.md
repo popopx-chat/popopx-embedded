@@ -21,6 +21,10 @@ int popopx_rekey(popopx *h);
 int popopx_authorization_check(popopx *h, const uint8_t *cred_buf,
                                size_t cred_len,
                                const uint8_t expected_subject[32]);
+int popopx_authorization_check_chain(popopx *h,
+                                     const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32]);
 int popopx_stats(const popopx *h, popopx_stats_snapshot *out);
 int popopx_transport_receive(popopx *h, uint8_t link, const uint8_t *frame,
                              size_t len);
@@ -73,6 +77,13 @@ void *time_ms_ctx;
 `PECS_STORE_KEY_PAIR` 下持久化的凭证时。CRL 先于采纳加载，因此被撤销或
 subject 不匹配的已存凭证不会被采纳（`own_cred_len` 保持 0）。
 
+`popopx_authorization_check_chain()` 是感知委托的形态：它接受一条根在前、
+长度 1 .. `PECS_CRED_MAX_CHAIN` 的凭证链，用固化锚重跑链校验，以常数
+时间要求叶子主体等于 `expected_subject`，并对每一节查询 CRL —— 吊销
+中间层密钥会让整条链被拒。时间信任与失败开放/关闭规则不变；除
+`POPOPX_ERR_ARG` 外的每次拒绝都计入同一个 `authz_denied` 计数器。
+`popopx_authorization_check()` 正是深度为 1 的特例。
+
 ### 运行时计数器
 
 ```c
@@ -124,9 +135,13 @@ v1.2 的行为详见[会话](sessions.md)、[D2D 帧与路由](d2d.md)、
 | `PECS_TOPIC_MAX` | 32 | 应用主题长度上限 |
 | `PECS_CRL_MAX_ENTRIES` | 16 | 每份撤销列表的条目数 |
 | `PECS_ROUTE_ADVERTISE_MS` | 30000 | 路由通告节奏，0 表示禁用 |
+| `PECS_ROUTE_ADVERTISE_LIFETIME_MS` | 90000 | 学到的路由的老化窗口，0 表示禁用 |
+| `PECS_ADVERT_RATE_WINDOW_MS` | 1000 | 每链路通告限速窗口 |
+| `PECS_ADVERT_RATE_MAX` | 8 | 每链路每窗口接受的通告数 |
 | `PECS_BCAST_DEDUP_SLOTS` | 16 | 广播去重表槽位数 |
 | `PECS_OTA_MAX_PUBLISHERS` | 4 | 每次 OTA begin 的可信发布方公钥数 |
 | `PECS_REKEY_TOMBSTONE_FRAMES` | 16 | 重密钥后容忍的旧密钥帧数 |
+| `PECS_PAIR_REPLAY_SLOTS` | 4 | 持久化配对重放环的槽位数（1 .. 15） |
 
 仅编译期生效；没有运行时配置，也没有内存分配。冻结的线路数字同时导出
 到 `generated/pecs_constants.json`，并由 CI 中的
@@ -213,11 +228,21 @@ v1.1 的校验改为锚定式：`trust_anchor` 必须非 NULL，且凭证发行�
 NULL）时，携带有效期窗口的链接会以 `POPOPX_ERR_TIME` 被拒绝，而不是被
 悄悄延长。
 
+链校验只证明有效性，不构成授权：句柄的
+`popopx_authorization_check_chain()` 在判定点重跑链校验、钉住叶子主体，
+并对每一节查询 CRL。
+
 ## 会话（`pecs_session.h`）
 
 ```c
 int popopx_session_init(popopx_session *s, popopx_role role,
                         const popopx_identity *local);
+int popopx_session_init_ex(popopx_session *s, popopx_role role,
+                           const popopx_identity *local,
+                           const uint8_t eph_priv[32]);
+int popopx_session_init_provider(popopx_session *s, popopx_role role,
+                                 const popopx_identity_provider *provider,
+                                 const uint8_t eph_priv[32]);
 int popopx_session_write(popopx_session *s, uint8_t *out, size_t cap,
                          const void *payload, size_t plen, size_t *out_len);
 int popopx_session_read(popopx_session *s, const uint8_t *msg, size_t len,
@@ -262,6 +287,34 @@ int popopx_session_rekey_abort(popopx_session *s);
 `replay_rejects`、`auth_rejects`、`timeouts`、`poisons`、`rekeys` 与
 `rekey_stragglers`；重密钥时序见[会话](sessions.md)。
 
+## 身份提供者（`secure_storage.h`）
+
+```c
+#define POPOPX_IDENTITY_PROVIDER_ABI 2
+
+typedef struct popopx_identity_provider {
+    uint8_t abi_version;                 /* 必须为 ABI 2 */
+    uint8_t public_key[32];              /* 身份的 Ed25519 公钥 */
+    int (*sign)(void *ctx, const void *msg, size_t len, uint8_t sig[64]);
+    int (*dh)(void *ctx, uint8_t out[32], const uint8_t peer_u[32]);
+    void *ctx;
+} popopx_identity_provider;
+```
+
+ABI 2 把静态 Ed25519 标量留在提供者内部。`sign()` 必须以 `public_key`
+产出 Ed25519 签名；`dh()` 必须计算 `X25519(static_scalar, peer_u)` 并
+拒绝全零结果（`POPOPX_ERR_CRYPTO`）—— 安全元件即便没有 RTC/PAL 随机源，
+也能借此完成静态 Noise 步骤。当 `peer_u` 为 Montgomery 基点时，`dh()`
+返回该身份的 Montgomery 公钥，会话用它绑定静态密钥。
+`popopx_session_init_provider()` 构造与 `popopx_session_init_ex()` 完全
+相同的握手记录，并在发出前用公钥自校验提供者的身份证明签名（不匹配返回
+`POPOPX_ERR_CREDENTIAL`）；种子不进入会话状态。
+`popopx_identity_provider_software()` 基于一个 `popopx_identity` 返回
+软件提供者。在 `popopx_init()` 之前设置
+`popopx_config.identity_provider`：ABI 错误或缺少回调以
+`POPOPX_ERR_ARG` 失败，提供者的 `public_key` 与 `cfg.identity` 不一致
+以 `POPOPX_ERR_BINDING` 失败。详见[安全存储](secure-storage.md)。
+
 ## D2D（`pecs_d2d.h`）
 
 ```c
@@ -275,9 +328,16 @@ const popopx_route *popopx_router_route_find(const popopx_router *r,
                                              uint64_t dst);
 int popopx_router_handle(popopx_router *r, int in_link,
                          const uint8_t *frame, size_t len);
+int popopx_router_handle_at(popopx_router *r, int in_link,
+                            const uint8_t *frame, size_t len, uint64_t now_ms);
+int popopx_router_tick(popopx_router *r, uint64_t now_ms);
 int popopx_router_poll(popopx_router *r, uint8_t *out, size_t cap,
                        size_t *len);
 int popopx_router_advertise(popopx_router *r, uint64_t now_ms);
+int popopx_router_set_advert_signer(popopx_router *r,
+                                    const popopx_signer *signer);
+int popopx_router_set_advert_issuer(popopx_router *r,
+                                    const uint8_t ed_pub[32]);
 void popopx_router_set_overflow(popopx_router *r, uint8_t policy);
 void popopx_router_get_stats(const popopx_router *r, popopx_router_stats *out);
 ```
@@ -288,7 +348,18 @@ void popopx_router_get_stats(const popopx_router *r, popopx_router_stats *out);
 `PECS_QUEUE_DROP_OLDEST`（1，仅限单线程契约）；
 `popopx_router_get_stats()` 填充 `routes_used`、`rx_frames`、`forwarded`、
 `dropped_ttl`、`dropped_noroute`、`dropped_full`、`dropped_dup`、
-`dropped_malformed`、`adverts_sent`、`adverts_recv` 与 `adverts_relayed`。
+`dropped_malformed`、`adverts_sent`、`adverts_recv` 与 `adverts_relayed`，
+以及 v1.2.1 计数器 `adverts_rate_limited`、`adverts_sig_rejected`、
+`adverts_trusted` 与 `routes_expired`。
+
+配置 `popopx_router_set_advert_signer()` 后通告以签名 v2 发出；传 `NULL`
+回退为未签名 v1 通告。只有用 `popopx_router_set_advert_issuer()` 钉住的
+密钥签名的通告才成为 TRUSTED 路由（其余保持提示级；传 `NULL` 清除钉住），
+而可信通告永远不会顶掉 STATIC 路由。`popopx_router_handle_at()` 按
+`PECS_ADVERT_RATE_MAX` 条 / `PECS_ADVERT_RATE_WINDOW_MS` 执行每链路限速
+（`now_ms == 0` 关闭限速），`popopx_router_tick()` 把
+`PECS_ROUTE_ADVERTISE_LIFETIME_MS` 内没有存活证据的学到的路由老化清除
+（0 表示禁用老化）；见[D2D 帧与路由](d2d.md)。
 
 ## OTA（`pecs_ota.h`）
 

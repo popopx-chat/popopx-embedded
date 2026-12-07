@@ -2,8 +2,9 @@
 
 v1.1 splits key handling into two adapters: a **signer** that keeps the
 private key behind a hardware boundary, and a **storage** interface for
-the state that must survive reboot (pairing credential, revocation list,
-CRL epoch).
+the state that must survive reboot (pairing credential, consumed pairing
+challenges, revocation list). v1.2.1 adds an identity-provider ABI that
+moves the Noise static key behind the same kind of boundary.
 
 ## The popopx_signer vtable
 
@@ -87,27 +88,71 @@ or CRL is emitted: a signature over the wrong bytes comes back as
 `POPOPX_ERR_CRYPTO`. Every SDK signing path calls it, so an adapter that
 silently signs the wrong message cannot produce a valid-looking artifact.
 
-## Reserved identity-provider ABI
+## Identity-provider ABI 2
 
-`secure_storage.h` also freezes an ABI for hardware that wants to own more
-of the identity lifecycle (attestation quotes, on-die key derivation,
-SE-backed identity rotation):
+`secure_storage.h` freezes an ABI for hardware that owns the whole identity
+lifecycle (attestation quotes, on-die key derivation, SE-backed rotation) —
+including the X25519 static-key Diffie-Hellman the Noise handshake needs:
 
 ```c
-#define POPOPX_IDENTITY_PROVIDER_ABI 1
+#define POPOPX_IDENTITY_PROVIDER_ABI 2
 
 typedef struct popopx_identity_provider {
-    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI */
-    int (*pubkey)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
+    uint32_t abi_version;      /* must be POPOPX_IDENTITY_PROVIDER_ABI      */
+    int (*public_key)(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN]);
     int (*sign)(void *ctx, const void *msg, size_t len,
                 uint8_t sig[PECS_ED25519_SIG_LEN]);
+    /* X25519(static_scalar, peer_u), output must not be all-zero.
+     * dh(ctx, out, {9}) must return the Montgomery public key matching the
+     * static scalar, i.e. the same value the handshake transmits. */
+    int (*dh)(void *ctx, uint8_t out[32],
+              const uint8_t peer_x25519_pub[32]);
     void *ctx;
 } popopx_identity_provider;
 ```
 
-This is reserved: the core never calls these hooks in v1.2 and
-`popopx_signer` remains the runtime interface. The layout is frozen so an
-adapter can be built today without a future header break.
+The `dh` oracle is what makes the boundary complete: the session runs the
+whole Noise handshake while the static scalar never leaves the element.
+The callback is invoked with the peer's X25519 public key for the
+`es`/`se` steps, and with the base point `{9}` at session init to learn
+the Montgomery public key that matches the static scalar. An all-zero
+output is rejected as `POPOPX_ERR_CRYPTO`.
+
+ABI 1 (v1.2.0) was header-only and never called by the core, so v1.2.1
+**replaces** the layout instead of extending it. An adapter built for
+ABI 1 is not silently misread: `popopx_session_init_provider()` and
+`popopx_init()` require `abi_version == 2` and return `POPOPX_ERR_ARG`
+otherwise. Porting an ABI 1 adapter means renaming `pubkey` to
+`public_key` and adding the `dh` hook.
+
+## Provider-backed Noise sessions
+
+`popopx_session_init_provider(s, role, provider, eph_priv)` runs the
+handshake against an ABI 2 provider. The transcript is identical to
+`popopx_session_init_ex()` — the transcript-constant tests pin both paths
+to the same bytes:
+
+- `public_key()` supplies the static Ed25519 key at init; the identity
+  proof is signed through `provider->sign()` and immediately re-verified
+  against that key, so a provider that signs with a different key returns
+  `POPOPX_ERR_CREDENTIAL` instead of emitting an unverifiable proof.
+- The static DH steps (`es`/`se`) call `provider->dh()`; a callback error
+  or an all-zero shared secret latches the session `FAILED` with
+  `POPOPX_ERR_CRYPTO`.
+- The seed and static scalar are never copied into the session: the
+  provider-mode state holds no private key material beyond the ephemeral
+  scalar the caller supplies.
+
+Set `popopx_config.identity_provider` and `popopx_init()` validates it the
+way it validates `cfg.signer`: a wrong `abi_version`, a NULL hook or a
+`public_key()` error fails initialization, and the public key must equal
+`identity.pub` in constant time or initialization fails with
+`POPOPX_ERR_BINDING` — a provider cannot stand in for an identity the
+device does not claim. Activated slots then run
+`popopx_session_init_provider()` instead of the seed path.
+`popopx_identity_provider_software()` fills ABI 2 over a
+`popopx_identity` for hosts and tests; the identity must outlive the
+provider.
 
 ## Plugging in an HSM or secure element
 
@@ -157,11 +202,17 @@ typedef struct popopx_storage {
 } popopx_storage;
 ```
 
-Keys are the short strings `pair`, `crl` and `crl_epoch`; values are at
-most 193 bytes (credential) and 760 bytes (CRL). `read()` returns
+Keys are the short strings `pair` (credential), `pair_used` (the
+consumed-challenge ring), `crl_a`/`crl_b` (payload slots) and `crl_commit`
+(marker); devices upgraded from v1.1 also surface the legacy `crl` and
+`crl_epoch` keys until the one-time migration clears them. Values are at
+most 193 bytes (credential), a few hundred bytes (ring records) and 776
+bytes (a slot record holding a 760-byte CRL). `read()` returns
 `POPOPX_ERR_BUFFER` when `cap` is too small and `POPOPX_ERR_NOTFOUND` for
-a missing key. Writes must be durable before returning: the CRL epoch
-protocol assumes a written list and epoch survive power loss.
+a missing key; `erase()` distinguishes `POPOPX_OK` (key now absent) from
+`POPOPX_ERR_NOTFOUND` (already absent). Writes and erases must be durable
+before returning: the two-slot CRL transaction assumes every step it
+observed as complete survives power loss.
 
 `popopx_memstore` is the reference RAM backend:
 
@@ -169,22 +220,27 @@ protocol assumes a written list and epoch survive power loss.
 popopx_memstore store;
 popopx_storage storage;
 
-popopx_memstore_init(&store, &storage);   /* 4 slots x 1024 bytes */
+popopx_memstore_init(&store, &storage);   /* 8 slots x 1024 bytes */
 ```
 
-Four slots cover the three keys with one spare; contents vanish at reboot,
-which is right for tests and benches. On real hardware wrap NVS, a
-read-protected flash partition or an encrypted key-value store; keep
-`write()` atomic enough that a torn write cannot pair a `crl` with the
-wrong `crl_epoch`.
+Eight slots cover the five in-use keys (plus the two legacy keys while a
+migration is pending) with room to spare; contents vanish at reboot, which
+is right for tests and benches. On real hardware wrap NVS, a
+read-protected flash partition or an encrypted key-value store. Per-key
+torn writes are caught by the record magic/CRC the loaders check, and
+interruptions between keys are the recovery cases documented in
+[Revocation](revocation.md), so the adapter does not need cross-key
+atomicity — only that a returned success is durable.
 
 ## What is shipped
 
 Shipped: the `popopx_signer` interface, `popopx_signer_software()`,
-`popopx_signer_sign_checked()`, the `popopx_storage` interface and the
-`popopx_memstore` RAM backend.
+`popopx_signer_sign_checked()`, the ABI 2 `popopx_identity_provider`
+interface with its `popopx_identity_provider_software()` reference
+backend, provider-backed sessions (`popopx_session_init_provider()`), the
+`popopx_storage` interface and the `popopx_memstore` RAM backend.
 
-Adapter-only: every hardware signer and every persistent storage backend.
-No secure-element driver, NVS glue or flash wear-levelling code ships in
-this tree; those adapters are yours to implement against the two structs
-above.
+Adapter-only: every hardware signer, every identity provider and every
+persistent storage backend. No secure-element driver, NVS glue or flash
+wear-levelling code ships in this tree; those adapters are yours to
+implement against the structs above.

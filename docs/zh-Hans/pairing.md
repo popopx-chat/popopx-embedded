@@ -89,7 +89,34 @@ typedef enum popopx_pair_state {
 - 对已处于 `ACTIVE` 的配对再次执行完成操作属于状态错误
   （`POPOPX_ERR_STATE`）。
 - 每次 `popopx_pairing_begin()` 都会生成新的 nonce；调用方未自行提供时
-  取自 PAL 熵源，因此旧的 offer URI 无法重放到新的配对轮次上。
+  取自 PAL 熵源，因此旧的 offer URI 无法重放到新的配对轮次上。接入了
+  存储适配器后，被接受的挑战还会被记录，把该防线延伸到重启之后（见下节）。
+
+## 已消费挑战的持久化（v1.2.1）
+
+没有 RTC 时，`not_after` 窗口无法阻止 offer 在断电重启后被重放：nonce
+才是挑战的一次性部分。因此 v1.2.1 通过存储适配器持久化一个小环，记录每个
+已被接受的 offer：
+
+- `popopx_pair_binding_init()` 推导 offer 的 64 字节绑定：`pairing_id`
+  （对带标签的 57 字节签名域做 SHA-256，因此同一 nonce 换个新窗口重签
+  仍会被识别）与 `offer_nonce_hash`（对带标签的 nonce 做 SHA-256）。
+- `popopx_pairing_init_store()` / `popopx_pairing_attach_store()` 把配对
+  上下文绑定到 `popopx_storage`。普通 `popopx_pairing_init()` 保持 v1.1
+  的内存内行为，字节级不变。
+- `popopx_pairing_accept()` 查询已持久化的环，命中即以
+  `POPOPX_ERR_REPLAY` 失败。更新后的记录在调用返回 `POPOPX_OK`
+  **之前**写盘，因此无法写入（IO/FULL）的后端会令配对失败，而不是悄悄
+  接受 offer。
+- 损坏的记录——magic、长度或 CRC 不对——以 `POPOPX_ERR_CORRUPT` 失败
+  关闭。`popopx_pair_used_reset()` 清空该环（用于恢复出厂），之后同一
+  offer 可再次被接受。
+- 环容量为 `PECS_PAIR_REPLAY_SLOTS` 项（默认 4；Kconfig 上限 15）：比
+  最近这么多次成功配对更旧的 offer 可以被重放，这是无时钟设备已文档化的
+  残余风险。
+
+记录存放在存储键 `pair_used` 下；适配器契约见
+[安全存储](secure-storage.md)。
 
 ## 承载契约
 

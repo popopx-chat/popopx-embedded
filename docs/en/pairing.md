@@ -98,7 +98,38 @@ Four properties keep a captured or replayed pairing run from succeeding:
   (`POPOPX_ERR_STATE`).
 - Every `popopx_pairing_begin()` generates a fresh nonce — drawn from the
   PAL entropy source when the caller does not supply one — so an old offer
-  URI cannot be replayed against a new run.
+  URI cannot be replayed against a new run. With a storage adapter attached
+  the accepted challenge is also recorded, which extends this defence
+  across reboots (next section).
+
+## Consumed-challenge persistence (v1.2.1)
+
+Without an RTC the `not_after` window cannot stop an offer from being
+replayed across a power cycle: the nonce is the one-time part of the
+challenge. v1.2.1 therefore records every accepted offer in a small ring
+persisted through the storage adapter:
+
+- `popopx_pair_binding_init()` derives the 64-byte binding of an offer:
+  `pairing_id` (SHA-256 over the labeled 57-byte signed offer domain, so
+  the same nonce re-signed with a new window is still recognised) and
+  `offer_nonce_hash` (SHA-256 over the labeled nonce).
+- `popopx_pairing_init_store()` / `popopx_pairing_attach_store()` bind a
+  pairing context to a `popopx_storage`. A plain `popopx_pairing_init()`
+  keeps the v1.1 in-RAM behaviour byte-for-byte.
+- `popopx_pairing_accept()` checks the persisted ring, counts a hit as
+  `POPOPX_ERR_REPLAY` and fails the run. The updated record is written
+  **before** the call returns `POPOPX_OK`, so a backend that cannot write
+  (IO/FULL) fails the pairing instead of silently accepting the offer.
+- A corrupt record — bad magic, length or CRC — fails closed with
+  `POPOPX_ERR_CORRUPT`. `popopx_pair_used_reset()` clears the ring (for a
+  factory reset), after which the same offer is accepted again.
+- The ring holds `PECS_PAIR_REPLAY_SLOTS` entries (default 4; Kconfig range
+  up to 15): an offer older than that many successful pairings can be
+  replayed again, which is the documented residual risk on devices without
+  a clock.
+
+The record lives under the storage key `pair_used`; the adapter contract is
+in [secure-storage](secure-storage.md).
 
 ## Bearer contract
 

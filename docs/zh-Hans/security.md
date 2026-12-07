@@ -15,6 +15,11 @@
   [撤销](revocation.md)。
 - **密钥隔离** —— 签名可以留在签名器 vtable 之后，Ed25519 私钥无需进入
   主机地址空间；见[安全存储](secure-storage.md)。
+- **配对抗重放** —— 每个 offer 携带新 nonce，被接受的 offer 会跨重启
+  记录，因此截获的 offer 无法重放配对；见[配对](pairing.md)。
+- **路由源认证（可选启用）** —— v1.2.1 通告可以 Ed25519 签名并钉住，
+  被钉住源的路由成为受信事实，而未签名通告仍停留在提示级；见
+  [D2D 帧与路由](d2d.md)。
 
 ## 范围之外 / 非目标
 
@@ -55,15 +60,22 @@ X25519 遵循同样的原则：低阶点产生全零共享密钥时返回 `POPOP
 
 ## 路由通告的信任
 
-路由通告（见 [D2D 帧与路由](d2d.md)）是**未认证**的控制流量：它们不带
-签名，也不带会话标签，因为中继必须能在没有密钥的情况下重新发起它们。
-因此邻居可以声称自己并不具备的可达性、抬高 metric 把流量引开、压低
-metric 把流量引来，或重放旧通告。
+路由通告（见 [D2D 帧与路由](d2d.md)）存在两个版本。v1 格式**按设计
+不签名**：中继必须能在没有密钥的情况下重新发起它，因此邻居可以声称自己
+并不具备的可达性、抬高或压低 metric，或重放旧通告。这类路由只能以提示级
+被学习。
 
-路由器能做的本地缓解：通告只从真正的入口链路接受（本地注入会被拒绝），
-中继的通告会逐跳重新推导 metric 而不是照搬，`0xFF` 表示不可达且永不被
-学习，通告条目最多只成为最佳 metric 的下一跳，绝不会成为单播事实。它无法
-认证声明本身。请把通告派生的路由当作提示而非认证事实：数据帧是否真实仍由
+v1.2.1 新增签名 v2 通告：origin 把自己的路由列表绑定到一把 Ed25519
+公钥，路由器用 `popopx_router_set_advert_issuer()` 钉住该公钥后，这些
+路由以 `TRUSTED` 档存储。没有 origin 私钥无法伪造受信路由，提示级通告
+也永远无法覆盖受信路由（受信通告可以把提示级路由升级；静态路由绝不被
+顶替）。metric 不进签名，因为每跳中继都会修改它，所以即使在受信路由上
+它也保持咨询性质。
+
+本地缓解不变：通告只从真正的入口链路接受（本地注入会被拒绝），中继的
+通告会逐跳重新推导 metric 而不是照搬，`0xFF` 表示不可达且永不被学习，
+格式错误的载荷与坏签名在任何状态变更之前就被丢弃，且每入口链路限速
+（默认每 1000 ms 8 条通告）限定洪泛能迫使的工作量。数据帧是否真实仍由
 会话层判定，可用性仍依赖冗余路径。
 
 ## 毒化与 DoS 权衡
@@ -107,8 +119,13 @@ v1.2 把每一次凭证判定都收敛到同一个闸门：
 `popopx_authorization_check()`。它先用固化锚校验凭证，再以常数时间把
 `subject` 绑定到期望公钥，之后才查询已加载的 CRL；对端凭证握手路径、
 `popopx_connect()` 提交的本地凭证，以及 `popopx_init()` 采纳持久化凭证，
-走的都是这同一个调用。处于撤销表中的 `(subject, serial)` 在任何配置下
-都是 `POPOPX_ERR_CREDENTIAL`。`cfg.fail_closed` 只约束 CRL 的可用性：
+走的都是这同一个调用。v1.2.1 把闸门延伸到委托：
+`popopx_authorization_check_chain()` 接受一条根在前、长度
+1..`PECS_CRED_MAX_CHAIN` 的凭证链，要求每一节都衰减，把叶子绑定到
+`expected_subject`，并对每一节查询 CRL —— 吊销中间层密钥会让整条链
+被拒。`popopx_authorization_check()` 正是深度为 1 的特例。处于撤销表中
+的 `(subject, serial)` 在任何配置下都是 `POPOPX_ERR_CREDENTIAL`。
+`cfg.fail_closed` 只约束 CRL 的可用性：
 没有通过校验的列表时，闭合节点以 `POPOPX_ERR_NOTFOUND` 拒绝，开放节点
 继续放行；已知主体的撤销永不被豁免。拒绝次数计入 `popopx_stats()` 的
 `authz_denied`。
@@ -116,32 +133,64 @@ v1.2 把每一次凭证判定都收敛到同一个闸门：
 - **无 RTC 规则** —— 句柄没有墙钟（`cfg.time` 为 NULL）时，任何带非零
   有效期窗口（`not_before` 或 `not_after`）的凭证都以 `POPOPX_ERR_TIME`
   被拒绝。绝不会把“当前时间”读成零来悄悄延长窗口。
-- **初始化时的签名器绑定** —— 配置了 `cfg.signer` 时，`popopx_init()`
-  以常数时间比较签名器 `pubkey()` 的输出与 `identity.pub`；不一致返回
-  `POPOPX_ERR_BINDING`，缺少回调返回 `POPOPX_ERR_ARG`，回调失败则原样
-  向外传播。预留的 `popopx_identity_provider` ABI
-  （`POPOPX_IDENTITY_PROVIDER_ABI` 1）在 v1.2 仅为头文件声明，核心从不
-  调用它。
-- **CRL 加载分类** —— 启动时把存储的列表归入三类：
-  `POPOPX_ERR_NOTFOUND`（不存在）、`POPOPX_ERR_CORRUPT`（epoch 键格式
-  错误，或解码/校验失败的 blob）与 `POPOPX_ERR_IO`（后端故障）。后端
-  I/O 错误即使在 `fail_closed = 0` 时也会向外传播；新鲜度失败保持
-  `POPOPX_ERR_TIME`。`fail_closed` 只放宽这一分类：取 0 时所有非 I/O
-  结果都降级为“没有有效列表”，最终判定仍由上面的闸门做出。
-- **加载期纪元防回滚** —— 存储的 blob 会与 `PECS_STORE_KEY_CRL_EPOCH`
-  比对，被恢复成旧列表而计数器仍是较新值时，该列表被拒绝而不是被信任。
-  `popopx_crl_store()` 在 epoch 写入失败时擦除 blob，以保持两者一致；
-  存储的 erase 契约只在键确实已不存在时返回 `POPOPX_OK`，键本就不存在
-  时返回 `POPOPX_ERR_NOTFOUND`，两者都视为成功。
+- **初始化时的签名器与 provider 绑定** —— 配置了 `cfg.signer` 时，
+  `popopx_init()` 以常数时间比较签名器 `pubkey()` 的输出与
+  `identity.pub`；不一致返回 `POPOPX_ERR_BINDING`，缺少回调返回
+  `POPOPX_ERR_ARG`，回调失败则原样向外传播。`cfg.identity_provider`
+  在 ABI 2（`POPOPX_IDENTITY_PROVIDER_ABI` 2）下接受同样的校验：版本
+  不符或缺少 `public_key`/`sign`/`dh` 钩子返回 `POPOPX_ERR_ARG`，公钥
+  与 `identity.pub` 不符返回 `POPOPX_ERR_BINDING`。provider 驱动的会话
+  随后经 provider 签名，并对它自己的公钥复验每份证明。
+- **CRL 加载分类** —— 启动时把存储状态归入三类：
+  `POPOPX_ERR_NOTFOUND`（无提交标记且无旧格式对）、
+  `POPOPX_ERR_CORRUPT`（标记或活动槽格式错误——magic、长度、CRC、
+  版本、槽号——槽与标记的 epoch 不匹配，或解码/校验失败的 blob）与
+  `POPOPX_ERR_IO`（后端故障）。后端 I/O 错误即使在 `fail_closed = 0`
+  时也会向外传播；新鲜度失败保持 `POPOPX_ERR_TIME`。`fail_closed` 只
+  放宽这一分类：取 0 时所有非 I/O 结果都降级为“没有有效列表”，最终
+  判定仍由上面的闸门做出。
+- **加载期两槽防回滚** —— 提交标记指明活动槽并携带 epoch；加载器只
+  信任该槽，要求其 epoch 与标记相等，且活动槽缺失或损坏时绝不回退到
+  非活动槽。因此，在当前标记之下被回滚的槽数据块会被拒绝，而
+  `popopx_crl_store()` 要求每个新 epoch 严格递增（相等即
+  `POPOPX_ERR_VERSION`，重放的列表无法让已撤销凭证复活）。写入顺序
+  ——擦除非活动槽、写入该槽、最后写标记——使任意单步中断后仍有可读
+  列表；存储的 erase 契约只在键确实已不存在时返回 `POPOPX_OK`，键本就
+  不存在时返回 `POPOPX_ERR_NOTFOUND`，两者都视为成功。
 - **校验期重新检查衰减** —— `popopx_credential_verify_chain()`（深度
   1..`PECS_CRED_MAX_CHAIN`，当前为 4）把根锚定在固化密钥上，逐链验证
   签名，并在校验时重新检查签发阶段强制过的衰减约束：能力必须是父凭证
   的子集，有效期窗口必须落在父窗口之内，`SELF_ISSUED` 只允许出现在根。
   没有墙钟时——`popopx_time_info` 为 NULL 或 `POPOPX_TIME_UNTRUSTED`——
   任何带窗口的链节都返回 `POPOPX_ERR_TIME`；`POPOPX_TIME_WALL` 时窗口
-  被强制执行。
+  被强制执行。授权闸门在判定时重新施加同样的规则：
+  `popopx_authorization_check_chain()` 对每一节复验签名与衰减，并查询
+  CRL。
 
 撤销机制的细节见[撤销](revocation.md)，版本历史见[更新日志](changelog.md)。
+
+## 安全收敛加固（v1.2.1）
+
+v1.2.1 关闭了 v1.2 代码审查的发现；每一项都在主机套件中带有回归测试。
+
+1. **跨重启的配对抗重放** —— 被接受的 offer 绑定以 CRC 保护的环持久化
+   在 `pair_used` 之下，并在 `popopx_pairing_accept()` 返回**之前**写盘，
+   因此即使设备没有 RTC，截获的 offer 也无法配对两次。残余风险：比
+   `PECS_PAIR_REPLAY_SLOTS` 次更新配对更旧的 offer 仍可被重放。
+2. **Noise 静态密钥边界** —— identity-provider ABI 2 新增 `dh` 钩子，
+   硬件 provider 可以完成握手而静态标量从未进入 RAM；provider 与种子
+   会话产生完全相同的 transcript。
+3. **CRL 掉电原子性** —— 提交标记加两槽事务与一次性旧格式迁移取代了
+   单 blob 协议；任意步骤中断后都留下可读列表，被回滚的槽数据块会被
+   检出而不是被信任。
+4. **判定点的委托链** —— `popopx_authorization_check_chain()` 在每个
+   判定点复验每一节、重新检查衰减与窗口，并在中间层密钥被吊销时拒绝
+   整条链；深度为 1 的闸门没有被削弱。
+5. **路由通告伪造** —— 签名 v2 通告、带 `TRUSTED` 档的签发者钉住、路由
+   老化与每入口链路限速；未签名的 v1 通告在混合设备群中保持提示级。
+6. **并发与资源边界** —— 路由器线程契约已形成规范性文档（见
+   [D2D 帧与路由](d2d.md)），CI 现在执行分档体积预算与只做报告的栈
+   用量普查。
 
 ## 实现说明
 

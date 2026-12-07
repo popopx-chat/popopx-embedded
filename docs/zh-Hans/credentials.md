@@ -79,7 +79,7 @@ v1.1 的 `popopx_credential_verify()` 接收五个参数：解码、检查发行
 安全元件里（见[安全存储](secure-storage.md)）。子凭证就是一份普通凭证：
 父凭证的签名不会随线路携带，因此只校验单份凭证的验证方必须要求子凭证的
 发行方就是信任锚；多跳委托请改用 `popopx_credential_verify_chain()`
-校验。
+校验，并在授权时通过 `popopx_authorization_check_chain()` 执行。
 
 ## 委托链
 
@@ -113,6 +113,29 @@ int popopx_credential_verify_chain(popopx_credential *leaf,
 时有效。`POPOPX_TIME_UNTRUSTED`（或 `time_info` 为 `NULL`）时，任何携带
 有效期窗口的链接都会以 `POPOPX_ERR_TIME` 被拒绝，而不是被悄悄延长；
 `POPOPX_TIME_WALL` 下则按 `now_s` 强制执行窗口。
+
+## 授权时的链闸门（v1.2.1）
+
+`popopx_credential_verify_chain()` 证明链本身有效；它不查询撤销。高层
+句柄通过 `popopx_authorization_check_chain()` 暴露完整的判定：
+
+```c
+int popopx_authorization_check_chain(popopx *h,
+                                     const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32]);
+```
+
+`creds[]` 是一条根在前、长度 1..`PECS_CRED_MAX_CHAIN` 的凭证链。闸门
+用固化锚重跑链校验，以常数时间要求叶子主体等于 `expected_subject`，
+并对每一节查询已加载的 CRL —— 吊销中间层密钥会让整条链被拒。与单凭证
+闸门相同的时间信任规则适用，`cfg.fail_closed` 只约束 CRL 的可用性。
+拒绝结果为 `POPOPX_ERR_CREDENTIAL`（校验、主体不匹配、撤销）、
+`POPOPX_ERR_TIME`（带窗口的链节没有墙钟）或 `POPOPX_ERR_NOTFOUND`
+（fail-closed 且没有有效列表），除 `POPOPX_ERR_ARG` 外的每次拒绝都会
+让 `popopx_stats()` 的 `authz_denied` 加一。
+`popopx_authorization_check()` 正是深度为 1 的特例，单凭证的行为保持
+v1.2 不变。
 
 ## 两层权限模型
 

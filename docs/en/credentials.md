@@ -83,7 +83,8 @@ a secure element (see [Secure storage](secure-storage.md)). The child is
 always a normal credential: the parent's signature is not carried on the
 wire, so a verifier that checks a single credential must find the child's
 issuer equal to the anchor. Multi-hop delegation is verified with
-`popopx_credential_verify_chain()` instead.
+`popopx_credential_verify_chain()` and enforced at authorization time
+with `popopx_authorization_check_chain()` instead.
 
 ## Delegation chains
 
@@ -120,6 +121,32 @@ Time trust is explicit rather than implied. `popopx_time_info` carries
 `time_info` — any link that carries a validity window is rejected with
 `POPOPX_ERR_TIME` instead of being silently extended; with
 `POPOPX_TIME_WALL` the windows are enforced against `now_s`.
+
+## Authorization-time chain gate (v1.2.1)
+
+`popopx_credential_verify_chain()` proves the chain is valid; it does not
+consult revocation. The high-level handle exposes the full decision as
+`popopx_authorization_check_chain()`:
+
+```c
+int popopx_authorization_check_chain(popopx *h,
+                                     const uint8_t *const *creds,
+                                     const size_t *lens, size_t count,
+                                     const uint8_t expected_subject[32]);
+```
+
+`creds[]` is a root-first chain of 1..`PECS_CRED_MAX_CHAIN` credentials.
+The gate re-runs the chain verification against the pinned anchor,
+requires the leaf subject to equal `expected_subject` in constant time,
+and checks every link against the loaded CRL — revoking an intermediate
+key denies the whole chain. The same time-trust rule as the single-credential
+gate applies, and `cfg.fail_closed` governs CRL availability only.
+Refusals are `POPOPX_ERR_CREDENTIAL` (verify, subject mismatch,
+revocation), `POPOPX_ERR_TIME` (windowed link without a wall clock) or
+`POPOPX_ERR_NOTFOUND` (fail-closed with no valid list), and every refusal
+except `POPOPX_ERR_ARG` bumps `authz_denied` in `popopx_stats()`.
+`popopx_authorization_check()` is exactly the depth-1 case, so single
+credentials keep the v1.2 behaviour.
 
 ## Two-layer permission model
 

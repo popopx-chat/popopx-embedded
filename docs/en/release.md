@@ -57,9 +57,10 @@ Every push to `main` and every pull request runs:
 1. **host** — Release CTest and ASan/UBSan CTest (18 entries including the
    `cli_tools` end-to-end), a variant-limits differential build
    (`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`),
-   a 200k-mutation fuzz smoke, the gcovr coverage floor (`--fail-under 60`
-   over `core/`), generated-constants check, docs parity, packaging,
-   artifact upload;
+   a 200k-mutation fuzz smoke, the gcovr coverage floor
+   (`--fail-under-line 87` over `core/`), a report-only `-fstack-usage`
+   census (`scripts/stack-usage.py`), generated-constants check, docs
+   parity, packaging, artifact upload;
 2. **esp32s3** — real `idf.py build` inside `espressif/idf:release-v5.4`,
    `idf.py size` to the job summary, flash/RAM size budget enforced by
    `scripts/check-size.py`, firmware artifacts;
@@ -74,6 +75,23 @@ Every push to `main` and every pull request runs:
    artifact.
 
 A release tag must be created from a commit whose CI run is fully green.
+
+## Size-budget tiers
+
+Firmware budgets live in `scripts/size-budgets.json` (schema 2) and are
+recalibrated from the measured run of each release. Every board carries
+three tiers over the same single image:
+
+| tier | headroom | enforcement |
+|------|----------|-------------|
+| `minimal` | measured +1% | warning only |
+| `recommended` | measured +3% | CI gate (the default `--tier`) |
+| `full` | measured +10% | hard cap at every tier |
+
+`scripts/check-size.py` exits 2 on a measurement failure or a non-monotonic
+tier ladder, and 1 when the image exceeds `full` or the selected tier. CI
+always gates with `--tier recommended`; the JSON is the single source of
+truth — per-board numbers quoted in a review age, the file does not.
 
 ## Support matrix
 

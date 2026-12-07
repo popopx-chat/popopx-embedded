@@ -65,33 +65,82 @@ when adverts are disabled (`PECS_ROUTE_ADVERTISE_MS == 0`) or when the router
 has no links. `popopx_poll()` calls it opportunistically once at least two
 links are configured.
 
+v1.2.1 adds a signed variant (version 2) that appends a trailer to the same
+entry list:
+
+```
+off     size  field
+0       1     kind 82 (PECS_CTRL_ROUTE_ADVERTISE)
+1       1     version (2)
+2       1     entry count (1..PECS_MAX_ROUTES + 1)
+3       9*n   entries: destination u64 LE, metric u8
+3+9*n   32    origin Ed25519 public key
+35+9*n  64    Ed25519 signature
+```
+
+The signature covers a canonical message — a 32-byte zero-padded
+`"POPOPX-PECS-ADVERT-v2"` label, the kind byte `0x52`, the version byte
+`0x02`, the entry count, every entry destination in order (u64 LE) and the
+origin key — while metric bytes are excluded so relays can bump them with
+the TTL. A router with a signer installed
+(`popopx_router_set_advert_signer()`) sends the v2 frame first and then a v1
+copy with fresh sequence numbers; pre-v1.2.1 nodes learn from the copy at
+notice level, upgraded nodes verify the signed frame. The v2 send path is
+compiled out when `PECS_MAX_FRAME_SIZE` cannot hold the maximum v2 payload
+(`PECS_ADVERT_V2_ENABLED`).
+
 On ingress the router:
 
 - refuses locally injected adverts (`in_link == -1`, `POPOPX_ERR_ARG`) and
   silently drops its own advert coming back;
+- validates the exact payload length for the announced version (v1:
+  `3 + 9n`; v2: `3 + 9n + 96`, n up to `PECS_MAX_ROUTES + 1`) and counts
+  malformed adverts in `dropped_malformed`;
+- rate-limits per ingress link: at most `PECS_ADVERT_RATE_MAX` (8) adverts
+  are accepted per `PECS_ADVERT_RATE_WINDOW_MS` (1000 ms) before signature
+  verification, the excess is counted in `adverts_rate_limited`, and a zero
+  clock disables the window;
+- for v2, requires the frame source to equal `popopx_node_id(origin)` and a
+  valid signature over the canonical message; failures are counted in
+  `adverts_sig_rejected` and are neither learned nor relayed;
 - learns each entry as `metric + 1` over the ingress link, skipping entries
   for itself, the broadcast id and `0xFF` metrics (unreachable);
+- assigns a trust tier (`advert_upsert`): a v2 advert from the issuer pinned
+  with `popopx_router_set_advert_issuer()` yields `TRUSTED` routes
+  (`adverts_trusted`); everything else yields notice-level `ADVERT` routes.
+  Notice-level adverts never override `TRUSTED` routes, a `TRUSTED` advert
+  upgrades a notice route, same-tier adverts keep the lower metric, and
+  `STATIC` routes from `popopx_router_route_add()` are never displaced;
 - never queues the advert for the application;
 - relays a copy to every other link with the TTL decremented by one and every
-  non-`0xFF` metric incremented by one, so the distance grows per hop;
-- counts malformed adverts (wrong version, zero count, count/length
-  mismatch) in `dropped_malformed` and drops them.
+  non-`0xFF` metric incremented by one, so the distance grows per hop; the
+  v2 trailer is copied verbatim, which keeps the frame verifiable
+  downstream.
+
+Learned routes age: `popopx_router_tick(r, now_ms)` purges non-`STATIC`
+routes that have seen no liveness evidence for
+`PECS_ROUTE_ADVERTISE_LIFETIME_MS` (default 90000 ms) and counts them in
+`routes_expired`; routes learned before the first tick warm up instead of
+expiring, and 0 disables aging. The plain `popopx_router_handle()` runs with
+the timestamp recorded by the last tick; `popopx_router_handle_at()` takes
+an explicit clock.
 
 Adverts deliberately bypass the generic `(src, seq)` broadcast filter below:
 two copies of one advert can arrive over different paths and carry different
 metrics, and a later copy can be strictly better. Loop control for adverts is
 the TTL plus best-metric selection, not duplicate suppression.
 
-**Threat model.** Route adverts are unauthenticated control traffic. A
-neighbour can lie about reachability, inflate metrics to steer traffic away,
-deflate them to attract it, or replay an old advert. The router mitigates
-what it can locally: an advert is only ever accepted from a direct ingress
-link (local injection is refused), a relay re-derives metrics instead of
-trusting a forwarded path, and the entries of an advert are never promoted
-into unicast facts beyond a best-metric next hop. The claim itself cannot be
-authenticated — treat advert-derived routes as hints, not authenticated
-facts. The end-to-end session still decides whether a data frame is genuine,
-and availability still depends on redundant paths.
+**Threat model.** v1 adverts — and v2 adverts whose origin is not the pinned
+issuer — remain unauthenticated hints: a neighbour can lie about
+reachability, inflate metrics to steer traffic away, deflate them to attract
+it, or replay an old advert. A v2 signature ties the claimed route list to
+the origin key, so pinning that key with `popopx_router_set_advert_issuer()`
+turns its routes into `TRUSTED` facts; metrics still travel unauthenticated
+because every relay bumps them, which is why they stay advisory. The other
+local mitigations are unchanged: adverts are only accepted from a real
+ingress link, relays re-derive metrics instead of trusting a forwarded path,
+and the end-to-end session still decides whether a data frame is genuine.
+Availability still depends on redundant paths.
 
 ## Broadcast deduplication
 
@@ -174,9 +223,35 @@ recomputes the header authentication as specified, and sends it on.
 | `adverts_sent` | adverts originated |
 | `adverts_recv` | adverts received on a link (malformed ones included) |
 | `adverts_relayed` | successful advert sends to other links |
+| `adverts_rate_limited` | adverts dropped by the per-link window (v1.2.1) |
+| `adverts_sig_rejected` | v2 source mismatch or bad signature (v1.2.1) |
+| `adverts_trusted` | v2 adverts signed by the pinned issuer (v1.2.1) |
+| `routes_expired` | routes purged by `popopx_router_tick()` (v1.2.1) |
 
 Counters are cumulative since `popopx_router_init()`; passing a NULL router
 zeroes the snapshot.
+
+## Concurrency contract
+
+- The whole `popopx_*` / `popopx_router_*` surface is thread API, not ISR
+  API. No router or handle call may run in interrupt context.
+- An ISR may only push received bytes or frames into the transport's own
+  SPSC RX ring and return; the owner thread drains it with
+  `popopx_router_handle()`.
+- Each router or high-level `popopx` handle has a single owner thread for
+  every call: `handle`, `poll`, `tick`, `advertise`, and the route and
+  signer setters. Handing a router to another thread needs the PAL lock or
+  a queue between the threads.
+- `PECS_QUEUE_DROP_OLDEST` is valid only under that single-threaded
+  contract; the default `PECS_QUEUE_DROP_NEWEST` ring stays lock-free SPSC
+  between one producer and one consumer.
+- Link send callbacks run in the caller's context (the thread inside
+  `handle`/`poll`/`advertise`). They must not block and must not call back
+  into the same router; a callback that feeds another router directly is
+  how the test bench chains routers.
+- `popopx_router_tick()` and `popopx_router_advertise()` must run in the
+  same context as `handle()`; the plain `handle` reads the clock recorded
+  by the last tick.
 
 ## Testing on the bench
 

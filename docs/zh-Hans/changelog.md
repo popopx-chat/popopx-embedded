@@ -1,5 +1,75 @@
 # 更新日志
 
+## 1.2.1
+
+针对 1.2.0 对抗性审查的安全收敛版本。所有线路格式不变。
+
+### 配对抗重放持久化
+
+- `popopx_pairing_accept()` 把每个被接受的 offer 记入
+  `PECS_STORE_KEY_PAIR_USED` 下持久化的 `PECS_PAIR_REPLAY_SLOTS`（4）
+  环形记录，没有 RTC 的设备上截获的 offer 也无法配对两次。环形记录带
+  CRC 保护（损坏返回 `POPOPX_ERR_CORRUPT`），存储先于“已接受”上报写入
+  （写入失败以 `POPOPX_ERR_IO` 使配对失败），`popopx_pair_used_reset()`
+  清空记录。没有存储时保持 v1 行为。
+
+### 身份提供者 ABI 2
+
+- `POPOPX_IDENTITY_PROVIDER_ABI` 2 取代仅有头文件的 ABI 1：结构体携带
+  `public_key`、`sign` 与新增的 X25519 `dh` 钩子，安全元件无需把静态
+  标量放进 RAM 即可完成静态 Noise 步骤（`dh` 必须拒绝全零结果）。
+  `popopx_session_init_provider()` 产出与 `popopx_session_init_ex()`
+  相同的握手记录，并在发出前自校验身份证明；
+  `popopx_identity_provider_software()` 是参考实现。`popopx_init()`
+  对错误的 ABI 或缺失回调返回 `POPOPX_ERR_ARG`，对与身份不一致的
+  提供者公钥返回 `POPOPX_ERR_BINDING`。
+
+### CRL 双槽原子性
+
+- `popopx_crl_store()` 改为经 A/B 槽对加 `PECS_STORE_KEY_CRL_COMMIT`
+  提交标记落盘：先校验，要求纪元严格更新（否则 `POPOPX_ERR_VERSION`），
+  擦除非活动槽，写新槽，最后写标记。加载只信任标记所指、纪元一致的
+  槽，绝不回退；标记或槽被撕裂是 `POPOPX_ERR_CORRUPT`，后端 I/O 错误
+  无论 `fail_closed` 取值都会上报。
+- 一次性迁移：两个槽键都缺失时，加载器导入 v1.1 的 `crl` /
+  `crl_epoch` 对一次，此后不再读取。`popopx_crl_store_clear()` 覆盖
+  全部五个 CRL 键。
+
+### 授权时的链闸门
+
+- `popopx_authorization_check_chain()` 在判定点用固化锚重跑
+  `popopx_credential_verify_chain()`，以常数时间钉住叶子主体，并对每
+  一节查询 CRL —— 吊销中间层密钥会让整条链被拒。
+  `popopx_authorization_check()` 是深度为 1 的特例；除
+  `POPOPX_ERR_ARG` 外的每次拒绝都计入 `authz_denied`。
+
+### 路由通告防伪与老化
+
+- 签名 v2 通告：`popopx_router_set_advert_signer()` 让
+  `popopx_router_advertise()` 发出签名形态，
+  `popopx_router_set_advert_issuer()` 钉住产生 TRUSTED 路由的密钥。
+  未签名 v1 通告在混合设备群中保持提示级可用，可信通告永远不会顶掉
+  STATIC 路由。
+- 限速与老化：每条入链路每 `PECS_ADVERT_RATE_WINDOW_MS`（1000 毫秒）
+  最多接受 `PECS_ADVERT_RATE_MAX`（8）条通告（由
+  `popopx_router_handle_at()` 执行）；`popopx_router_tick()` 把
+  `PECS_ROUTE_ADVERTISE_LIFETIME_MS`（90 秒）内没有存活证据的学到的
+  路由清除。
+- 新增计数器：`adverts_rate_limited`、`adverts_sig_rejected`、
+  `adverts_trusted`、`routes_expired`。
+
+### 并发契约、尺寸分档与测试
+
+- 线程契约形成规范性文档：线程 API 绝不在 ISR 中调用、传输层向 SPSC
+  RX 环投递、句柄/tick/advertise 由单一属主线程调用、DROP_OLDEST
+  仅限单线程使用、链路发送回调在调用方上下文执行。
+- CI 对每块板执行三档尺寸预算（schema 2；minimal +1% 仅警告、
+  recommended +3% 门禁、full +10% 硬上限），并发布只做报告的
+  `-fstack-usage` 栈用量普查。
+- 故障注入测试覆盖撕裂/损坏的 CRL 槽与标记、纪元回滚、后端 I/O
+  失败、配对先持久化后上报，以及提供者边界（全零 `dh`、说谎的
+  签名器/标量、擦除零化）。
+
 ## 1.2.0
 
 ### 会话加固
