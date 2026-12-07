@@ -53,6 +53,43 @@ static int poll_router(popopx_router *r, uint8_t *out, size_t cap,
     return popopx_router_poll(r, out, cap, out_len);
 }
 
+#if PECS_ADVERT_V2_ENABLED
+static void put64le(uint8_t *p, uint64_t v)
+{
+    int i;
+
+    for (i = 0; i < 8; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* Captures every frame an advert round emits (signed v2 + v1 copy). */
+typedef struct mesh_tap {
+    uint8_t frames[2][PECS_MAX_FRAME_SIZE];
+    size_t lens[2];
+    int calls;
+} mesh_tap;
+
+static int tap_send(void *ctx, const uint8_t *frame, size_t len)
+{
+    mesh_tap *t = ctx;
+
+    if (t->calls >= 2 || len > sizeof(t->frames[0]))
+        return -1;
+    memcpy(t->frames[t->calls], frame, len);
+    t->lens[t->calls] = len;
+    t->calls++;
+    return 0;
+}
+
+static void make_id(popopx_identity *id, uint8_t tag)
+{
+    uint8_t seed[32];
+
+    memset(seed, tag, sizeof(seed));
+    CHECK_INT(popopx_identity_from_seed(id, seed), 0);
+}
+#endif /* PECS_ADVERT_V2_ENABLED */
+
 static void test_triangle_adverts(void)
 {
     popopx_router a, b, c, d;
@@ -281,6 +318,101 @@ static void test_ttl_fence(void)
     CHECK_INT(sd.rx_frames, 0);
 }
 
+#if PECS_ADVERT_V2_ENABLED
+/* Mixed v1.2.0 / v1.2.1 mesh: the signer always emits a v1 copy, a
+ * pre-v1.2.1 neighbour learns from that copy at notice level, and a
+ * v1.2.1 node with the issuer pinned refuses the notice-level downgrade. */
+static void test_mixed_version_mesh(void)
+{
+    popopx_identity id_a;
+    popopx_signer sa;
+    popopx_router a, b, c, old;
+    popopx_router_stats st;
+    wire ab, ba, bc;
+    static mesh_tap tap;
+    const popopx_route *rt;
+    uint64_t a_id;
+    uint8_t payload[PECS_ADVERT_HEADER_SIZE + PECS_ADVERT_ENTRY_SIZE];
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    size_t len;
+
+    memset(&tap, 0, sizeof(tap));
+    make_id(&id_a, 0x12);
+    popopx_signer_software(&sa, &id_a);
+    a_id = popopx_node_id(id_a.pub);
+
+    popopx_router_init(&a, a_id);
+    CHECK_INT(popopx_router_set_advert_signer(&a, &sa), 0);
+    popopx_router_init(&b, ID_B);
+    popopx_router_init(&c, ID_C);
+    popopx_router_init(&old, ID_D);
+    CHECK_INT(popopx_router_set_advert_issuer(&c, id_a.pub), 0);
+
+    ab.dest = &b;
+    ab.ingress = 0;
+    ba.dest = &a;
+    ba.ingress = 0;
+    bc.dest = &c;
+    bc.ingress = 0;
+    CHECK_INT(popopx_router_link_set(&a, 0, wire_send, &ab), 0);
+    CHECK_INT(popopx_router_link_set(&b, 0, wire_send, &ba), 0);
+    CHECK_INT(popopx_router_link_set(&b, 1, wire_send, &bc), 0);
+    CHECK_INT(popopx_router_link_set(&b, 2, tap_send, &tap), 0);
+
+    CHECK_INT(popopx_router_advertise(&a, 1000), POPOPX_OK);
+
+    /* B relays without the pin: it learns the route at notice level and
+     * forwards both copies on each of its two egress links. */
+    rt = popopx_router_route_find(&b, a_id);
+    CHECK(rt != NULL && rt->kind == PECS_ROUTE_KIND_ADVERT);
+    popopx_router_get_stats(&b, &st);
+    CHECK_INT(st.adverts_recv, 2);
+    CHECK_INT(st.adverts_relayed, 4);
+
+    /* C pins A: the relayed v2 verifies after the metric bump and yields a
+     * TRUSTED route; the v1 copy arriving right behind it must not
+     * downgrade that route. */
+    rt = popopx_router_route_find(&c, a_id);
+    CHECK(rt != NULL && rt->link == 0 && rt->metric == 2);
+    CHECK(rt != NULL && rt->kind == PECS_ROUTE_KIND_TRUSTED);
+    popopx_router_get_stats(&c, &st);
+    CHECK_INT(st.adverts_recv, 2);
+    CHECK_INT(st.adverts_trusted, 1);
+    CHECK_INT(st.adverts_sig_rejected, 0);
+
+    /* The tap holds the two relayed copies in order: signed v2 first. */
+    CHECK_INT(tap.calls, 2);
+    CHECK_INT(tap.frames[0][PECS_D2D_HEADER_SIZE + 1],
+              PECS_ADVERT_VERSION_SIGNED);
+    CHECK_INT(tap.frames[1][PECS_D2D_HEADER_SIZE + 1], PECS_ADVERT_VERSION);
+
+    /* A pre-v1.2.1 neighbour only ever sees the v1 copy and still learns
+     * the route, at notice level and two hops away. */
+    CHECK_INT(popopx_router_handle(&old, 0, tap.frames[1], tap.lens[1]),
+              POPOPX_OK);
+    rt = popopx_router_route_find(&old, a_id);
+    CHECK(rt != NULL && rt->metric == 2 && rt->kind == PECS_ROUTE_KIND_ADVERT);
+    popopx_router_get_stats(&old, &st);
+    CHECK_INT(st.adverts_trusted, 0);
+
+    /* A fresher unsigned advert claiming a better metric cannot displace
+     * the TRUSTED route: the notice tier never overrides trusted. */
+    payload[0] = (uint8_t)PECS_CTRL_ROUTE_ADVERTISE;
+    payload[1] = (uint8_t)PECS_ADVERT_VERSION;
+    payload[2] = 1;
+    put64le(payload + PECS_ADVERT_HEADER_SIZE, a_id);
+    payload[PECS_ADVERT_HEADER_SIZE + 8] = 0;
+    len = mkframe(frame, PECS_FRAME_CONTROL, PECS_MAX_TTL, a_id,
+                  PECS_NODE_BROADCAST, 900, payload, sizeof(payload));
+    CHECK_INT(popopx_router_handle(&c, 0, frame, len), POPOPX_OK);
+    rt = popopx_router_route_find(&c, a_id);
+    CHECK(rt != NULL && rt->kind == PECS_ROUTE_KIND_TRUSTED);
+    CHECK(rt != NULL && rt->metric == 2);
+    popopx_router_get_stats(&c, &st);
+    CHECK_INT(st.adverts_trusted, 1);
+}
+#endif /* PECS_ADVERT_V2_ENABLED */
+
 int main(void)
 {
     test_pal_install();
@@ -288,5 +420,8 @@ int main(void)
     test_flood_dedup();
     test_multihop_unicast();
     test_ttl_fence();
+#if PECS_ADVERT_V2_ENABLED
+    test_mixed_version_mesh();
+#endif
     return test_report("test_mesh");
 }

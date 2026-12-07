@@ -16,6 +16,40 @@
 #define SELF 0x1000000000000001ULL
 #define PEER 0x2000000000000002ULL
 
+#if PECS_ADVERT_V2_ENABLED
+#define FUZZ_CORPUS_N 6
+#else
+#define FUZZ_CORPUS_N 4
+#endif
+
+#if PECS_ADVERT_V2_ENABLED
+static void put64le(uint8_t *p, uint64_t v)
+{
+    int i;
+
+    for (i = 0; i < 8; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+typedef struct fuzz_cap {
+    uint8_t frames[2][PECS_MAX_FRAME_SIZE];
+    size_t lens[2];
+    int calls;
+} fuzz_cap;
+
+static int fuzz_cap_send(void *ctx, const uint8_t *frame, size_t len)
+{
+    fuzz_cap *c = ctx;
+
+    if (c->calls >= 2 || len > sizeof(c->frames[0]))
+        return -1;
+    memcpy(c->frames[c->calls], frame, len);
+    c->lens[c->calls] = len;
+    c->calls++;
+    return 0;
+}
+#endif /* PECS_ADVERT_V2_ENABLED */
+
 /* xorshift64*, independent of the PAL so the sequence never changes. */
 static uint64_t g_state = 0x9e3779b97f4a7c15ULL;
 
@@ -66,6 +100,8 @@ static int router_rc_known(int rc)
     case POPOPX_ERR_TTL:
     case POPOPX_ERR_NOTFOUND:
     case POPOPX_ERR_BUFFER:
+    case POPOPX_ERR_WAIT:       /* advert rate limited                   */
+    case POPOPX_ERR_CREDENTIAL: /* advert source/signature rejected      */
         return 1;
     default:
         return 0;
@@ -75,8 +111,8 @@ static int router_rc_known(int rc)
 static void test_fuzz_d2d(void)
 {
     static popopx_router r;
-    static uint8_t corpus[4][PECS_MAX_FRAME_SIZE];
-    static size_t corpus_len[4];
+    static uint8_t corpus[FUZZ_CORPUS_N][PECS_MAX_FRAME_SIZE];
+    static size_t corpus_len[FUZZ_CORPUS_N];
     uint8_t payload[16];
     uint8_t buf[PECS_MAX_FRAME_SIZE];
     uint8_t out[PECS_MAX_FRAME_SIZE];
@@ -106,6 +142,49 @@ static void test_fuzz_d2d(void)
     corpus_len[3] = seed_frame(corpus[3], PECS_FRAME_DATA, 4, PEER, SELF, 4,
                                payload, 2);
 
+#if PECS_ADVERT_V2_ENABLED
+    {
+        /* A genuinely signed v2 advert seeds the corpus so mutations cover
+         * the verify-then-learn path, not just structural rejects. */
+        static fuzz_cap cap;
+        static popopx_router seed_r;
+        popopx_identity id;
+        popopx_signer sg;
+        uint8_t seed[32];
+
+        memset(seed, 0x33, sizeof(seed));
+        CHECK_INT(popopx_identity_from_seed(&id, seed), POPOPX_OK);
+        popopx_signer_software(&sg, &id);
+        memset(&cap, 0, sizeof(cap));
+        popopx_router_init(&seed_r, popopx_node_id(id.pub));
+        CHECK_INT(popopx_router_set_advert_signer(&seed_r, &sg), 0);
+        CHECK_INT(popopx_router_link_set(&seed_r, 0, fuzz_cap_send, &cap),
+                  0);
+        CHECK_INT(popopx_router_advertise(&seed_r, 1), POPOPX_OK);
+        CHECK_INT(cap.calls, 2); /* signed v2 first, then the v1 copy */
+        CHECK(cap.lens[0] <= sizeof(corpus[4]));
+        memcpy(corpus[4], cap.frames[0], cap.lens[0]);
+        corpus_len[4] = cap.lens[0];
+
+        /* Max-entry v2 boundary: PECS_ADVERT_MAX_ENTRIES entries at the
+         * exact trailer boundary with an unknown signature. */
+        {
+            uint8_t adv[PECS_ADVERT_MAX_PAYLOAD_V2];
+
+            memset(adv, 0, sizeof(adv));
+            adv[0] = (uint8_t)PECS_CTRL_ROUTE_ADVERTISE;
+            adv[1] = (uint8_t)PECS_ADVERT_VERSION_SIGNED;
+            adv[2] = (uint8_t)PECS_ADVERT_MAX_ENTRIES;
+            put64le(adv + PECS_ADVERT_HEADER_SIZE,
+                    popopx_node_id(id.pub));
+            corpus_len[5] = seed_frame(corpus[5], PECS_FRAME_CONTROL, 4,
+                                       popopx_node_id(id.pub),
+                                       PECS_NODE_BROADCAST, 5, adv,
+                                       sizeof(adv));
+        }
+    }
+#endif /* PECS_ADVERT_V2_ENABLED */
+
     popopx_router_init(&r, SELF);
     (void)popopx_router_link_set(&r, 0, link_count_send, &sent);
     (void)popopx_router_link_set(&r, 1, link_count_send, &sent);
@@ -121,7 +200,7 @@ static void test_fuzz_d2d(void)
         int rc;
         int in_link;
 
-        i = (int)(fuzz_next() % 4);
+        i = (int)(fuzz_next() % FUZZ_CORPUS_N);
         len = corpus_len[i];
         memcpy(buf, corpus[i], len);
         switch (fuzz_next() % 4) {
