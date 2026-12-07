@@ -55,6 +55,7 @@ endif()
 
 set(PECS_CORE_SRC
     ${PECS_ROOT}/core/chacha20poly1305.c
+    ${PECS_ROOT}/core/crc32.c
     ${PECS_ROOT}/core/credential.c
     ${PECS_ROOT}/core/curve25519.c
     ${PECS_ROOT}/core/d2d.c
