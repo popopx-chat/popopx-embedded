@@ -247,6 +247,8 @@ def build_manifest():
             "max_frame_size": max_frame,
             "max_payload": max_payload,
             "plaintext_max_bytes": max_payload - SESSION_SEQ_LEN - AEAD_TAG_LEN,
+            "session_seq_len": SESSION_SEQ_LEN,
+            "aead_tag_len": AEAD_TAG_LEN,
             "bind_len": pick_int(const, "bind", "packet_len"),
             "credential_header_len": cred_header,
             "credential_max_size": cred_max,
@@ -269,6 +271,7 @@ def build_manifest():
             "max_routes": pick_int(const, "limits", "max_routes"),
             "max_links": pick_int(const, "limits", "max_links"),
             "max_peers": pick_int(const, "limits", "max_peers"),
+            "topic_max_len": pick_int(const, "topic", "max_len"),
             "rx_queue_bytes": pick_int(const, "limits", "rx_queue_bytes"),
             "bcast_dedup_slots": pick_int(
                 const, "router", "bcast_dedup_slots"),

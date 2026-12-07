@@ -266,6 +266,7 @@
       "rate_max": 8,
       "rate_window_ms": 1000
     },
+    "aead_tag_len": 16,
     "bcast_dedup_slots": 16,
     "bind_len": 97,
     "credential_header_len": 97,
@@ -301,8 +302,10 @@
     "rekey_tombstone_frames": 16,
     "replay_window": 64,
     "rx_queue_bytes": 8192,
+    "session_seq_len": 8,
     "sig_len": 64,
     "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
+    "topic_max_len": 32,
     "wire_version": 1
   }
 }
