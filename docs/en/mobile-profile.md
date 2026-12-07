@@ -121,8 +121,8 @@ length prefix.
   that is sent as several consecutive writes (each with offset 0); the
   adapter concatenates the byte stream, so the length prefix and the
   frame may arrive split across writes. GATT long writes
-  (Prepare/Execute) are not part of this profile — the reference
-  adapters reject a non-zero offset with Invalid Offset — and a phone
+  (Prepare/Execute) are not part of this profile — the Zephyr reference
+  adapter rejects a non-zero offset with Invalid Offset — and a phone
   must not depend on them.
 - TX: a unit larger than `ATT MTU - 3` starts with the 2-byte prefix in the
   first notification and continues in following notifications until the
