@@ -76,13 +76,14 @@ jobs:
       - name: Coverage floor (gcovr)
         run: |
           # Pin the reporter: gcovr 8 renamed flags, apt versions vary.
-          # Floor = the run-47672691089 measurement (89.1%) minus 2 points.
+          # Floor = the exception-path test round measurement (95.0%) minus
+          # 2 points; recalibrated with scripts/size-budgets.json.
           pipx install 'gcovr==8.5' || python3 -m pip install --user \
             --break-system-packages 'gcovr==8.5'
           cmake -S . -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DPECS_COVERAGE=ON
           cmake --build build-coverage -j"$(nproc)"
           ctest --test-dir build-coverage --output-on-failure
-          gcovr --root . --filter 'core/' --fail-under-line 88 \
+          gcovr --root . --filter 'core/' --fail-under-line 93 \
             --print-summary --txt | tee coverage.log
 
       - name: Package release
@@ -140,6 +141,16 @@ jobs:
         run: |
           python3 scripts/check-size.py --board esp32s3 \
             --idf-report examples/esp32/size.log --tier recommended
+
+      - name: Mobile profile compile proof
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd examples/esp32
+          export SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.mobile.defaults"
+          export SDKCONFIG="build-mobile/sdkconfig"
+          idf.py -B build-mobile set-target esp32s3
+          idf.py -B build-mobile build
 
       - name: Upload firmware image
         uses: actions/upload-artifact@v4
@@ -202,6 +213,12 @@ jobs:
           python3 scripts/check-size.py --board stm32-${{ matrix.board }} \
             --elf build-${{ matrix.board }}/pecs_stm32_demo.elf \
             --size-tool arm-none-eabi-size --tier recommended
+
+      - name: Interop compile proof (role A)
+        run: |
+          cmake -S examples/stm32 -B build-interop-${{ matrix.board }} \
+            -DPECS_STM32_BOARD=${{ matrix.board }} -DPECS_INTEROP_ROLE=1
+          cmake --build build-interop-${{ matrix.board }} -j"$(nproc)"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
@@ -295,6 +312,15 @@ jobs:
           python3 scripts/check-size.py --board zephyr-nrf52840 \
             --elf "$WORKSPACE/build-nrf52/zephyr/zephyr.elf" \
             --size-tool "$SIZE" --tier recommended
+
+      - name: Mobile profile compile proof
+        shell: bash
+        run: |
+          cd "$WORKSPACE"
+          west build -b nrf52840dk/nrf52840 \
+            "$GITHUB_WORKSPACE/examples/zephyr_nrf52" \
+            -d build-nrf52-mobile --pristine \
+            -- -DEXTRA_CONF_FILE=prj_mobile.conf
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4

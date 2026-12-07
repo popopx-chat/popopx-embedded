@@ -58,6 +58,21 @@ int main(void)
     pub[0] = 1;
     CHECK_INT(popopx_ed25519_to_x25519_pub(pub, x_pk), POPOPX_ERR_CRYPTO);
 
+    /* Argument guards on the identity surface. */
+    CHECK_INT(popopx_identity_generate(NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_from_seed(NULL, seed), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_from_seed(&id, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_public(NULL, pub), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_public(&id, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_sign(NULL, "x", 1, sig), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_sign(&id, NULL, 1, sig), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_sign(&id, NULL, 0, sig), POPOPX_OK);
+    CHECK_INT(popopx_ed25519_to_x25519_pub(NULL, x_pk), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_ed25519_to_x25519_pub(pub, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_to_x25519(NULL, x_sk, x_pk), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_to_x25519(&id, NULL, x_pk), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_identity_to_x25519(&id, x_sk, NULL), POPOPX_ERR_ARG);
+
     popopx_identity_wipe(&id);
     {
         uint8_t zeros[32] = {0};

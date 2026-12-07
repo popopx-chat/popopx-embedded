@@ -1,10 +1,13 @@
-# PECS 移动端配置文件（Mobile Profile）与 BLE GATT / UART 对接规范 v0.1
+# PECS 移动端配置文件（Mobile Profile）与 BLE GATT / UART 对接规范 v0.2
 
 本页是 PECS v1.2 手机—设备部署的规范性配置文件（Mobile Profile）。它固化
 握手角色、BLE GATT 属性布局与 UART 字节流，使独立实现的手机端 SDK 与固件
 适配器能够互操作。本页未作规定的内容遵循 [D2D](d2d.md)、[会话](sessions.md)
-以及规范性文件 [PECS v1.0 规范](../PECS-v1.0.md)。本仓库不包含 BLE 代码：
-适配器契约见 `include/popopx/transport.h`，参考 UART 成帧位于各平台示例。
+以及规范性文件 [PECS v1.0 规范](../PECS-v1.0.md)。本仓库内置该配置文件
+的参考适配器 —— `examples/esp32/main/app_ble_mobile.c` 的 NimBLE 桥与
+`examples/zephyr_nrf52/src/app_ble_mobile.c` 的 Zephyr GATT 桥，二者仅
+在 `CONFIG_APP_BLE_MOBILE` 下参与编译；适配器契约仍以
+`include/popopx/transport.h` 为准。
 
 ## 范围与角色固化
 
@@ -26,25 +29,62 @@
 
 ## BLE GATT 服务
 
-本配置文件分配一个厂商服务与两个特征。下列 UUID 属于 Mobile Profile
-v0.1 的一部分（并非 SDK 导出的数值）；手机协议栈与设备适配器必须原样
-使用。
+本配置文件分配一个厂商服务与五个特征：所有适配器都必须实现的两个传输
+特征，以及三个预置特征。下列 UUID 属于 Mobile Profile v0.2 的一部分
+（并非 SDK 导出的数值）；手机协议栈与设备适配器必须原样使用。
 
 ```
 Service   5ec50001-706f-4f70-8a2b-706f706f7821
   RX      5ec50002-706f-4f70-8a2b-706f706f7821   Write + Write Without Response
   TX      5ec50003-706f-4f70-8a2b-706f706f7821   Notify
     CCCD  0x2902（Client Characteristic Configuration，挂在 TX 上）
+  Offer   5ec50004-706f-4f70-8a2b-706f706f7821   Read
+  Auth    5ec50005-706f-4f70-8a2b-706f706f7821   Read + Write
+  CRL     5ec50006-706f-4f70-8a2b-706f706f7821   Write + Write Without Response
 ```
 
 - RX 承载手机 -> 设备的单元；TX 承载设备 -> 手机的单元。
 - 手机写入 CCCD 的 notify 位之前，TX 不得发送通知。
+- Offer、Auth（Authorization）与 CRL 是下一节描述的预置特征；它们
+  工作在 Noise 会话之外，只有通过固化的 mobile-authority 密钥校验才
+  会被接受。
 - 建议 ATT MTU 不小于 247 字节，即每次通知或写入 244 字节。更大的载荷
   按下文处理。
 - PECS 安全是端到端的，与 BLE 配对相互独立。建议启用链路层加密（LE
   Security Mode 1），但它不能替代 Noise 握手。
 - 为 BLE 分配独立的设备链路索引（`transport.h` 的适配器契约写明
   `link = 1`），并让 `cfg.link` 与路由表项保持一致。
+
+## 预置特征
+
+三个附加特征让持有 mobile-authority 密钥的手机通过 BLE 完成预置，
+无需编程器：
+
+- **Offer（5ec50004，Read）。** 返回不带终止符的 UTF-8 配对 offer URI，
+  `popopx://pair?v=1&d=...`，与 `popopx_pair_offer_create()` +
+  `popopx_pair_offer_uri()` 的输出一致。URI 由设备身份签名，在启动后
+  与每次手机连接后重新生成；初始化完成前可能为空。参考适配器还会把它
+  打印到串口控制台作为二维码内容，手机可以扫码或直接读该特征。
+- **Auth（5ec50005，Read + Write）。** 写入内容是一个完整的编码凭证
+  —— `popopx_credential_encode()` 的输出加尾部签名，最长
+  `PECS_CRED_MAX_SIZE`（193）字节，无长度前缀。设备仅在以下条件全部
+  满足时接受：能够解码；`subject` 等于设备自身公钥；签名在固化的
+  mobile-authority 密钥下验证通过；携带 `PECS_CAP_MESSAGE`。接受后
+  凭证写入存储键 `pair`，并重新初始化 PECS 句柄使其加载。Read 返回
+  简短状态串：`awaiting credential`、`credential stored` 或
+  `credential rejected (<code>)`，code 为导致拒绝的 `POPOPX_ERR_*`
+  取值。
+- **CRL（5ec50006，Write + Write Without Response）。** 写入内容是一份
+  完整的签名 CRL（最长 1024 字节），经 `popopx_crl_store()` 以固化的
+  mobile-authority 密钥校验后落盘。纪元规则不变：不严格新于已存 CRL
+  的列表以 `POPOPX_ERR_VERSION` 失败；A/B 槽提交保证撕裂写入时旧列表
+  完好。
+- **失败关闭的固化。** authority 密钥是构建期固化的 64 个十六进制
+  字符（`CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`）。固化为空或无法解析时，
+  每次 Auth 与 CRL 写入都以 `POPOPX_ERR_CREDENTIAL` 被拒，配对退回
+  纯二维码路径；不存在运行时设置接口。两个写入载荷都是公开产物
+  （签名凭证与签名撤销列表），因此不需要加密会话 —— 但只有持有
+  authority 私钥的一方能构造设备接受的载荷。
 
 ## BLE 成帧与流控
 
@@ -59,9 +99,10 @@ u16 LE 长度 | 一个完整的 PECS D2D 帧（长度范围 [34, 1024]）
 单元，行为与 `examples/esp32/main/link_uart.c` 一致，并在下一个长度前缀
 处重新同步。
 
-- RX：单元总长（前缀 + 帧）超过 `ATT MTU - 3` 时，使用 GATT 长写
-  （Prepare/Execute Write）过程。特征的写处理函数仍然一次性收到完整
-  单元。
+- RX：每次写入保持不超过 `ATT MTU - 3` 字节。更大的单元拆成连续多次
+  写入（每次 offset 为 0），适配器按字节流拼接，因此长度前缀与帧体
+  都可能跨写入分割。GATT 长写（Prepare/Execute）不属于本配置文件 ——
+  参考适配器以 Invalid Offset 拒绝非零 offset —— 手机不得依赖它。
 - TX：单元大于 `ATT MTU - 3` 时，2 字节前缀位于第一条通知的开头，后续
   通知继续承载，直到满足前缀长度。手机按序拼接字节；前一单元未完成时，
   新通知绝不开始新单元。
@@ -129,7 +170,7 @@ u16 LE 长度 | 完整的 PECS D2D 帧
    `popopx_pair()`。
 3. 之后手机才发起连接。在本配置文件中，手机始终是发起方。
 
-重连始终意味着全新的 Noise 握手。v0.1 没有会话恢复：API 中不存在恢复
+重连始终意味着全新的 Noise 握手。v0.2 没有会话恢复：API 中不存在恢复
 票据、PSK 或缓存的流量密钥，每次链路断开都会丢弃会话。凭证会在新会话
 中重新呈递。
 
@@ -181,17 +222,27 @@ cfg.time_ms_ctx = &clock;
   `POPOPX_PEER_FAILED`；仅当槽位曾达到 ACTIVE 时才发出
   `POPOPX_EVENT_PEER_DOWN`，因此握手阶段的死亡在事件层是静默的，必须
   通过 `popopx_peer_state()` 检测。
+- **预置授权。** Offer、Auth 与 CRL 特征工作在 Noise 会话之外：设备只
+  接受在固化的 mobile-authority Ed25519 密钥下验证通过的凭证或 CRL
+  （`CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`；固化为空则拒绝一切推送，
+  配对仅剩二维码路径）。凭证还须绑定设备自身公钥并携带
+  `PECS_CAP_MESSAGE`。authority 私钥是挡在附近 BLE 写入者与设备已存
+  凭证之间的唯一屏障，应视作预置机密管理。
 - 把被毒化或 FAILED 的会话视为用户可见的失败。绝不要在后台静默重试；
   恢复方式是显式发起新的握手（或通过 `popopx_connect()` 重新武装）。
 
 ## 一致性检查清单
 
-- [ ] 一个厂商服务、恰好两个特征：RX（Write 与 Write Without Response）、
-  TX（Notify），且 TX 带 CCCD。
+- [ ] 一个厂商服务，包含传输特征对：RX（Write 与 Write Without
+  Response）、TX（Notify，带 CCCD）；实现 BLE 预置时还包含
+  Offer（Read）、Auth（Read + Write）与 CRL（Write 与 Write Without
+  Response）。
 - [ ] 每个单元以 2 字节小端长度前缀开始，且恰好包含一个 D2D 帧；长度
   超出 [34, 1024] 一律拒绝。
-- [ ] RX 在超过 `ATT MTU - 3` 时使用 GATT 长写；TX 单元在手机侧按长度
-  前缀重组。
+- [ ] RX 每次写入不超过 `ATT MTU - 3`；更大单元拆到连续写入，适配器按
+  长度前缀重组；不要求 GATT Prepare/Execute 长写。
+- [ ] Auth 与 CRL 推送必须通过固化的 mobile-authority 密钥校验；固化
+  为空时拒绝一切推送，二维码配对仍可用。
 - [ ] 请求至少 247 的 ATT MTU；适配器队列有界，路由溢出策略明确。
 - [ ] 身份、信任锚与凭证在 `popopx_init()` 之前完成预置；每次连接由手机
   发起。

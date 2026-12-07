@@ -251,6 +251,20 @@ static void test_argument_guards(void)
     uint8_t hdr[PECS_OTA_HEADER_SIZE];
     uint8_t small[16];
     popopx_ota_verifier v;
+    popopx_ota_header raw;
+
+    memset(&raw, 0, sizeof(raw));
+    CHECK_INT(popopx_ota_header_write(NULL, sizeof(hdr), &raw),
+              POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_ota_header_write(hdr, sizeof(hdr), NULL),
+              POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_ota_header_write(hdr, sizeof(hdr) - 1, &raw),
+              POPOPX_ERR_BUFFER);
+    popopx_ota_set_progress(NULL, NULL, NULL);
+    if (sizeof(size_t) > 4)
+        CHECK_INT(popopx_ota_sign(hdr, sizeof(hdr), k_publisher_seed, 7, 0,
+                                  k_image, (size_t)0x100000000ULL),
+                  POPOPX_ERR_ARG);
 
     CHECK_INT(popopx_ota_sign(small, sizeof(small), k_publisher_seed, 7, 0,
                               k_image, 1),

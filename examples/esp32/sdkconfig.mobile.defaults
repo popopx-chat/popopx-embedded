@@ -1,0 +1,13 @@
+# Compile-proof / bring-up fragment for the BLE Mobile Profile bridge.
+# Apply on top of sdkconfig.defaults:
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.mobile.defaults" \
+#   idf.py -B build-mobile -D SDKCONFIG=build-mobile/sdkconfig build
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_APP_BLE_MOBILE=y
+# Node A of the two-board interop rig; set 2 on the second board.
+CONFIG_APP_INTEROP_ROLE=1

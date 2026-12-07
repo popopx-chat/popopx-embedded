@@ -1,8 +1,8 @@
 {
   "schema": 2,
-  "_comment": "Schema 2: minimal = calibrated +1% (warn only), recommended = calibrated +3% (CI gate), full = calibrated +10% (hard cap, fails even under a wider tier). check-size.py rejects a non-monotonic ladder. Values are ceil(measured x 1.01/1.03/1.10) from the v1.2.1 measurement run 47720704686; flash = text + data, RAM = data + bss from `<toolchain>-size -B`, esp32s3 uses the IDF report (flash = Total image size, RAM = used DIRAM). The coverage floor is that run's 90.0% line figure minus 2 points.",
+  "_comment": "Schema 2: minimal = calibrated +1% (warn only), recommended = calibrated +3% (CI gate), full = calibrated +10% (hard cap, fails even under a wider tier). check-size.py rejects a non-monotonic ladder. Values are ceil(measured x 1.01/1.03/1.10) from the v1.2.1 measurement run 47720704686; flash = text + data, RAM = data + bss from `<toolchain>-size -B`, esp32s3 uses the IDF report (flash = Total image size, RAM = used DIRAM). The coverage floor is the exception-path test round's 95.0% line figure minus 2 points.",
   "measurement_run": 47720704686,
-  "coverage_floor": 88,
+  "coverage_floor": 93,
   "boards": {
     "esp32s3": {
       "minimal": {"flash": 269646, "ram": 73018},

@@ -74,6 +74,8 @@ of v1.2.0. It keeps every wire format and closes six gaps:
   persistence adapter.
 - [Mobile profile](mobile-profile.md) — the phone/BLE/UART integration
   contract.
+- [Hardware bring-up](hardware-bringup.md) — two boards on one wire and a
+  phone on BLE, with expected serial output.
 - [Porting](porting.md) — bringing PECS to a new MCU, PAL and transport.
 - [Architecture](architecture.md) — how the pieces fit together.
 - [Security](security.md) — threat model and guarantees.

@@ -85,7 +85,7 @@ in which relays forward ciphertext they cannot read.
   and denies windowed links with `POPOPX_ERR_TIME` on no-RTC targets via
   `popopx_time_info`.
 - **CI gates (v1.2)** — variant-limits differential build, 200k-mutation
-  fuzz smoke, gcovr coverage floor (88%) and flash/RAM budgets enforced on
+  fuzz smoke, gcovr coverage floor (93%) and flash/RAM budgets enforced on
   every firmware job.
 - **Provisioning** — authority-signed PXPR bundles (credential + SSID +
   label; no Wi-Fi PSK in signed data).
@@ -130,7 +130,7 @@ cmake --build build-san -j
 Requirements: a C11 compiler and CMake >= 3.16. The test matrix is 17 unit
 suites plus the `cli_tools` end-to-end script (18 ctest entries). CI runs
 the same two trees plus a variant-limits differential build, a
-200k-mutation fuzz smoke, the gcovr coverage floor (`core/`, 88%), the
+200k-mutation fuzz smoke, the gcovr coverage floor (`core/`, 93%), the
 generated-constants check, the docs parity gate and packaging.
 
 ## Host tools
@@ -327,7 +327,7 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
   `popopx_time_info` 让无 RTC 目标以 `POPOPX_ERR_TIME` 拒绝带窗口的
   链节。
 - **CI 门禁（v1.2）** — 变体限制差分构建、20 万次变异模糊冒烟、
-  gcovr 覆盖率下限（88%），以及每个固件任务强制执行的 Flash/RAM 预算。
+  gcovr 覆盖率下限（93%），以及每个固件任务强制执行的 Flash/RAM 预算。
 - **产线配对** — 授权机构签名的 PXPR 配置包（凭证 + SSID + 标签；签名数据
   不含 Wi-Fi PSK）。
 - **可移植** — POSIX、FreeRTOS、Zephyr、裸机四大 PAL；ESP-IDF 组件附完整
@@ -370,7 +370,7 @@ cmake --build build-san -j
 
 要求：C11 编译器与 CMake >= 3.16。测试矩阵为 17 个单元套件加
 `cli_tools` 端到端脚本（共 18 项 ctest）。CI 运行同样两棵构建树，外加
-变体限制差分构建、20 万次变异模糊冒烟、gcovr 覆盖率下限（`core/`，88%）、
+变体限制差分构建、20 万次变异模糊冒烟、gcovr 覆盖率下限（`core/`，93%）、
 生成常量校验、文档一致性门禁与打包。
 
 ## 主机工具

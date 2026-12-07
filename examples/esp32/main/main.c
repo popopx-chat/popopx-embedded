@@ -10,6 +10,8 @@
  */
 #include <stdint.h>
 
+#include "sdkconfig.h"
+
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -17,8 +19,10 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "app_ble_mobile.h"
 #include "app_console.h"
 #include "app_identity.h"
+#include "app_interop.h"
 #include "app_ota.h"
 #include "link_uart.h"
 #include "popopx/pecs.h"
@@ -102,8 +106,18 @@ void app_main(void)
         ESP_LOGE(TAG, "on-device Noise XX session proof failed at %d", rc);
 
     popopx_router_init(&g_router, popopx_node_id(id.pub));
+#if CONFIG_APP_INTEROP_ROLE
+    /* The interop task is the only router owner and pumps UART itself. */
+    if (link_uart_start_no_rx(&g_router) != ESP_OK)
+#else
     if (link_uart_start(&g_router) != ESP_OK)
+#endif
         ESP_LOGW(TAG, "bench link unavailable; console still works");
+
+    if (app_interop_start(&g_router, &id) != POPOPX_OK)
+        ESP_LOGE(TAG, "interop engine failed to start");
+    if (app_ble_mobile_start(&id) != POPOPX_OK)
+        ESP_LOGE(TAG, "BLE mobile bridge failed to start");
 
     app_console_start(&id, t);
     ESP_LOGI(TAG, "ready");

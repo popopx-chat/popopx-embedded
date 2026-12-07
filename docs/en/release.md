@@ -58,7 +58,7 @@ Every push to `main` and every pull request runs:
    `cli_tools` end-to-end), a variant-limits differential build
    (`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`),
    a 200k-mutation fuzz smoke, the gcovr coverage floor
-   (`--fail-under-line 88` over `core/`), a report-only `-fstack-usage`
+   (`--fail-under-line 93` over `core/`), a report-only `-fstack-usage`
    census (`scripts/stack-usage.py`), generated-constants check, docs
    parity, web-manifest check (`scripts/export_web_manifest.py --check`),
    packaging, artifact upload;

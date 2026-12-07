@@ -270,7 +270,7 @@ python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 覆盖率任务以 `-DPECS_COVERAGE=ON` 构建，并强制执行
-`gcovr --filter 'core/' --fail-under-line 88`。Release、消毒器、变体与
+`gcovr --filter 'core/' --fail-under-line 93`。Release、消毒器、变体与
 模糊测试都必须保持绿色：变体构建证明这些宏确实是编译期的，而
 ASan/UBSan 能捕获功能测试漏掉的指针与算术错误。栈用量步骤只做报告：
 它解析 GCC/Clang 的 `.su` 文件并打印最大的栈帧，标出动态或不设界的

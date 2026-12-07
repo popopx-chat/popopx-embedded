@@ -50,6 +50,38 @@ static void build_crl(popopx_crl *crl, uint32_t epoch, int64_t issued_at,
     entries[1].serial = 0; /* every serial of `banned` */
 }
 
+/* Adapter that can fail its pubkey/sign hooks or sign the wrong message;
+ * the last case proves popopx_crl_sign's self-check rejects a lying HSM. */
+typedef struct bad_crl_signer {
+    popopx_identity id;
+    int pubkey_fail;
+    int sign_fail;
+    int lie;
+} bad_crl_signer;
+
+static int bs_pub(void *ctx, uint8_t ed_pub[PECS_ED25519_PUB_LEN])
+{
+    bad_crl_signer *b = (bad_crl_signer *)ctx;
+
+    if (b->pubkey_fail)
+        return POPOPX_ERR_IO;
+    memcpy(ed_pub, b->id.pub, PECS_ED25519_PUB_LEN);
+    return POPOPX_OK;
+}
+
+static int bs_sign(void *ctx, const void *msg, size_t len,
+                   uint8_t sig[PECS_ED25519_SIG_LEN])
+{
+    bad_crl_signer *b = (bad_crl_signer *)ctx;
+    static const uint8_t wrong[] = "not-the-list";
+
+    if (b->sign_fail)
+        return POPOPX_ERR_CRYPTO;
+    if (b->lie)
+        return popopx_ed25519_sign(sig, b->id.seed, wrong, sizeof(wrong));
+    return popopx_ed25519_sign(sig, b->id.seed, msg, len);
+}
+
 /* Fault injection ordered by (key, operation, occurrence). A NULL key or an
  * op of -1 matches everything; at -1 fails every match, at N fails only the
  * N-th matching call (0-based). */
@@ -848,6 +880,307 @@ int main(void)
                       POPOPX_OK);
             CHECK_INT(valid, 1);
             CHECK_INT(parsed.epoch, 10);
+        }
+    }
+
+    /* v1.2.2 - revocation API guards, signer fault tails and storage record
+     * shapes that the power-loss matrices above never reach. */
+    {
+        popopx_crl c2;
+        uint8_t small[PECS_CRL_MAX_SIZE];
+        size_t out_len = 0;
+        bad_crl_signer bs;
+        popopx_signer hsigner;
+        popopx_signer mallory_signer;
+
+        /* Decode guards: NULL, short, bad magic, count over the cap and a
+         * length that disagrees with the encoded count. */
+        CHECK_INT(popopx_crl_decode(NULL, crl_buf, crl_len), POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_decode(&c2, NULL, crl_len), POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_decode(&c2, crl_buf, 8), POPOPX_ERR_CREDENTIAL);
+        memcpy(small, crl_buf, crl_len);
+        small[0] = 'X';
+        CHECK_INT(popopx_crl_decode(&c2, small, crl_len), POPOPX_ERR_CREDENTIAL);
+        memcpy(small, crl_buf, crl_len);
+        st32le(small + 20, (uint32_t)(PECS_CRL_MAX_ENTRIES + 1u));
+        CHECK_INT(popopx_crl_decode(&c2, small, crl_len), POPOPX_ERR_CREDENTIAL);
+        memcpy(small, crl_buf, crl_len);
+        CHECK_INT(popopx_crl_decode(&c2, small, crl_len - 1),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* Encode guards. */
+        CHECK_INT(popopx_crl_encode(NULL, small, sizeof(small), &out_len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_decode(&c2, crl_buf, crl_len), POPOPX_OK);
+        CHECK_INT(popopx_crl_encode(&c2, NULL, sizeof(small), &out_len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_encode(&c2, small, 16, &out_len),
+                  POPOPX_ERR_BUFFER);
+
+        /* Sign guards: NULL hooks, backend failure pass-through, an
+         * undersized buffer, and adapters that fail or lie. */
+        memset(&bs, 0, sizeof(bs));
+        bs.id = authority;
+        hsigner.pubkey = bs_pub;
+        hsigner.sign = bs_sign;
+        hsigner.ctx = &bs;
+        CHECK_INT(popopx_crl_sign(NULL, &hsigner, small, sizeof(small),
+                                  &out_len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_sign(&c2, NULL, small, sizeof(small), &out_len),
+                  POPOPX_ERR_ARG);
+        {
+            popopx_signer empty = {0};
+
+            CHECK_INT(popopx_crl_sign(&c2, &empty, small, sizeof(small),
+                                      &out_len),
+                      POPOPX_ERR_ARG);
+        }
+        CHECK_INT(popopx_crl_sign(&c2, &hsigner, small, 16, &out_len),
+                  POPOPX_ERR_BUFFER);
+        bs.pubkey_fail = 1;
+        CHECK_INT(popopx_crl_sign(&c2, &hsigner, small, sizeof(small),
+                                  &out_len),
+                  POPOPX_ERR_IO);
+        bs.pubkey_fail = 0;
+        bs.sign_fail = 1;
+        CHECK_INT(popopx_crl_sign(&c2, &hsigner, small, sizeof(small),
+                                  &out_len),
+                  POPOPX_ERR_CRYPTO);
+        bs.sign_fail = 0;
+        bs.lie = 1;
+        CHECK_INT(popopx_crl_sign(&c2, &hsigner, small, sizeof(small),
+                                  &out_len),
+                  POPOPX_ERR_CREDENTIAL);
+        bs.lie = 0;
+        CHECK_INT(popopx_crl_sign(&c2, &hsigner, small, sizeof(small),
+                                  &out_len),
+                  POPOPX_OK);
+        CHECK_INT(popopx_crl_verify(&c2, small, out_len, authority.pub, 0, 0),
+                  POPOPX_OK);
+
+        /* Verify guards: NULL anchor and decode-failure pass-through. */
+        CHECK_INT(popopx_crl_verify(&c2, crl_buf, crl_len, NULL, 0, 0),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_crl_verify(&c2, crl_buf, 8, authority.pub, 0, 0),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* A torn slot record can be longer than the slot buffer, carry a
+         * wrong slot tag or disagree with its own length field. All three
+         * fail closed as CORRUPT; the inactive slot is never consulted. */
+        {
+            static fault_store fs;
+            uint8_t junk[PECS_CRL_SLOT_MAX_SIZE + 24];
+
+            fault_store_init(&fs);
+            CHECK_INT(popopx_crl_store(&fs.api, authority.pub, crl_buf,
+                                       crl_len, 0),
+                      POPOPX_OK);
+            memset(junk, 0, sizeof(junk));
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_A, junk,
+                                   sizeof(junk)),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_A, crl_buf,
+                                   crl_len),
+                      POPOPX_OK); /* repair, then lay a valid record */
+            {
+                uint8_t rec8[PECS_CRL_SLOT_MAX_SIZE];
+                size_t rec8_len = 0;
+
+                fault_store_init(&fs);
+                CHECK_INT(popopx_crl_store(&fs.api, authority.pub, crl_buf,
+                                           crl_len, 0),
+                          POPOPX_OK);
+                CHECK_INT(fs.api.read(fs.api.ctx, PECS_STORE_KEY_CRL_A, rec8,
+                                      sizeof(rec8), &rec8_len),
+                          POPOPX_OK);
+                rec8[3] = PECS_CRL_SLOT_B; /* slot tag mismatch */
+                CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_A, rec8,
+                                       rec8_len),
+                          POPOPX_OK);
+                valid = 7;
+                CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                          &parsed, &valid),
+                          POPOPX_ERR_CORRUPT);
+                CHECK_INT(valid, 0);
+                rec8[3] = PECS_CRL_SLOT_A;
+                rec8[8] = (uint8_t)(rec8[8] + 1); /* length disagreement */
+                CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_A, rec8,
+                                       rec8_len),
+                          POPOPX_OK);
+                valid = 7;
+                CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                          &parsed, &valid),
+                          POPOPX_ERR_CORRUPT);
+                CHECK_INT(valid, 0);
+            }
+        }
+
+        /* A commit marker that is oversized or names an impossible slot is a
+         * torn write, not a pointer to the other slot. */
+        {
+            static fault_store fs;
+            uint8_t junk[PECS_CRL_COMMIT_SIZE + 4];
+            uint8_t mark[PECS_CRL_COMMIT_SIZE];
+
+            fault_store_init(&fs);
+            CHECK_INT(popopx_crl_store(&fs.api, authority.pub, crl_buf,
+                                       crl_len, 0),
+                      POPOPX_OK);
+            memset(junk, 0, sizeof(junk));
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_COMMIT,
+                                   junk, sizeof(junk)),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+            memset(mark, 0, sizeof(mark));
+            mark[0] = PECS_CRL_COMMIT_MAGIC0;
+            mark[1] = PECS_CRL_COMMIT_MAGIC1;
+            mark[2] = PECS_CRL_COMMIT_VERSION;
+            mark[3] = 9; /* neither slot A nor B */
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_COMMIT,
+                                   mark, sizeof(mark)),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+        }
+
+        /* Migration with a backend that cannot erase: the cleared legacy
+         * keys are best effort, the migrated list still becomes active. */
+        {
+            static fault_store fs;
+            popopx_storage noerase;
+            uint8_t epoch4[4];
+
+            fault_store_init(&fs);
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL, crl_buf,
+                                   crl_len),
+                      POPOPX_OK);
+            st32le(epoch4, 11);
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_EPOCH,
+                                   epoch4, sizeof(epoch4)),
+                      POPOPX_OK);
+            noerase = fs.api;
+            noerase.erase = NULL;
+            valid = 0;
+            CHECK_INT(popopx_crl_load(&noerase, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_OK);
+            CHECK_INT(valid, 1);
+            CHECK_INT(parsed.epoch, 11);
+        }
+
+        /* Legacy blob shapes: oversized maps through BUFFER; a correctly
+         * encoded list from the wrong issuer is an integrity failure that
+         * maps through the anchor check. */
+        {
+            static fault_store fs;
+            popopx_crl badcrl;
+            uint8_t junk[PECS_CRL_MAX_SIZE + 40];
+            uint8_t bad[PECS_CRL_MAX_SIZE];
+            size_t bad_len = 0;
+
+            memset(junk, 0, sizeof(junk));
+            fault_store_init(&fs);
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL, junk,
+                                   sizeof(junk)),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 0,
+                                      &parsed, &valid),
+                      POPOPX_OK);
+            CHECK_INT(valid, 0);
+
+            build_crl(&badcrl, 11, 1000, 0, &victim, 5, &other);
+            popopx_signer_software(&mallory_signer, &mallory);
+            CHECK_INT(popopx_crl_sign(&badcrl, &mallory_signer, bad,
+                                      sizeof(bad), &bad_len),
+                      POPOPX_OK);
+            fault_store_init(&fs);
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL, bad,
+                                   bad_len),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 1,
+                                      &parsed, &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&fs.api, authority.pub, 0, 0, 0,
+                                      &parsed, &valid),
+                      POPOPX_OK);
+            CHECK_INT(valid, 0);
+        }
+
+        /* Store-side guards: a bad list never reaches the backend, a
+         * malformed legacy epoch is CORRUPT, and a failing erase in
+         * store_clear is IO. */
+        {
+            static fault_store fs;
+            uint8_t epoch8[8];
+            size_t probe_len = 0;
+
+            fault_store_init(&fs);
+            CHECK_INT(popopx_crl_store(&fs.api, mallory.pub, crl_buf, crl_len,
+                                       0),
+                      POPOPX_ERR_CREDENTIAL);
+            CHECK_INT(fs.api.read(fs.api.ctx, PECS_STORE_KEY_CRL_COMMIT,
+                                  epoch8, sizeof(epoch8), &probe_len),
+                      POPOPX_ERR_NOTFOUND);
+            memset(epoch8, 0, sizeof(epoch8));
+            CHECK_INT(fs.api.write(fs.api.ctx, PECS_STORE_KEY_CRL_EPOCH,
+                                   epoch8, sizeof(epoch8)),
+                      POPOPX_OK);
+            CHECK_INT(popopx_crl_store(&fs.api, authority.pub, crl_buf,
+                                       crl_len, 0),
+                      POPOPX_ERR_CORRUPT);
+
+            fault_store_init(&fs);
+            CHECK_INT(popopx_crl_store(&fs.api, authority.pub, crl_buf,
+                                       crl_len, 0),
+                      POPOPX_OK);
+            fs_arm(&fs, PECS_STORE_KEY_CRL_A, FS_OP_ERASE, 0, POPOPX_ERR_IO);
+            CHECK_INT(popopx_crl_store_clear(&fs.api), POPOPX_ERR_IO);
+            fs_arm(&fs, NULL, -1, -1, 0);
+        }
+
+        /* A committed list verified under the wrong anchor is CORRUPT at
+         * load time, not a silent success or a NOTFOUND. */
+        {
+            popopx_memstore store_m;
+            popopx_storage sm;
+
+            popopx_memstore_init(&store_m, &sm);
+            CHECK_INT(popopx_crl_store(&sm, authority.pub, crl_buf, crl_len,
+                                       0),
+                      POPOPX_OK);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&sm, mallory.pub, 0, 0, 1, &parsed,
+                                      &valid),
+                      POPOPX_ERR_CORRUPT);
+            CHECK_INT(valid, 0);
+            valid = 7;
+            CHECK_INT(popopx_crl_load(&sm, mallory.pub, 0, 0, 0, &parsed,
+                                      &valid),
+                      POPOPX_OK);
+            CHECK_INT(valid, 0);
         }
     }
 

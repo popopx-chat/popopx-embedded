@@ -61,6 +61,7 @@ v1.2.1 是针对 v1.2.0 对抗性代码审查的安全收敛版本。它保持�
 - [撤销](revocation.md) —— 带单调 epoch 的签名 CRL。
 - [安全存储](secure-storage.md) —— 签名器 vtable 与持久化适配器。
 - [移动端配置](mobile-profile.md) —— 手机/BLE/UART 接入契约。
+- [硬件上板](hardware-bringup.md) —— 两块板一条线，再加一部手机的 BLE 链路，附预期串口输出。
 - [移植](porting.md) —— 把 PECS 带到新的 MCU、PAL 与传输层。
 - [架构](architecture.md) —— 各模块如何拼合。
 - [安全](security.md) —— 威胁模型与安全保证。

@@ -65,7 +65,7 @@ static void link_rx_task(void *arg)
     }
 }
 
-esp_err_t link_uart_start(popopx_router *router)
+static esp_err_t link_uart_install(popopx_router *router)
 {
     const uart_config_t cfg = {
         .baud_rate = 115200,
@@ -89,9 +89,51 @@ esp_err_t link_uart_start(popopx_router *router)
                                  UART_PIN_NO_CHANGE));
     if (popopx_router_link_set(router, 0, uart_link_send, NULL) != POPOPX_OK)
         return ESP_ERR_INVALID_STATE;
-    if (!xTaskCreate(link_rx_task, "pecs_link", 4096, router, 5, NULL))
-        return ESP_ERR_NO_MEM;
     ESP_LOGI(TAG, "D2D bench link on UART1 (tx=%d rx=%d, 115200)",
              CONFIG_APP_LINK_UART_TX, CONFIG_APP_LINK_UART_RX);
     return ESP_OK;
+}
+
+esp_err_t link_uart_start(popopx_router *router)
+{
+    esp_err_t err = link_uart_install(router);
+
+    if (err != ESP_OK)
+        return err;
+    if (!xTaskCreate(link_rx_task, "pecs_link", 4096, router, 5, NULL))
+        return ESP_ERR_NO_MEM;
+    return ESP_OK;
+}
+
+esp_err_t link_uart_start_no_rx(popopx_router *router)
+{
+    return link_uart_install(router);
+}
+
+void link_uart_pump(popopx_router *router)
+{
+    static uint8_t hdr[2];
+    static size_t hdr_len;
+    static size_t need;
+    static uint8_t frame[PECS_MAX_FRAME_SIZE];
+    static size_t fill;
+    uint8_t b;
+
+    while (uart_read_bytes(LINK_UART, &b, 1, 0) == 1) {
+        if (hdr_len < 2) {
+            hdr[hdr_len++] = b;
+            if (hdr_len == 2) {
+                need = (size_t)hdr[0] | ((size_t)hdr[1] << 8);
+                fill = 0;
+                if (need < PECS_D2D_HEADER_SIZE || need > sizeof(frame))
+                    hdr_len = 0;
+            }
+            continue;
+        }
+        frame[fill++] = b;
+        if (fill == need) {
+            (void)popopx_router_handle(router, 0, frame, fill);
+            hdr_len = 0;
+        }
+    }
 }

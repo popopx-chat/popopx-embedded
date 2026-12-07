@@ -13,4 +13,12 @@
  * Wire GPIO17/18 to a bench host that speaks length-prefixed D2D frames. */
 esp_err_t link_uart_start(popopx_router *router);
 
+/* Same bring-up without the RX task: the caller owns the router (single-
+ * owner contract) and must call link_uart_pump() from its own thread. */
+esp_err_t link_uart_start_no_rx(popopx_router *router);
+
+/* Feed buffered UART bytes into the router. Non-blocking; only call this
+ * when the RX task is not running. */
+void link_uart_pump(popopx_router *router);
+
 #endif /* LINK_UART_H */

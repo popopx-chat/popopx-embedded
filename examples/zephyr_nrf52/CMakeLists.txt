@@ -3,6 +3,7 @@
 # Copyright (c) 2026 POPOPX
 cmake_minimum_required(VERSION 3.20.0)
 
+set(KCONFIG_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/Kconfig)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(pecs_nrf52 LANGUAGES C)
 
@@ -10,6 +11,7 @@ set(PECS_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 target_sources(app PRIVATE
     src/main.c
+    src/app_ble_mobile.c
 
     ${PECS_ROOT}/core/chacha20poly1305.c
     ${PECS_ROOT}/core/crc32.c
@@ -35,4 +37,7 @@ target_sources(app PRIVATE
     ${PECS_ROOT}/pal/zephyr/pal_zephyr.c
 )
 
-target_include_directories(app PRIVATE ${PECS_ROOT}/include)
+target_include_directories(app PRIVATE
+    ${PECS_ROOT}/include
+    ${PECS_ROOT}/examples/interop
+)

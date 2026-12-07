@@ -864,6 +864,194 @@ static void test_advert_signer_failure(void)
 }
 #endif /* PECS_ADVERT_V2_ENABLED */
 
+static void test_broadcast_dedup_eviction(void)
+{
+    popopx_router r;
+    popopx_router_stats st;
+    capture c;
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    uint8_t out[PECS_MAX_FRAME_SIZE];
+    uint8_t payload[2] = {1, 2};
+    size_t len, out_len;
+    int i;
+
+    memset(&c, 0, sizeof(c));
+    popopx_router_init(&r, SELF);
+    CHECK_INT(popopx_router_link_set(&r, 0, cap_send, &c), 0);
+
+    len = mkframe(frame, PECS_FRAME_CONTROL, 4, NODE_B, PECS_NODE_BROADCAST, 1,
+                  payload, sizeof(payload));
+    CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
+    CHECK_INT(c.calls, 1);
+
+    /* More distinct broadcasts than dedup slots: the table wraps. */
+    for (i = 0; i < PECS_BCAST_DEDUP_SLOTS; i++) {
+        len = mkframe(frame, PECS_FRAME_CONTROL, 4, NODE_C,
+                      PECS_NODE_BROADCAST, 100 + (uint64_t)i, payload,
+                      sizeof(payload));
+        CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
+    }
+    CHECK_INT(c.calls, 1 + PECS_BCAST_DEDUP_SLOTS);
+
+    /* The oldest entry was evicted, so its replay is new traffic again. */
+    len = mkframe(frame, PECS_FRAME_CONTROL, 4, NODE_B, PECS_NODE_BROADCAST, 1,
+                  payload, sizeof(payload));
+    CHECK_INT(popopx_router_handle(&r, 1, frame, len), 0);
+    CHECK_INT(c.calls, 2 + PECS_BCAST_DEDUP_SLOTS);
+    popopx_router_get_stats(&r, &st);
+    CHECK_INT(st.dropped_dup, 0);
+    CHECK_INT(st.forwarded, 2 + PECS_BCAST_DEDUP_SLOTS);
+
+    while (popopx_router_poll(&r, out, sizeof(out), &out_len) == POPOPX_OK)
+        ;
+}
+
+#if PECS_ADVERT_V2_ENABLED
+static void test_advert_tiers_upgrade(void)
+{
+    popopx_identity id_a;
+    popopx_signer sa;
+    popopx_router a, b, t, f;
+    popopx_router_stats st;
+    capture2 c;
+    const popopx_route *rt;
+    uint8_t payload[PECS_ADVERT_HEADER_SIZE + PECS_ADVERT_ENTRY_SIZE];
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    size_t len;
+    uint64_t a_id;
+    int i;
+
+    make_id(&id_a, 0x66);
+    popopx_signer_software(&sa, &id_a);
+    a_id = popopx_node_id(id_a.pub);
+
+    /* A hand-built v1 advert that claims a is 5 hops from the receiver, so
+     * the receiver records metric 6. */
+    memset(payload, 0, sizeof(payload));
+    payload[0] = PECS_CTRL_ROUTE_ADVERTISE;
+    payload[1] = PECS_ADVERT_VERSION;
+    payload[2] = 1;
+    put64le(payload + PECS_ADVERT_HEADER_SIZE, a_id);
+    payload[PECS_ADVERT_HEADER_SIZE + 8] = 5;
+    len = mkframe(frame, PECS_FRAME_CONTROL, 4, a_id, PECS_NODE_BROADCAST, 1,
+                  payload, sizeof(payload));
+    CHECK(len > 0);
+
+    /* Learn at notice level first, then pin the issuer: the signed v2 copy
+     * upgrades the route and rewrites link and metric. */
+    popopx_router_init(&b, NODE_B);
+    CHECK_INT(popopx_router_handle_at(&b, 0, frame, len, 1000), 0);
+    rt = popopx_router_route_find(&b, a_id);
+    CHECK(rt != NULL && rt->kind == PECS_ROUTE_KIND_ADVERT);
+    CHECK(rt != NULL && rt->link == 0 && rt->metric == 6);
+
+    memset(&c, 0, sizeof(c));
+    popopx_router_init(&a, a_id);
+    CHECK_INT(popopx_router_set_advert_signer(&a, &sa), 0);
+    CHECK_INT(popopx_router_link_set(&a, 0, cap2_send, &c), 0);
+    CHECK_INT(popopx_router_advertise(&a, 1000), 0);
+    CHECK_INT(c.calls, 2); /* signed v2, then the v1 copy */
+
+    CHECK_INT(popopx_router_set_advert_issuer(&b, id_a.pub), 0);
+    CHECK_INT(popopx_router_handle_at(&b, 1, c.frames[0], c.lens[0], 1500), 0);
+    rt = popopx_router_route_find(&b, a_id);
+    CHECK(rt != NULL && rt->kind == PECS_ROUTE_KIND_TRUSTED);
+    CHECK(rt != NULL && rt->link == 1 && rt->metric == 1);
+    popopx_router_get_stats(&b, &st);
+    CHECK_INT(st.adverts_trusted, 1);
+
+    /* Same-tier repeat refreshes seen_ms without changing the route. */
+    popopx_router_init(&t, NODE_C);
+    CHECK_INT(popopx_router_handle_at(&t, 1, frame, len, 1000), 0);
+    rt = popopx_router_route_find(&t, a_id);
+    CHECK(rt != NULL && rt->seen_ms == 1000 && rt->metric == 6);
+    CHECK_INT(popopx_router_handle_at(&t, 1, frame, len, 1500), 0);
+    rt = popopx_router_route_find(&t, a_id);
+    CHECK(rt != NULL && rt->seen_ms == 1500 && rt->metric == 6);
+    CHECK_INT(rt->kind, PECS_ROUTE_KIND_ADVERT);
+
+    /* A full table silently drops the advert instead of evicting a route. */
+    popopx_router_init(&f, NODE_C);
+    for (i = 0; i < PECS_MAX_ROUTES; i++)
+        CHECK_INT(popopx_router_route_add(&f, 0xa000000000000000ULL + (uint64_t)i,
+                                          0, 1),
+                  0);
+    CHECK_INT(popopx_router_handle_at(&f, 1, frame, len, 1000), 0);
+    CHECK(popopx_router_route_find(&f, a_id) == NULL);
+    popopx_router_get_stats(&f, &st);
+    CHECK_INT(st.routes_used, PECS_MAX_ROUTES);
+}
+#endif /* PECS_ADVERT_V2_ENABLED */
+
+static int fail_send(void *ctx, const uint8_t *frame, size_t len)
+{
+    (void)ctx;
+    (void)frame;
+    (void)len;
+    return -1;
+}
+
+static void test_advert_relay_failure(void)
+{
+    popopx_router a, b;
+    popopx_router_stats st;
+    wire ab;
+    capture c;
+    uint8_t payload[PECS_ADVERT_HEADER_SIZE + PECS_ADVERT_ENTRY_SIZE];
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    size_t len;
+
+    memset(payload, 0, sizeof(payload));
+    payload[0] = PECS_CTRL_ROUTE_ADVERTISE;
+    payload[1] = PECS_ADVERT_VERSION;
+    payload[2] = 1;
+    put64le(payload + PECS_ADVERT_HEADER_SIZE, NODE_C);
+    len = mkframe(frame, PECS_FRAME_CONTROL, 4, NODE_C, PECS_NODE_BROADCAST, 1,
+                  payload, sizeof(payload));
+    CHECK(len > 0);
+
+    memset(&c, 0, sizeof(c));
+    popopx_router_init(&a, SELF);
+    popopx_router_init(&b, NODE_B);
+    ab.dst = &b;
+    ab.in_link = 0;
+    CHECK_INT(popopx_router_link_set(&a, 0, wire_send, &ab), 0);
+    CHECK_INT(popopx_router_link_set(&b, 0, cap_send, &c), 0);
+    CHECK_INT(popopx_router_link_set(&b, 1, fail_send, NULL), 0);
+
+    /* b consumes the advert and tries to relay it out of link 1 only; the
+     * transmit failure is counted, the route still lands locally. */
+    CHECK_INT(popopx_router_handle(&b, 0, frame, len), 0);
+    popopx_router_get_stats(&b, &st);
+    CHECK_INT(st.adverts_relayed, 0);
+    CHECK_INT(st.dropped_full, 1);
+    CHECK_INT(st.dropped_malformed, 0);
+    CHECK(popopx_router_route_find(&b, NODE_C) != NULL);
+}
+
+static void test_router_guards(void)
+{
+    popopx_router r;
+    popopx_signer empty;
+    uint8_t out[8];
+    size_t len = 0;
+
+    memset(&empty, 0, sizeof(empty));
+    popopx_router_init(NULL, SELF);
+    CHECK(popopx_router_route_find(NULL, SELF) == NULL);
+    CHECK_INT(popopx_router_route_del(NULL, SELF), POPOPX_ERR_ARG);
+    popopx_router_init(&r, SELF);
+    CHECK_INT(popopx_router_route_del(&r, SELF), POPOPX_ERR_NOTFOUND);
+    CHECK_INT(popopx_router_set_advert_signer(NULL, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_router_set_advert_signer(&r, &empty), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_router_set_advert_issuer(NULL, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_router_advertise(NULL, 1000), POPOPX_ERR_ARG);
+    popopx_router_set_overflow(NULL, PECS_QUEUE_DROP_OLDEST);
+    popopx_router_get_stats(&r, NULL);
+    CHECK_INT(popopx_router_poll(NULL, out, sizeof(out), &len),
+              POPOPX_ERR_ARG);
+}
+
 int main(void)
 {
     test_pal_install();
@@ -883,6 +1071,10 @@ int main(void)
 #if PECS_ADVERT_V2_ENABLED
     test_advert_max_payload();
     test_advert_signer_failure();
+    test_advert_tiers_upgrade();
 #endif
+    test_broadcast_dedup_eviction();
+    test_advert_relay_failure();
+    test_router_guards();
     return test_report("test_router");
 }

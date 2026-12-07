@@ -17,6 +17,12 @@
 #include "popopx/pecs_pal.h"
 #include "popopx/popopx.h"
 
+#include "app_ble_mobile.h"
+
+#if CONFIG_APP_INTEROP_ROLE
+#include "pecs_interop.h"
+#endif
+
 #define LINK_UART DEVICE_DT_GET(DT_NODELABEL(uart1))
 
 typedef struct uart_link {
@@ -33,7 +39,9 @@ static popopx_transport g_tx;
 static popopx_memstore g_memstore;
 static popopx_storage g_storage;
 static popopx_identity g_identity;
+#if !CONFIG_APP_INTEROP_ROLE
 static popopx g_peers;
+#endif
 
 static int uart_send(void *ctx, uint8_t link, const uint8_t *frame, size_t len)
 {
@@ -49,6 +57,23 @@ static int uart_send(void *ctx, uint8_t link, const uint8_t *frame, size_t len)
     return 0;
 }
 
+#if CONFIG_APP_INTEROP_ROLE
+static popopx_router g_itp_router;
+static pecs_itp g_itp;
+
+static int itp_uart_send(void *ctx, const uint8_t *frame, size_t len)
+{
+    (void)ctx;
+    return uart_send(&g_link, 0, frame, len);
+}
+
+static void itp_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    printk("%s\n", line);
+}
+#endif
+
 static void rx_byte(uart_link *u, uint8_t b)
 {
     if (u->hdr_len < 2) {
@@ -63,7 +88,11 @@ static void rx_byte(uart_link *u, uint8_t b)
     }
     u->frame[u->fill++] = b;
     if (u->fill == u->need) {
+#if CONFIG_APP_INTEROP_ROLE
+        (void)popopx_router_handle(&g_itp_router, 0, u->frame, u->fill);
+#else
         (void)popopx_transport_receive(&g_peers, 1, u->frame, u->fill);
+#endif
         u->hdr_len = 0;
     }
 }
@@ -76,6 +105,7 @@ static void uart_pump(void)
         rx_byte(&g_link, c);
 }
 
+#if !CONFIG_APP_INTEROP_ROLE
 static void drain_events(void)
 {
     popopx_event ev;
@@ -98,10 +128,13 @@ static void drain_events(void)
         }
     }
 }
+#endif
 
 int main(void)
 {
+#if !CONFIG_APP_INTEROP_ROLE
     popopx_config cfg;
+#endif
 
     if (!device_is_ready(LINK_UART)) {
         printk("uart1 not ready\n");
@@ -117,6 +150,28 @@ int main(void)
         printk("entropy failure\n");
         return 0;
     }
+#if CONFIG_APP_INTEROP_ROLE
+    {
+        pecs_itp_cfg itp_cfg;
+
+        popopx_router_init(&g_itp_router,
+                           popopx_node_id(g_identity.pub));
+        (void)popopx_router_link_set(&g_itp_router, 0, itp_uart_send,
+                                     NULL);
+        itp_cfg.router = &g_itp_router;
+        itp_cfg.identity = &g_identity;
+        itp_cfg.role = CONFIG_APP_INTEROP_ROLE;
+        itp_cfg.log = itp_log;
+        itp_cfg.log_ctx = NULL;
+        if (pecs_itp_init(&g_itp, &itp_cfg) != POPOPX_OK) {
+            printk("interop init failed\n");
+            return 0;
+        }
+        printk("pecs nrf52 interop node %016llx role %d\n",
+               (unsigned long long)popopx_node_id(g_identity.pub),
+               CONFIG_APP_INTEROP_ROLE);
+    }
+#else
     memset(&cfg, 0, sizeof(cfg));
     cfg.identity = &g_identity;
     cfg.transport = &g_tx;
@@ -130,10 +185,23 @@ int main(void)
     (void)popopx_subscribe(&g_peers, "demo");
     printk("pecs nrf52 demo: node %016llx\n",
            (unsigned long long)popopx_node_id(g_identity.pub));
+#endif
+
+#if defined(CONFIG_APP_BLE_MOBILE)
+    if (app_ble_mobile_start(&g_identity, &g_storage) != POPOPX_OK)
+        printk("BLE mobile bridge failed\n");
+#endif
 
     for (;;) {
         uart_pump();
+#if CONFIG_APP_INTEROP_ROLE
+        pecs_itp_service(&g_itp, k_uptime_get());
+#else
         drain_events();
+#endif
+#if defined(CONFIG_APP_BLE_MOBILE)
+        app_ble_mobile_service();
+#endif
         k_sleep(K_MSEC(10));
     }
 }

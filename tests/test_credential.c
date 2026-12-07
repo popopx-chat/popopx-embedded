@@ -16,6 +16,33 @@ static void make_identity(popopx_identity *id, uint8_t base)
     CHECK_INT(popopx_identity_from_seed(id, seed), 0);
 }
 
+/* Signer adapter that can fail its pubkey hook or sign the wrong bytes. */
+typedef struct cred_bad_signer {
+    popopx_identity id;
+    int pub_fail;
+    int lie;
+} cred_bad_signer;
+
+static int cbs_pub(void *ctx, uint8_t ed_pub[32])
+{
+    cred_bad_signer *b = (cred_bad_signer *)ctx;
+
+    if (b->pub_fail)
+        return POPOPX_ERR_CRYPTO;
+    memcpy(ed_pub, b->id.pub, 32);
+    return POPOPX_OK;
+}
+
+static int cbs_sign(void *ctx, const void *msg, size_t len, uint8_t sig[64])
+{
+    cred_bad_signer *b = (cred_bad_signer *)ctx;
+    static const uint8_t wrong[] = "other-bytes";
+
+    if (b->lie)
+        return popopx_ed25519_sign(sig, b->id.seed, wrong, sizeof(wrong));
+    return popopx_ed25519_sign(sig, b->id.seed, msg, len);
+}
+
 int main(void)
 {
     popopx_identity alice, bob, mallory;
@@ -420,6 +447,178 @@ int main(void)
         CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 2,
                                                  alice.pub, &info),
                   POPOPX_ERR_CREDENTIAL);
+    }
+
+    /* v1.2.2 - encode/decode/issue guards, signer faults, windowed
+     * delegation and the verifier's self-issued consistency check. */
+    {
+        popopx_credential cr, parent, child, leaf;
+        popopx_signer alice_signer, bob_signer;
+        cred_bad_signer bad;
+        popopx_signer bad_signer;
+        popopx_identity carol;
+        popopx_time_info ti;
+        const uint8_t *chain[1];
+        size_t lens[1];
+        uint8_t pbuf[PECS_CRED_MAX_SIZE], cbuf[PECS_CRED_MAX_SIZE];
+        uint8_t sbuf[PECS_CRED_MAX_SIZE];
+        uint8_t junk[16];
+        size_t plen = 0, clen = 0, slen = 0;
+
+        make_identity(&carol, 0x30);
+        popopx_signer_software(&alice_signer, &alice);
+        popopx_signer_software(&bob_signer, &bob);
+
+        /* Encode/decode structural guards. */
+        memset(&cr, 0, sizeof(cr));
+        CHECK_INT(popopx_credential_encode(NULL, buf, sizeof(buf), &len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_encode(&cr, NULL, sizeof(buf), &len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_encode(&cr, buf, 8, &len),
+                  POPOPX_ERR_BUFFER);
+        cr.label_len = PECS_CRED_MAX_LABEL + 1;
+        CHECK_INT(popopx_credential_encode(&cr, buf, sizeof(buf), &len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_decode(NULL, buf, len), POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_decode(&dec, NULL, len), POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_decode(&dec, buf, 10),
+                  POPOPX_ERR_CREDENTIAL);
+        CHECK_INT(popopx_credential_verify(&dec, buf, 10, alice.pub, 0),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* Issue guards. */
+        memset(&cr, 0, sizeof(cr));
+        CHECK_INT(popopx_credential_issue(NULL, &cr, buf, sizeof(buf), &len),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_issue(&alice, &cr, NULL, sizeof(buf),
+                                          &len),
+                  POPOPX_ERR_ARG);
+        cr.label_len = PECS_CRED_MAX_LABEL + 1;
+        CHECK_INT(popopx_credential_issue(&alice, &cr, buf, sizeof(buf),
+                                          &len),
+                  POPOPX_ERR_ARG);
+
+        /* issue_signed: guards, a failing pubkey hook, the self-issued flag,
+         * an undersized buffer and a lying adapter caught by the self-check. */
+        memset(&bad, 0, sizeof(bad));
+        bad.id = bob;
+        bad_signer.pubkey = cbs_pub;
+        bad_signer.sign = cbs_sign;
+        bad_signer.ctx = &bad;
+        memset(&cr, 0, sizeof(cr));
+        memcpy(cr.subject, carol.pub, 32);
+        cr.capabilities = PECS_CAP_MESSAGE;
+        CHECK_INT(popopx_credential_issue_signed(NULL, &cr, buf, sizeof(buf),
+                                                 &len),
+                  POPOPX_ERR_ARG);
+        {
+            popopx_signer empty = {0};
+
+            CHECK_INT(popopx_credential_issue_signed(&empty, &cr, buf,
+                                                     sizeof(buf), &len),
+                      POPOPX_ERR_ARG);
+        }
+        bad.pub_fail = 1;
+        CHECK_INT(popopx_credential_issue_signed(&bad_signer, &cr, buf,
+                                                 sizeof(buf), &len),
+                  POPOPX_ERR_CRYPTO);
+        bad.pub_fail = 0;
+        bad.lie = 1;
+        CHECK_INT(popopx_credential_issue_signed(&bad_signer, &cr, buf,
+                                                 sizeof(buf), &len),
+                  POPOPX_ERR_CREDENTIAL);
+        bad.lie = 0;
+        CHECK_INT(popopx_credential_issue_signed(&bob_signer, &cr, buf, 8,
+                                                 &len),
+                  POPOPX_ERR_BUFFER);
+        memset(&cr, 0, sizeof(cr));
+        memcpy(cr.subject, alice.pub, 32);
+        cr.capabilities = PECS_CAP_MESSAGE;
+        CHECK_INT(popopx_credential_issue_signed(&alice_signer, &cr, buf,
+                                                 sizeof(buf), &len),
+                  POPOPX_OK);
+        CHECK_INT(buf[3] & PECS_CRED_FLAG_SELF_ISSUED, 1);
+        CHECK_INT(cr.flags & PECS_CRED_FLAG_SELF_ISSUED, 1);
+
+        /* A SELF_ISSUED claim with issuer != subject is refused even when
+         * the signature over that header is genuine. */
+        memset(&cr, 0, sizeof(cr));
+        cr.version = PECS_CRED_VERSION;
+        cr.flags = PECS_CRED_FLAG_SELF_ISSUED;
+        cr.capabilities = PECS_CAP_MESSAGE;
+        memcpy(cr.issuer, alice.pub, 32);
+        memcpy(cr.subject, bob.pub, 32);
+        CHECK_INT(popopx_credential_encode(&cr, sbuf, sizeof(sbuf), &slen),
+                  POPOPX_OK);
+        CHECK_INT(popopx_ed25519_sign(cr.signature, alice.seed, sbuf,
+                                      PECS_CRED_HEADER_SIZE),
+                  POPOPX_OK);
+        memcpy(sbuf + PECS_CRED_HEADER_SIZE, cr.signature, 64);
+        CHECK_INT(popopx_credential_verify(&dec, sbuf, slen, alice.pub, 0),
+                  POPOPX_ERR_CREDENTIAL);
+
+        /* Delegated issuance: guards, a failing pubkey hook and a child
+         * window that would outlive its parent. */
+        memset(&parent, 0, sizeof(parent));
+        memcpy(parent.subject, bob.pub, 32);
+        parent.capabilities = PECS_CAP_MESSAGE | PECS_CAP_ROUTE;
+        parent.not_after = 1000;
+        CHECK_INT(popopx_credential_issue(&alice, &parent, pbuf,
+                                          sizeof(pbuf), &plen),
+                  POPOPX_OK);
+        memset(&child, 0, sizeof(child));
+        memcpy(child.subject, carol.pub, 32);
+        child.capabilities = PECS_CAP_MESSAGE;
+        CHECK_INT(popopx_credential_issue_delegated(NULL, &parent, &child,
+                                                    cbuf, sizeof(cbuf),
+                                                    &clen),
+                  POPOPX_ERR_ARG);
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, NULL,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_ERR_ARG);
+        child.label_len = PECS_CRED_MAX_LABEL + 1;
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_ERR_ARG);
+        child.label_len = 0;
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_ERR_TIME); /* child would never expire */
+        child.not_after = 1001;
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_ERR_TIME);
+        child.not_after = 1000;
+        bad.pub_fail = 1;
+        CHECK_INT(popopx_credential_issue_delegated(&bad_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_ERR_CRYPTO);
+        bad.pub_fail = 0;
+        CHECK_INT(popopx_credential_issue_delegated(&bob_signer, &parent,
+                                                    &child, cbuf,
+                                                    sizeof(cbuf), &clen),
+                  POPOPX_OK);
+
+        /* Chain verification: a chain link that does not decode is a
+         * structural error, and the capability predicates are NULL-safe. */
+        memset(junk, 0xee, sizeof(junk));
+        memset(&ti, 0, sizeof(ti));
+        ti.now_s = 500;
+        ti.trust = POPOPX_TIME_WALL;
+        chain[0] = junk;
+        lens[0] = sizeof(junk);
+        CHECK_INT(popopx_credential_verify_chain(&leaf, chain, lens, 1,
+                                                 alice.pub, &ti),
+                  POPOPX_ERR_CREDENTIAL);
+        CHECK_INT(popopx_credential_has_cap(NULL, PECS_CAP_MESSAGE), 0);
+        CHECK_INT(popopx_credential_effective_caps(NULL, PECS_CAP_MESSAGE),
+                  0);
     }
 
     (void)i;

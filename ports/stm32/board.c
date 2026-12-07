@@ -122,6 +122,14 @@ static void uart_putc(char c)
     USART2->DR = (uint32_t)(uint8_t)c;
 }
 
+static int uart_getc(uint8_t *out)
+{
+    if (!(USART2->SR & USART_SR_RXNE))
+        return 0;
+    *out = (uint8_t)USART2->DR;
+    return 1;
+}
+
 static void led_write(int on)
 {
     GPIOD->BSRR = on ? (1u << 12) : (1u << (12 + 16));
@@ -193,6 +201,14 @@ static void uart_putc(char c)
     USART3->TDR = (uint32_t)(uint8_t)c;
 }
 
+static int uart_getc(uint8_t *out)
+{
+    if (!(USART3->ISR & USART_ISR_RXNE_RXFNE))
+        return 0;
+    *out = (uint8_t)USART3->RDR;
+    return 1;
+}
+
 static void led_write(int on)
 {
     GPIOB->BSRR = on ? 1u : (1u << 16);
@@ -235,6 +251,13 @@ void popopx_stm32_uart_write(const char *s, size_t len)
 
     for (i = 0; i < len; i++)
         uart_putc(s[i]);
+}
+
+int popopx_stm32_uart_getc(uint8_t *out)
+{
+    if (!out)
+        return 0;
+    return uart_getc(out);
 }
 
 void popopx_stm32_led(int on)

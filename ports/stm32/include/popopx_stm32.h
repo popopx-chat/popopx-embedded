@@ -30,6 +30,10 @@ uint64_t popopx_stm32_millis(void);
 /* Blocking console write. */
 void popopx_stm32_uart_write(const char *s, size_t len);
 
+/* Poll one console byte. Returns 1 and stores it when one is available,
+ * 0 when the RX side is empty. Used by the dual-node interop mode. */
+int popopx_stm32_uart_getc(uint8_t *out);
+
 void popopx_stm32_led(int on);
 
 const char *popopx_stm32_name(void);

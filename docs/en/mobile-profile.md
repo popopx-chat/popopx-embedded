@@ -1,14 +1,16 @@
-# PECS Mobile Profile & BLE GATT / UART mapping v0.1
+# PECS Mobile Profile & BLE GATT / UART mapping v0.2
 
 This page is a normative profile for phone-to-device deployments of PECS
 v1.2. It pins the handshake roles, the BLE GATT attribute layout and the
 UART byte stream so that independently written phone SDKs and firmware
 adapters interoperate. Anything not stated here follows [D2D](d2d.md),
 [Sessions](sessions.md) and the normative
-[PECS v1.0 specification](../PECS-v1.0.md). No BLE code ships in this
-repository: the adapter contract is the one documented in
-`include/popopx/transport.h`, and the reference UART framing lives in the
-platform examples.
+[PECS v1.0 specification](../PECS-v1.0.md). Reference adapters for this
+profile ship in this repository — the NimBLE bridge in
+`examples/esp32/main/app_ble_mobile.c` and the Zephyr GATT bridge in
+`examples/zephyr_nrf52/src/app_ble_mobile.c`, both compiled only with
+`CONFIG_APP_BLE_MOBILE` — and the adapter contract remains the one
+documented in `include/popopx/transport.h`.
 
 ## Scope and role pinning
 
@@ -32,19 +34,27 @@ the handshake (the slot-recovery exception is noted below).
 
 ## BLE GATT service
 
-The profile allocates one vendor service and two characteristics. The
-UUIDs below are part of Mobile Profile v0.1 (not values exported by the
-SDK); the phone stack and the device adapter must both use them verbatim.
+The profile allocates one vendor service and five characteristics: the
+two transport characteristics every adapter implements, plus three
+provisioning characteristics. The UUIDs below are part of Mobile Profile
+v0.2 (not values exported by the SDK); the phone stack and the device
+adapter must both use them verbatim.
 
 ```
 Service   5ec50001-706f-4f70-8a2b-706f706f7821
   RX      5ec50002-706f-4f70-8a2b-706f706f7821   Write + Write Without Response
   TX      5ec50003-706f-4f70-8a2b-706f706f7821   Notify
     CCCD  0x2902 (Client Characteristic Configuration) on TX
+  Offer   5ec50004-706f-4f70-8a2b-706f706f7821   Read
+  Auth    5ec50005-706f-4f70-8a2b-706f706f7821   Read + Write
+  CRL     5ec50006-706f-4f70-8a2b-706f706f7821   Write + Write Without Response
 ```
 
 - RX carries phone -> device units; TX carries device -> phone units.
 - TX must not notify before the phone has written the CCCD notify bit.
+- Offer, Auth (Authorization) and CRL are the provisioning
+  characteristics described in the next section. They are outside the
+  Noise session; acceptance is gated by the pinned mobile-authority key.
 - Recommended ATT MTU is at least 247 bytes, leaving 244 bytes per
   notification or write. Larger payloads are handled below.
 - PECS security is end-to-end and independent of BLE pairing. Link-layer
@@ -53,6 +63,45 @@ Service   5ec50001-706f-4f70-8a2b-706f706f7821
 - Give BLE its own device link index (the adapter contract in
   `transport.h` documents `link = 1`) and keep `cfg.link` consistent with
   the router's route entries.
+
+## Provisioning characteristics
+
+The three extra characteristics let a phone that holds the mobile
+authority key provision a device over BLE instead of a programmer:
+
+- **Offer (5ec50004, Read).** Returns the UTF-8 pairing offer URI without
+  a terminator, `popopx://pair?v=1&d=...`, exactly as
+  `popopx_pair_offer_create()` + `popopx_pair_offer_uri()` produce it.
+  The URI is signed by the device identity and is regenerated after boot
+  and after each phone connection; it may be empty before initialisation.
+  The reference adapters also print it on the serial console as the QR
+  content, so the phone can scan the QR code or read this characteristic.
+- **Auth (5ec50005, Read + Write).** The write carries one complete
+  encoded credential — the `popopx_credential_encode()` output with the
+  signature appended, at most `PECS_CRED_MAX_SIZE` (193) bytes, no length
+  prefix. The device accepts it only when it decodes, its `subject`
+  equals the device's own public key, its signature verifies under the
+  pinned mobile-authority key, and it carries `PECS_CAP_MESSAGE`; it is
+  then persisted under storage key `pair` and the PECS handle is
+  reinitialised so the credential loads. The read returns a short status
+  string: `awaiting credential`, `credential stored` or
+  `credential rejected (<code>)` with the `POPOPX_ERR_*` value that led
+  to the rejection.
+- **CRL (5ec50006, Write + Write Without Response).** The write carries
+  one complete signed CRL (at most 1024 bytes), stored with
+  `popopx_crl_store()` against the pinned mobile-authority key. Epoch
+  rules are unchanged: a CRL that is not strictly newer than the stored
+  one fails with `POPOPX_ERR_VERSION`, and the A/B slot commit keeps the
+  previous list intact on a torn write.
+- **Fail-closed pinning.** The authority key is a build-time pin, 64 hex
+  characters in `CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`. When the pin is
+  empty or unparsable, every Auth and CRL write is rejected with
+  `POPOPX_ERR_CREDENTIAL` and pairing stays QR-only; there is no runtime
+  setter. Both written payloads are public artifacts (a signed credential
+  and a signed revocation list), which is why they do not need an
+  encrypted session — but only the holder of the authority private key
+  can create a payload the device accepts.
+
 
 ## BLE framing and flow control
 
@@ -68,9 +117,13 @@ itself. The receiver rejects a unit shorter than `PECS_D2D_HEADER_SIZE`
 `examples/esp32/main/link_uart.c` does, and resynchronises on the next
 length prefix.
 
-- RX: a unit whose total size (prefix + frame) exceeds `ATT MTU - 3` is
-  written with the GATT long-write (Prepare/Execute Write) procedure. The
-  characteristic's write handler still receives the complete unit once.
+- RX: keep each write at or below `ATT MTU - 3` bytes. A unit larger than
+  that is sent as several consecutive writes (each with offset 0); the
+  adapter concatenates the byte stream, so the length prefix and the
+  frame may arrive split across writes. GATT long writes
+  (Prepare/Execute) are not part of this profile — the reference
+  adapters reject a non-zero offset with Invalid Offset — and a phone
+  must not depend on them.
 - TX: a unit larger than `ATT MTU - 3` starts with the 2-byte prefix in the
   first notification and continues in following notifications until the
   prefix length is satisfied. The phone concatenates the bytes; a
@@ -153,7 +206,7 @@ Credentials are provisioned before `popopx_init()`:
 3. Only then does the phone connect. In this profile the phone is always
    the initiator.
 
-Reconnect always means a fresh Noise handshake. v0.1 has no session
+Reconnect always means a fresh Noise handshake. v0.2 has no session
 resumption: there is no resumption ticket, PSK or cached traffic key in
 the API, and every link loss discards the session. The credential is
 presented again inside the new session.
@@ -214,19 +267,33 @@ cfg.time_ms_ctx = &clock;
   `POPOPX_PEER_FAILED`; `POPOPX_EVENT_PEER_DOWN` is emitted only if the
   slot had reached ACTIVE, so a handshake-stage death is silent at the
   event level and must be detected with `popopx_peer_state()`.
+- **Provisioning authority.** The Offer, Auth and CRL characteristics
+  are outside the Noise session: the device accepts a credential or CRL
+  only when it verifies under the pinned mobile-authority Ed25519 key
+  (`CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`; an empty pin rejects every
+  push and keeps pairing QR-only). A credential must also bind to the
+  device's own public key and carry `PECS_CAP_MESSAGE`. The authority
+  private key is the only thing standing between a nearby BLE writer
+  and the device's stored credential, so treat it as a provisioning
+  secret.
 - Treat a poisoned or FAILED session as a user-visible failure. Never
   retry it silently in the background; recovery is an explicit new
   handshake (or a re-arm via `popopx_connect()`).
 
 ## Conformance checklist
 
-- [ ] One vendor service and exactly two characteristics: RX (Write and
-  Write Without Response), TX (Notify) with a CCCD.
+- [ ] One vendor service with the transport pair RX (Write and Write
+  Without Response) and TX (Notify, with a CCCD); the provisioning
+  characteristics Offer (Read), Auth (Read + Write) and CRL (Write and
+  Write Without Response) when BLE provisioning is implemented.
 - [ ] Every unit starts with a 2-byte little-endian length prefix and
   contains exactly one D2D frame; lengths outside [34, 1024] are
   rejected.
-- [ ] RX uses GATT long writes above `ATT MTU - 3`; TX units are
-  reassembled by the length prefix on the phone.
+- [ ] RX writes stay at or below `ATT MTU - 3`; larger units are split
+  over consecutive writes and the adapter reassembles on the length
+  prefix. GATT Prepare/Execute long writes are not required.
+- [ ] Auth and CRL pushes verify against the pinned mobile-authority key;
+  an empty pin rejects every push and leaves QR pairing available.
 - [ ] ATT MTU of at least 247 requested; adapter queues are bounded and
   the router overflow policy is explicit.
 - [ ] Identity, trust anchor and credential provisioned before

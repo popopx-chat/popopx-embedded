@@ -20,6 +20,14 @@
 #include "popopx/pecs.h"
 #include "popopx_stm32.h"
 
+#ifndef PECS_INTEROP_ROLE
+#define PECS_INTEROP_ROLE 0
+#endif
+
+#if PECS_INTEROP_ROLE
+#include "pecs_interop.h"
+#endif
+
 static void out_str(const char *s)
 {
     popopx_stm32_uart_write(s, strlen(s));
@@ -134,6 +142,81 @@ static int bench_session(const popopx_identity *id)
     return 0;
 }
 
+#if PECS_INTEROP_ROLE
+static popopx_router g_itp_router;
+static pecs_itp g_itp;
+
+static int itp_uart_send(void *ctx, const uint8_t *frame, size_t len)
+{
+    char hdr[2];
+
+    (void)ctx;
+    hdr[0] = (char)(len & 0xff);
+    hdr[1] = (char)(len >> 8);
+    popopx_stm32_uart_write(hdr, 2);
+    popopx_stm32_uart_write((const char *)frame, len);
+    return 0;
+}
+
+static void itp_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    /* CRLF on both sides: the peer's length parser resynchronises on the
+     * next out-of-range prefix after reading a log line as garbage. */
+    out_str("\r\n");
+    out_str(line);
+    out_str("\r\n");
+}
+
+static void interop_run(const popopx_identity *id)
+{
+    pecs_itp_cfg cfg;
+    static uint8_t frame[PECS_MAX_FRAME_SIZE];
+    uint8_t hdr[2];
+    size_t hdr_len = 0;
+    size_t need = 0;
+    size_t fill = 0;
+
+    popopx_router_init(&g_itp_router, popopx_node_id(id->pub));
+    (void)popopx_router_link_set(&g_itp_router, 0, itp_uart_send, NULL);
+    cfg.router = &g_itp_router;
+    cfg.identity = id;
+    cfg.role = PECS_INTEROP_ROLE;
+    cfg.log = itp_log;
+    cfg.log_ctx = NULL;
+    if (pecs_itp_init(&g_itp, &cfg) != POPOPX_OK) {
+        out_str("interop init failed\r\n");
+        return;
+    }
+    out_str("interop role ");
+    out_dec(PECS_INTEROP_ROLE);
+    out_str("\r\n");
+    for (;;) {
+        uint8_t c;
+
+        while (popopx_stm32_uart_getc(&c)) {
+            if (hdr_len < 2) {
+                hdr[hdr_len++] = c;
+                if (hdr_len == 2) {
+                    need = (size_t)hdr[0] | ((size_t)hdr[1] << 8);
+                    fill = 0;
+                    if (need == 0 || need > PECS_MAX_FRAME_SIZE)
+                        hdr_len = 0; /* resync after console text */
+                }
+                continue;
+            }
+            frame[fill++] = c;
+            if (fill == need) {
+                (void)popopx_router_handle(&g_itp_router, 0, frame, fill);
+                hdr_len = 0;
+            }
+        }
+        pecs_itp_service(&g_itp, popopx_stm32_millis());
+        delay_ms(5);
+    }
+}
+#endif
+
 int main(void)
 {
     popopx_identity id;
@@ -193,6 +276,10 @@ int main(void)
     }
     out_str("\r\n");
 
+#if PECS_INTEROP_ROLE
+    out_str("self-test done; entering interop mode\r\n");
+    interop_run(&id);
+#else
     out_str("self-test done; heartbeat on\r\n");
     for (;;) {
         popopx_stm32_led(1);
@@ -200,4 +287,5 @@ int main(void)
         popopx_stm32_led(0);
         delay_ms(500);
     }
+#endif
 }

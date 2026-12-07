@@ -40,4 +40,34 @@ menu "PECS thermostat example"
             Public key that signs firmware envelopes (popopx-provision /
             popopx_ota_sign). Leave empty to disable OTA installation.
 
+    config APP_INTEROP_ROLE
+        int "Dual-node interop role (0 = off, 1 = initiator, 2 = responder)"
+        range 0 2
+        default 0
+        help
+            Bring the board up as one node of the two-board interop rig:
+            node A (initiator) starts the Noise XX handshake, node B
+            (responder) answers it. Milestones are printed as
+            [PECS-INTEROP] lines on the console. Wire the two boards with
+            the UART bench link (TX/RX GPIOs above).
+
+    config APP_BLE_MOBILE
+        bool "BLE Mobile Profile bridge (QR offer + phone control)"
+        default n
+        depends on BT_ENABLED
+        help
+            NimBLE GATT server implementing docs/en/mobile-profile.md:
+            D2D frame bridge on link 1, pairing offer QR on the Offer
+            characteristic, credential provisioning and CRL pushes.
+            Enabling this needs CONFIG_BT_ENABLED and the NimBLE host; the
+            sdkconfig.mobile.defaults fragment in this example does both.
+
+    config APP_MOBILE_AUTHORITY_PUB_HEX
+        string "Pinned mobile-authority Ed25519 public key (64 hex chars)"
+        default ""
+        help
+            The phone-side pairing authority. Credentials and CRLs pushed
+            over BLE are accepted only when signed by this key. Leave
+            empty to reject every push (pairing stays QR-only).
+
 endmenu

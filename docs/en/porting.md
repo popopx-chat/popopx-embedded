@@ -297,7 +297,7 @@ python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 The coverage job builds with `-DPECS_COVERAGE=ON` and enforces
-`gcovr --filter 'core/' --fail-under-line 88`. Release, sanitizer, variant
+`gcovr --filter 'core/' --fail-under-line 93`. Release, sanitizer, variant
 and fuzz runs must all stay green: the variant build proves the macros are
 really compile-time, and ASan/UBSan catch pointer and arithmetic bugs that
 the functional tests miss. The stack-usage step is report-only: it parses

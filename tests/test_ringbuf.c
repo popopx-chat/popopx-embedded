@@ -118,6 +118,66 @@ static void test_packet_ring(void)
     }
 }
 
+static void test_guard_paths(void)
+{
+    uint8_t storage[64];
+    uint8_t out[64];
+    popopx_ringbuf rb;
+    popopx_pktring q;
+    size_t len = 0;
+    uint8_t pkt[5] = {1, 2, 3, 4, 5};
+
+    /* Uninitialized and disabled rings degrade to empty/no-ops. */
+    popopx_ringbuf_init(NULL, storage, sizeof(storage));
+    CHECK_INT((int)popopx_ringbuf_size(NULL), 0);
+    popopx_ringbuf_init(&rb, storage, sizeof(storage));
+    CHECK_INT((int)popopx_ringbuf_space(NULL), 0);
+    CHECK_INT((int)popopx_ringbuf_write(&rb, pkt, 0), 0);
+    CHECK_INT((int)popopx_ringbuf_read(&rb, out, 0), 0);
+
+    popopx_pktring_init(NULL, storage, sizeof(storage));
+    CHECK_INT((int)popopx_pktring_count(NULL), 0);
+    popopx_pktring_init(&q, storage, sizeof(storage));
+    CHECK_INT(popopx_pktring_push(NULL, pkt, sizeof(pkt)), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pktring_push(&q, NULL, sizeof(pkt)), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pktring_pop(NULL, out, sizeof(out), &len),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pktring_pop(&q, NULL, sizeof(out), &len),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pktring_pop(&q, out, sizeof(out), NULL),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pktring_drop_oldest(NULL), 0);
+    CHECK_INT(popopx_pktring_drop_oldest(&q), 0); /* empty */
+
+    /* A length prefix larger than the committed bytes is a torn packet:
+     * both the popper and the drop helper refuse to touch it. */
+    CHECK_INT(popopx_pktring_push(&q, pkt, sizeof(pkt)), POPOPX_OK);
+    {
+        size_t tail = atomic_load(&q.tail);
+
+        q.buf[tail & (q.cap - 1)] = 0xff; /* claim 255 bytes, have 5 */
+    }
+    CHECK_INT(popopx_pktring_pop(&q, out, sizeof(out), &len),
+              POPOPX_ERR_EMPTY);
+    CHECK_INT(popopx_pktring_count(&q), 1); /* torn packet stays queued */
+    CHECK_INT(popopx_pktring_drop_oldest(&q), 0);
+
+    /* Restoring the real length frees the packet again. */
+    {
+        size_t tail = atomic_load(&q.tail);
+
+        q.buf[tail & (q.cap - 1)] = (uint8_t)sizeof(pkt);
+    }
+    CHECK_INT(popopx_pktring_pop(&q, out, sizeof(out), &len), POPOPX_OK);
+    CHECK_INT((int)len, (int)sizeof(pkt));
+
+    /* A zero-capacity packet ring is inert. */
+    popopx_pktring_init(&q, storage, 60);
+    CHECK_INT((int)popopx_pktring_count(&q), 0);
+    CHECK_INT(popopx_pktring_push(&q, pkt, sizeof(pkt)), POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_pktring_drop_oldest(&q), 0);
+}
+
 /* ---- SPSC stress ------------------------------------------------------- */
 
 #define STRESS_BYTES (1u << 20)
@@ -262,6 +322,7 @@ int main(void)
 {
     test_byte_ring();
     test_packet_ring();
+    test_guard_paths();
     test_threads();
     return test_report("test_ringbuf");
 }

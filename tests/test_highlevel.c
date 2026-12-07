@@ -1220,6 +1220,554 @@ static void test_provider_peer_up(const popopx_identity *phone)
     popopx_deinit(&b.h);
 }
 
+/* ---- Exception paths -------------------------------------------------- */
+
+static size_t hl_mkframe(uint8_t *buf, uint8_t type, uint8_t flags,
+                         uint64_t src, uint64_t dst, uint64_t seq,
+                         const uint8_t *payload, size_t plen)
+{
+    popopx_d2d_frame f;
+    size_t h;
+
+    memset(&f, 0, sizeof(f));
+    f.type = type;
+    f.flags = flags;
+    f.ttl = PECS_MAX_TTL;
+    f.src = src;
+    f.dst = dst;
+    f.seq = seq;
+    f.payload_len = (uint16_t)plen;
+    h = popopx_d2d_header_write(buf, &f);
+    if (h == 0)
+        return 0;
+    if (plen)
+        memcpy(buf + h, payload, plen);
+    return h + plen;
+}
+
+static int hl_pub_io(void *ctx, uint8_t ed[32])
+{
+    (void)ctx;
+    (void)ed;
+    return POPOPX_ERR_IO;
+}
+
+static int hl_sign_dummy(void *ctx, const void *msg, size_t len, uint8_t sig[64])
+{
+    (void)ctx;
+    (void)msg;
+    (void)len;
+    (void)sig;
+    return POPOPX_ERR_CRYPTO;
+}
+
+static int hl_dh_dummy(void *ctx, uint8_t out[32], const uint8_t peer[32])
+{
+    (void)ctx;
+    (void)out;
+    (void)peer;
+    return POPOPX_ERR_CRYPTO;
+}
+
+static int hl_tx_fail(void *ctx, uint8_t link, const uint8_t *frame,
+                      size_t len)
+{
+    (void)ctx;
+    (void)link;
+    (void)frame;
+    (void)len;
+    return -1;
+}
+
+static int hl_raw_sink(void *ctx, const uint8_t *frame, size_t len)
+{
+    (void)frame;
+    (void)len;
+    (*(int *)ctx)++;
+    return 0;
+}
+
+static uint32_t hl_fixed_ms(void *ctx)
+{
+    return *(uint32_t *)ctx;
+}
+
+static int bearer_pub_fail(void *ctx, const char *uri)
+{
+    (void)ctx;
+    (void)uri;
+    return POPOPX_ERR_IO;
+}
+
+static int bearer_recv_fail(void *ctx, char *uri, size_t cap,
+                            uint32_t timeout_ms)
+{
+    (void)ctx;
+    (void)uri;
+    (void)cap;
+    (void)timeout_ms;
+    return POPOPX_ERR_WAIT;
+}
+
+static int bearer_recv_garbage(void *ctx, char *uri, size_t cap,
+                               uint32_t timeout_ms)
+{
+    (void)ctx;
+    (void)timeout_ms;
+    if (cap < 26)
+        return POPOPX_ERR_BUFFER;
+    strcpy(uri, "popopx://pair?v=1&d=AAAA");
+    return POPOPX_OK;
+}
+
+static void test_hl_init_guards(const popopx_identity *phone)
+{
+    static frame_q qa;
+    node_fix n;
+    popopx_config cfg;
+    popopx_signer bad;
+    popopx_identity_provider prov;
+    uint8_t junk[5];
+    uint8_t epoch[8] = {1, 0, 0, 0, 0, 0, 0, 0};
+
+    q_reset(&qa);
+    node_prepare(&n, 0x00, &qa);
+
+    memset(&cfg, 0, sizeof(cfg));
+    CHECK_INT(popopx_init(NULL, &cfg), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_init(&n.h, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    cfg.identity = &n.id;
+    cfg.link = (uint8_t)PECS_MAX_LINKS;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_ARG);
+    cfg.link = 0;
+    cfg.session_timeout_ms = 1000;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_TIME);
+
+    /* A signer whose pubkey() fails aborts init with that error. */
+    bad.pubkey = hl_pub_io;
+    bad.sign = hl_sign_dummy;
+    bad.ctx = NULL;
+    cfg.session_timeout_ms = 0;
+    cfg.signer = &bad;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_IO);
+    cfg.signer = NULL;
+
+    /* Same for a provider whose public_key() fails. */
+    memset(&prov, 0, sizeof(prov));
+    prov.abi_version = POPOPX_IDENTITY_PROVIDER_ABI;
+    prov.public_key = hl_pub_io;
+    prov.sign = hl_sign_dummy;
+    prov.dh = hl_dh_dummy;
+    cfg.identity_provider = &prov;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_IO);
+    cfg.identity_provider = NULL;
+
+    /* fail_closed without any storage refuses to start. */
+    cfg.fail_closed = 1;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_NOTFOUND);
+
+    /* A stored CRL that does not decode is CORRUPT, not silently absent. */
+    memset(junk, 0xff, sizeof(junk));
+    CHECK_INT(n.storage.write(n.storage.ctx, PECS_STORE_KEY_CRL, junk,
+                              sizeof(junk)),
+              POPOPX_OK);
+    CHECK_INT(n.storage.write(n.storage.ctx, PECS_STORE_KEY_CRL_EPOCH, epoch,
+                              sizeof(epoch)),
+              POPOPX_OK);
+    cfg.storage = &n.storage;
+    cfg.trust_anchor = phone->pub;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_ERR_CORRUPT);
+}
+
+static void test_hl_connect_exceptions(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la, lb;
+    node_fix a, b;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE], cred_b[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0, cred_b_len = 0;
+    popopx_config cfg;
+    int i;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    make_cred(phone, &b.id, PECS_CAP_MESSAGE, 2, cred_b, sizeof(cred_b),
+              &cred_b_len);
+
+    CHECK_INT(popopx_connect(NULL, b.id.pub, NULL, 0), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_connect(&a.h, NULL, NULL, 0), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, NULL, 1), POPOPX_ERR_ARG);
+
+    /* No transport at all: the handshake cannot leave, the slot dies and
+     * connect reports the state instead of an unfailable OK. */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.identity = &a.id;
+    cfg.storage = &a.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len),
+              POPOPX_ERR_STATE);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FAILED);
+
+    /* Transport present but send==NULL hits the same wall via the link. */
+    a.tx.send = NULL;
+    cfg.transport = &a.tx;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len),
+              POPOPX_ERR_STATE);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FAILED);
+
+    /* A send() that rejects the frame fails the slot the same way. */
+    a.tx.send = hl_tx_fail;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len),
+              POPOPX_ERR_STATE);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FAILED);
+
+    /* A full route table refuses the slot before the handshake starts. */
+    a.tx.send = q_send;
+    cfg.transport = &a.tx;
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    for (i = 0; i < PECS_MAX_ROUTES; i++)
+        CHECK_INT(popopx_router_route_add(&a.h.router,
+                                          0x9000000000000000ULL + (uint64_t)i,
+                                          0, 1),
+                  0);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len),
+              POPOPX_ERR_FULL);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_FREE);
+
+    /* Four half-open slots exhaust the peer table. */
+    CHECK_INT(popopx_init(&a.h, &cfg), POPOPX_OK);
+    for (i = 0; i < POPOPX_MAX_PEERS; i++) {
+        popopx_identity peer;
+
+        make_identity(&peer, (uint8_t)(0x80 + i));
+        CHECK_INT(popopx_connect(&a.h, peer.pub, cred_a, cred_a_len),
+                  POPOPX_OK);
+    }
+    {
+        popopx_identity fifth;
+
+        make_identity(&fifth, 0x9a);
+        CHECK_INT(popopx_connect(&a.h, fifth.pub, cred_a, cred_a_len),
+                  POPOPX_ERR_FULL);
+    }
+
+    /* A peer that is mid-handshake as responder cannot be dialled. */
+    q_reset(&qa);
+    q_reset(&qb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    node_start(&a, phone);
+    node_start(&b, phone);
+    CHECK_INT(popopx_connect(&b.h, a.id.pub, cred_b, cred_b_len), POPOPX_OK);
+    deliver_all(&qa, &a.h); /* a adopts the responder role and stays in HS */
+    log_drain(&a.h, &la);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_HANDSHAKE);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, NULL, 0), POPOPX_ERR_STATE);
+
+    /* A persisted credential is adopted when connect passes none. */
+    {
+        node_fix g;
+        popopx_identity peer;
+        uint8_t cred_g[PECS_CRED_MAX_SIZE];
+        size_t cred_g_len = 0;
+
+        q_reset(&qa);
+        node_prepare(&g, 0x60, &qa);
+        make_cred(phone, &g.id, PECS_CAP_MESSAGE, 3, cred_g, sizeof(cred_g),
+                  &cred_g_len);
+        CHECK_INT(g.storage.write(g.storage.ctx, PECS_STORE_KEY_PAIR, cred_g,
+                                  cred_g_len),
+                  POPOPX_OK);
+        node_start(&g, phone);
+        CHECK_INT((int)g.h.own_cred_len, (int)cred_g_len);
+        make_identity(&peer, 0xb0);
+        CHECK_INT(popopx_connect(&g.h, peer.pub, NULL, 0), POPOPX_OK);
+        CHECK_INT(popopx_peer_state(&g.h, peer.pub), POPOPX_PEER_HANDSHAKE);
+    }
+
+    /* A responder that owns no credential never sends one, so the
+     * initiator waits for it while the responder activates on the
+     * initiator's credential. */
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    node_start(&a, phone);
+    node_start(&b, phone);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_WAIT_CRED);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_ACTIVE);
+
+    /* With both credentials in place the pair completes, and a second
+     * connect on an active slot is a harmless no-op. */
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    CHECK_INT(b.storage.write(b.storage.ctx, PECS_STORE_KEY_PAIR, cred_b,
+                              cred_b_len),
+              POPOPX_OK);
+    node_start(&a, phone);
+    node_start(&b, phone);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, NULL, 0), POPOPX_OK);
+}
+
+static void test_hl_frame_exceptions(const popopx_identity *phone)
+{
+    static frame_q qa, qb;
+    static evlog la, lb;
+    node_fix a, b;
+    uint8_t cred_a[PECS_CRED_MAX_SIZE], cred_b[PECS_CRED_MAX_SIZE];
+    size_t cred_a_len = 0, cred_b_len = 0;
+    uint8_t frame[PECS_MAX_FRAME_SIZE];
+    uint8_t body[64];
+    size_t len;
+    popopx_event ev;
+
+    q_reset(&qa);
+    q_reset(&qb);
+    log_reset(&la);
+    log_reset(&lb);
+    node_prepare(&a, 0x00, &qb);
+    node_prepare(&b, 0x40, &qa);
+    make_cred(phone, &a.id, PECS_CAP_MESSAGE, 1, cred_a, sizeof(cred_a),
+              &cred_a_len);
+    make_cred(phone, &b.id, PECS_CAP_MESSAGE, 2, cred_b, sizeof(cred_b),
+              &cred_b_len);
+    CHECK_INT(b.storage.write(b.storage.ctx, PECS_STORE_KEY_PAIR, cred_b,
+                              cred_b_len),
+              POPOPX_OK);
+    node_start(&a, phone);
+    node_start(&b, phone);
+    CHECK_INT(popopx_connect(&a.h, b.id.pub, cred_a, cred_a_len), POPOPX_OK);
+    settle2(&a.h, &qa, &la, &b.h, &qb, &lb, 8);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_ACTIVE);
+
+    /* Plaintext DATA for an active peer is ignored, not processed. */
+    len = hl_mkframe(frame, PECS_FRAME_DATA, 0, popopx_node_id(b.id.pub),
+                     a.h.router.self_id, 5000, (const uint8_t *)"x", 1);
+    CHECK_INT(popopx_transport_receive(&a.h, 0, frame, len), POPOPX_OK);
+    log_reset(&la);
+    CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+    CHECK_INT(log_count(&la, POPOPX_EVENT_MESSAGE), 0);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+
+    /* DATA from an unknown source has no slot and is dropped. */
+    {
+        popopx_identity ghost;
+
+        make_identity(&ghost, 0xde);
+        len = hl_mkframe(frame, PECS_FRAME_DATA,
+                         PECS_FRAME_FLAG_ENCRYPTED, popopx_node_id(ghost.pub),
+                         a.h.router.self_id, 1, (const uint8_t *)"nope", 4);
+        CHECK_INT(popopx_transport_receive(&a.h, 0, frame, len), POPOPX_OK);
+        CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+        CHECK_INT(popopx_peer_state(&a.h, ghost.pub), POPOPX_PEER_FREE);
+
+        /* CONTROL without a body is ignored. */
+        len = hl_mkframe(frame, PECS_FRAME_CONTROL, 0,
+                         popopx_node_id(ghost.pub), a.h.router.self_id, 2,
+                         NULL, 0);
+        CHECK_INT(popopx_transport_receive(&a.h, 0, frame, len), POPOPX_OK);
+        CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+
+        /* A garbage handshake from a new peer kills its half-open slot. */
+        body[0] = POPOPX_CTRL_HANDSHAKE;
+        memset(body + 1, 0x5a, 8);
+        len = hl_mkframe(frame, PECS_FRAME_CONTROL, 0,
+                         popopx_node_id(ghost.pub), a.h.router.self_id, 3,
+                         body, 9);
+        CHECK_INT(popopx_transport_receive(&a.h, 0, frame, len), POPOPX_OK);
+        CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+        CHECK_INT(popopx_peer_state(&a.h, ghost.pub), POPOPX_PEER_FAILED);
+    }
+
+    /* A duplicate credential for an already-verified peer is ignored. */
+    body[0] = POPOPX_CTRL_CREDENTIAL;
+    len = hl_mkframe(frame, PECS_FRAME_CONTROL, 0, popopx_node_id(b.id.pub),
+                     a.h.router.self_id, 4, body, 1);
+    CHECK_INT(popopx_transport_receive(&a.h, 0, frame, len), POPOPX_OK);
+    CHECK_INT(popopx_poll(&a.h, &ev), POPOPX_OK);
+    CHECK_INT(popopx_peer_state(&a.h, b.id.pub), POPOPX_PEER_ACTIVE);
+
+    /* REKEY for a peer without a slot is ignored as well. */
+    body[0] = POPOPX_CTRL_REKEY;
+    len = hl_mkframe(frame, PECS_FRAME_CONTROL, 0, 0xcafe000000000000ULL,
+                     b.h.router.self_id, 5, body, 1);
+    CHECK_INT(popopx_transport_receive(&b.h, 0, frame, len), POPOPX_OK);
+    CHECK_INT(popopx_poll(&b.h, &ev), POPOPX_OK);
+
+    /* Garbage rekey material at the responder poisons the slot: the peer
+     * is reported down instead of silently staying active. */
+    memset(body, 0x77, 1 + 32 + PECS_AEAD_TAG_LEN);
+    body[0] = POPOPX_CTRL_REKEY;
+    len = hl_mkframe(frame, PECS_FRAME_CONTROL, PECS_FRAME_FLAG_REKEY,
+                     popopx_node_id(a.id.pub), b.h.router.self_id, 6, body,
+                     1 + 32 + PECS_AEAD_TAG_LEN);
+    CHECK_INT(popopx_transport_receive(&b.h, 0, frame, len), POPOPX_OK);
+    log_reset(&lb);
+    log_drain(&b.h, &lb);
+    CHECK_INT(popopx_peer_state(&b.h, a.id.pub), POPOPX_PEER_FAILED);
+    CHECK_INT(log_count(&lb, POPOPX_EVENT_PEER_DOWN), 1);
+}
+
+static void test_hl_api_guards(const popopx_identity *phone)
+{
+    static frame_q qa;
+    static evlog la;
+    node_fix n;
+    popopx_config cfg;
+    popopx_pair_bearer bearer;
+    pair_stub stub;
+    popopx_event ev;
+    uint32_t clock_ms = 1000;
+    char long_topic[PECS_TOPIC_MAX + 2];
+    uint8_t big[2048];
+    int sink = 0;
+    int i;
+
+    q_reset(&qa);
+    log_reset(&la);
+    node_prepare(&n, 0x00, &qa);
+    node_start(&n, phone);
+
+    /* Publish and subscribe argument surfaces. */
+    CHECK_INT(popopx_publish(NULL, "t", "x", 1), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_publish(&n.h, NULL, "x", 1), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_publish(&n.h, "t", NULL, 1), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_publish(&n.h, "", "x", 1), POPOPX_ERR_ARG);
+    memset(long_topic, 'a', sizeof(long_topic) - 1);
+    long_topic[sizeof(long_topic) - 1] = '\0';
+    CHECK_INT(popopx_publish(&n.h, long_topic, "x", 1), POPOPX_ERR_ARG);
+    memset(big, 0x11, sizeof(big));
+    CHECK_INT(popopx_publish(&n.h, "t", big, sizeof(big)),
+              POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_subscribe(NULL, "t"), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_subscribe(&n.h, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_subscribe(&n.h, ""), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_subscribe(&n.h, long_topic), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_subscribe(&n.h, "lamp"), POPOPX_OK);
+    CHECK_INT(popopx_subscribe(&n.h, "door"), POPOPX_OK); /* scans past lamp */
+    for (i = 0; i < POPOPX_MAX_SUBSCRIPTIONS - 2; i++) {
+        char topic[8];
+
+        snprintf(topic, sizeof(topic), "t%d", i);
+        CHECK_INT(popopx_subscribe(&n.h, topic), POPOPX_OK);
+    }
+    CHECK_INT(popopx_subscribe(&n.h, "more"), POPOPX_ERR_FULL);
+
+    /* Remaining entry-point guards. */
+    CHECK_INT(popopx_poll(NULL, &ev), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_poll(&n.h, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_transport_receive(NULL, 0, (const uint8_t *)"x", 1),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_transport_receive(&n.h, 0, NULL, 1), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_peer_state(NULL, phone->pub), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_peer_state(&n.h, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_rekey(NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_rekey(&n.h), POPOPX_ERR_NOTFOUND);
+    {
+        popopx_stats_snapshot snap;
+
+        CHECK_INT(popopx_stats(NULL, &snap), POPOPX_ERR_ARG);
+    }
+    CHECK_INT(popopx_stats(&n.h, NULL), POPOPX_ERR_ARG);
+
+    /* Pairing guards: missing bearer, missing hooks, no trust anchor. */
+    CHECK_INT(popopx_pair(NULL, NULL, 0), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_pair(&n.h, NULL, 0), POPOPX_ERR_ARG);
+    memset(&bearer, 0, sizeof(bearer));
+    CHECK_INT(popopx_pair(&n.h, &bearer, 0), POPOPX_ERR_ARG);
+    {
+        node_fix no_anchor;
+
+        q_reset(&qa);
+        node_prepare(&no_anchor, 0x20, &qa);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.identity = &no_anchor.id;
+        cfg.transport = &no_anchor.tx;
+        cfg.storage = &no_anchor.storage;
+        CHECK_INT(popopx_init(&no_anchor.h, &cfg), POPOPX_OK);
+        memset(&stub, 0, sizeof(stub));
+        stub.phone = *phone;
+        bearer.publish = stub_publish;
+        bearer.receive = stub_receive;
+        bearer.ctx = &stub;
+        CHECK_INT(popopx_pair(&no_anchor.h, &bearer, 0), POPOPX_ERR_STATE);
+    }
+
+    /* Bearer failures abort pairing with the bearer's error. */
+    memset(&stub, 0, sizeof(stub));
+    stub.phone = *phone;
+    bearer.publish = bearer_pub_fail;
+    bearer.receive = bearer_recv_fail;
+    bearer.ctx = NULL;
+    CHECK_INT(popopx_pair(&n.h, &bearer, 0), POPOPX_ERR_IO);
+    bearer.publish = stub_publish;
+    bearer.ctx = &stub;
+    CHECK_INT(popopx_pair(&n.h, &bearer, 0), POPOPX_ERR_WAIT);
+    bearer.receive = bearer_recv_garbage;
+    CHECK(popopx_pair(&n.h, &bearer, 0) != POPOPX_OK);
+
+    /* A successful pairing into a node without storage still activates. */
+    {
+        node_fix dev;
+
+        q_reset(&qa);
+        node_prepare(&dev, 0x30, &qa);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.identity = &dev.id;
+        cfg.trust_anchor = phone->pub;
+        cfg.policy_caps = PECS_CAP_MESSAGE;
+        CHECK_INT(popopx_init(&dev.h, &cfg), POPOPX_OK);
+        memset(&stub, 0, sizeof(stub));
+        stub.phone = *phone;
+        bearer.publish = stub_publish;
+        bearer.receive = stub_receive;
+        bearer.ctx = &stub;
+        CHECK_INT(popopx_pair(&dev.h, &bearer, 0), POPOPX_OK);
+        CHECK_INT(dev.h.pairing.state, POPOPX_PAIR_ACTIVE);
+        CHECK(dev.h.own_cred_len > 0);
+    }
+
+    /* Housekeeping advertises once a second link exists. */
+    q_reset(&qa);
+    node_prepare(&n, 0x00, &qa);
+    cfg = (popopx_config){0};
+    cfg.identity = &n.id;
+    cfg.transport = &n.tx;
+    cfg.storage = &n.storage;
+    cfg.trust_anchor = phone->pub;
+    cfg.policy_caps = PECS_CAP_MESSAGE;
+    cfg.time_ms = hl_fixed_ms;
+    cfg.time_ms_ctx = &clock_ms;
+    CHECK_INT(popopx_init(&n.h, &cfg), POPOPX_OK);
+    CHECK_INT(popopx_router_link_set(&n.h.router, 1, hl_raw_sink, &sink), 0);
+    CHECK_INT(popopx_poll(&n.h, &ev), POPOPX_OK);
+    CHECK(sink > 0);
+}
+
 int main(void)
 {
     popopx_identity phone;
@@ -1239,6 +1787,10 @@ int main(void)
     test_authz_chain(&phone);
     test_provider_binding(&phone);
     test_provider_peer_up(&phone);
+    test_hl_init_guards(&phone);
+    test_hl_connect_exceptions(&phone);
+    test_hl_frame_exceptions(&phone);
+    test_hl_api_guards(&phone);
 
     return test_report("test_highlevel");
 }

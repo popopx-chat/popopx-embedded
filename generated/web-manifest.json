@@ -73,7 +73,7 @@
   },
   "ci": {
     "budget_run": 47720704686,
-    "coverage_floor_pct": 88,
+    "coverage_floor_pct": 93,
     "measured_sdk_commit": "28366e4"
   },
   "product": {

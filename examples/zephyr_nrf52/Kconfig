@@ -1,0 +1,38 @@
+# PECS nRF52840 example options.
+#
+# The dual-node interop rig and the BLE Mobile Profile bridge are opt-in so
+# the default image (and its size budget) does not change. Build fragments
+# live in prj_mobile.conf.
+
+mainmenu "PECS nRF52840 example"
+
+source "Kconfig.zephyr"
+
+menu "PECS example"
+
+config APP_INTEROP_ROLE
+    int "Dual-node interop role (0 = off, 1 = initiator, 2 = responder)"
+    range 0 2
+    default 0
+    help
+        Node A (initiator) starts the Noise XX handshake over the UART1
+        bench link, node B (responder) answers it. Milestones print as
+        [PECS-INTEROP] lines on the console.
+
+config APP_BLE_MOBILE
+    bool "BLE Mobile Profile bridge (QR offer + phone control)"
+    default n
+    depends on BT
+    help
+        GATT server implementing docs/en/mobile-profile.md: D2D frame
+        bridge on link 1, pairing offer QR, credential provisioning and
+        CRL pushes. Needs prj_mobile.conf (enables the Bluetooth stack).
+
+config APP_MOBILE_AUTHORITY_PUB_HEX
+    string "Pinned mobile-authority Ed25519 public key (64 hex chars)"
+    default ""
+    help
+        The phone-side pairing authority. Credentials and CRLs pushed
+        over BLE are accepted only when signed by this key.
+
+endmenu

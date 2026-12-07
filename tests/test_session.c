@@ -958,6 +958,133 @@ static void test_provider_zeroization(void)
               POPOPX_ERR_STATE);
 }
 
+static int guard_fail_pub(void *ctx, uint8_t ed_pub[32])
+{
+    (void)ctx;
+    (void)ed_pub;
+    return POPOPX_ERR_IO;
+}
+
+/* Entry-point guards and the replay gate on an established pair. */
+static void test_session_guards(void)
+{
+    popopx_session ini, res, fresh, poisoned;
+    popopx_session_stats st;
+    popopx_identity idi, idr;
+    popopx_identity_provider prov;
+    fake_hsm hsm;
+    uint8_t eph[32], m[300], p[8], ct[64], back[64];
+    uint8_t aad[4] = {1, 2, 3, 4};
+    size_t l = 0, cl = 0, bl = 0;
+    uint64_t seq = 0;
+
+    memset(m, 0, sizeof(m));
+
+    make_identity(&idi, 0x00);
+    make_identity(&idr, 0x20);
+    make_bytes(eph, 0x40);
+
+    /* Constructor guards: NULL handles, roles and providers. */
+    CHECK_INT(popopx_session_init_ex(NULL, POPOPX_ROLE_INITIATOR, &idi, eph),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_init_ex(&fresh, POPOPX_ROLE_INITIATOR, NULL, eph),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_init_ex(&fresh, (popopx_role)9, &idi, eph),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_init_provider(NULL, POPOPX_ROLE_RESPONDER, NULL,
+                                           NULL),
+              POPOPX_ERR_ARG);
+    memset(&prov, 0, sizeof(prov));
+    prov.abi_version = POPOPX_IDENTITY_PROVIDER_ABI;
+    prov.public_key = guard_fail_pub;
+    prov.sign = hsm_sign;
+    prov.dh = hsm_dh;
+    CHECK_INT(popopx_session_init_provider(&fresh, POPOPX_ROLE_INITIATOR, &prov,
+                                           NULL),
+              POPOPX_ERR_IO);
+    /* A provider that agrees on a shared point reports an unusable key. */
+    memset(&hsm, 0, sizeof(hsm));
+    hsm.id = &idi;
+    hsm.zero_dh = 1;
+    hsm_provider(&prov, &hsm);
+    CHECK_INT(popopx_session_init_provider(&fresh, POPOPX_ROLE_INITIATOR, &prov,
+                                           NULL),
+              POPOPX_ERR_CRYPTO);
+
+    /* Introspection and watchdog guards. */
+    CHECK_INT(popopx_session_tick(NULL, 0), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_remote_identity(NULL, back), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_handshake_hash(NULL, back), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_init_ex(&fresh, POPOPX_ROLE_INITIATOR, &idi, eph),
+              0);
+    CHECK_INT(popopx_session_remote_identity(&fresh, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_handshake_hash(&fresh, NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_handshake_hash(&fresh, back), POPOPX_ERR_STATE);
+
+    /* Handshake I/O guards: buffer limits, wrong phase, poison. */
+    CHECK_INT(popopx_session_write(NULL, m, sizeof(m), NULL, 0, &l),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_write(&fresh, m, sizeof(m), m,
+                                   PECS_NOISE_MAX_HS_PAYLOAD + 1, &l),
+              POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_session_read(NULL, m, 10, p, sizeof(p), &l),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_read(&fresh, m, 10, p, sizeof(p), &l),
+              POPOPX_ERR_WAIT);
+    CHECK_INT(popopx_session_init_ex(&poisoned, POPOPX_ROLE_RESPONDER, &idr,
+                                     eph),
+              0);
+    popopx_session_set_timeout(&poisoned, 10, 0);
+    CHECK_INT(popopx_session_tick(&poisoned, 11), POPOPX_ERR_TIMEOUT);
+    CHECK_INT(popopx_session_write(&poisoned, m, sizeof(m), NULL, 0, &l),
+              POPOPX_ERR_STATE);
+
+    /* Data-path guards: seal before establishment, small output, NULLs. */
+    CHECK_INT(popopx_session_seal(NULL, aad, sizeof(aad), NULL, 0, ct,
+                                  sizeof(ct), &cl),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_seal(&fresh, aad, sizeof(aad), NULL, 0, ct,
+                                  sizeof(ct), &cl),
+              POPOPX_ERR_STATE);
+    CHECK_INT(popopx_session_open(NULL, 0, aad, sizeof(aad), ct, sizeof(ct),
+                                  back, sizeof(back), &bl),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_open(&fresh, 0, aad, sizeof(aad), ct, sizeof(ct),
+                                  back, sizeof(back), &bl),
+              POPOPX_ERR_STATE);
+
+    establish_pair(&ini, &res, &idi, &idr);
+    CHECK_INT(popopx_session_seal(&ini, aad, sizeof(aad),
+                                  (const uint8_t *)"g", 1, ct, 4, &cl),
+              POPOPX_ERR_BUFFER);
+    CHECK_INT(popopx_session_seal(&ini, aad, sizeof(aad),
+                                  (const uint8_t *)"g", 1, ct, sizeof(ct), &cl),
+              0);
+    CHECK_INT(popopx_session_open(&res, 0, aad, sizeof(aad), ct, cl, back,
+                                  sizeof(back), &bl),
+              0);
+    /* The same record twice is a replay, counted and refused. */
+    CHECK_INT(popopx_session_open(&res, 0, aad, sizeof(aad), ct, cl, back,
+                                  sizeof(back), &bl),
+              POPOPX_ERR_REPLAY);
+    popopx_session_get_stats(&res, &st);
+    CHECK_INT(st.replay_rejects, 1);
+
+    /* Rekey entry guards. */
+    CHECK_INT(popopx_session_rekey_seal_start(NULL, aad, sizeof(aad), ct,
+                                              sizeof(ct), &cl, &seq),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_rekey_respond(NULL, 0, aad, sizeof(aad), aad,
+                                           sizeof(aad), ct, sizeof(ct), back,
+                                           sizeof(back), &bl, &seq),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_rekey_commit(NULL), POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_rekey_finish(NULL, 0, aad, sizeof(aad), ct,
+                                          sizeof(ct)),
+              POPOPX_ERR_ARG);
+    CHECK_INT(popopx_session_rekey_abort(NULL), POPOPX_ERR_ARG);
+}
+
 int main(void)
 {
     test_pal_install();
@@ -974,5 +1101,6 @@ int main(void)
     test_provider_dh_contract();
     test_provider_sign_contract();
     test_provider_zeroization();
+    test_session_guards();
     return test_report("test_session");
 }

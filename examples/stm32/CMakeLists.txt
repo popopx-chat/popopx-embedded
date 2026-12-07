@@ -21,6 +21,8 @@ endif()
 project(pecs_stm32_demo C)
 
 set(PECS_STM32_BOARD "f407" CACHE STRING "Target board: f407 or h563")
+set(PECS_INTEROP_ROLE 0 CACHE STRING
+    "Dual-node interop role: 0 = off, 1 = initiator, 2 = responder")
 set(PECS_CMSIS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../third_party/cmsis"
     CACHE PATH "Directory populated by scripts/fetch-cmsis.sh")
 
@@ -88,6 +90,7 @@ set_target_properties(pecs_stm32_demo PROPERTIES SUFFIX ".elf")
 
 target_include_directories(pecs_stm32_demo PRIVATE
     ${PECS_ROOT}/include
+    ${PECS_ROOT}/examples/interop
     ${PECS_ROOT}/ports/stm32/include
     ${PECS_CMSIS_ROOT}/CMSIS_6/CMSIS/Core/Include
     ${PECS_DEVICE_INCLUDE}
@@ -96,6 +99,7 @@ target_include_directories(pecs_stm32_demo PRIVATE
 target_compile_definitions(pecs_stm32_demo PRIVATE
     ${PECS_BOARD_DEFINE}=1
     ${PECS_DEVICE_DEFINE}
+    PECS_INTEROP_ROLE=${PECS_INTEROP_ROLE}
 )
 
 target_compile_options(pecs_stm32_demo PRIVATE
