@@ -60,7 +60,8 @@ Every push to `main` and every pull request runs:
    a 200k-mutation fuzz smoke, the gcovr coverage floor
    (`--fail-under-line 88` over `core/`), a report-only `-fstack-usage`
    census (`scripts/stack-usage.py`), generated-constants check, docs
-   parity, packaging, artifact upload;
+   parity, web-manifest check (`scripts/export_web_manifest.py --check`),
+   packaging, artifact upload;
 2. **esp32s3** — real `idf.py build` inside `espressif/idf:release-v5.4`,
    `idf.py size` to the job summary, flash/RAM size budget enforced by
    `scripts/check-size.py`, firmware artifacts;

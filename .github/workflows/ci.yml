@@ -35,6 +35,9 @@ jobs:
       - name: Documentation parity (en / zh-Hans)
         run: sh scripts/check-docs.sh
 
+      - name: Web manifest is in sync
+        run: python3 scripts/export_web_manifest.py --check
+
       - name: Build and test (Release)
         run: |
           cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release

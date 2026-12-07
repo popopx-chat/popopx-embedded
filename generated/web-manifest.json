@@ -1,0 +1,171 @@
+{
+  "boards": {
+    "esp32s3": {
+      "flash": {
+        "full": 293674,
+        "minimal": 269646,
+        "recommended": 274986
+      },
+      "ram": {
+        "full": 79525,
+        "minimal": 73018,
+        "recommended": 74464
+      }
+    },
+    "nrf52840": {
+      "flash": {
+        "full": 50948,
+        "minimal": 46780,
+        "recommended": 47706
+      },
+      "ram": {
+        "full": 47308,
+        "minimal": 43438,
+        "recommended": 44298
+      }
+    },
+    "rp2040": {
+      "flash": {
+        "full": 99440,
+        "minimal": 91304,
+        "recommended": 93112
+      },
+      "ram": {
+        "full": 34756,
+        "minimal": 31912,
+        "recommended": 32544
+      }
+    },
+    "stm32f407": {
+      "flash": {
+        "full": 19215,
+        "minimal": 17643,
+        "recommended": 17993
+      },
+      "ram": {
+        "full": 2284,
+        "minimal": 2097,
+        "recommended": 2139
+      }
+    },
+    "stm32h563": {
+      "flash": {
+        "full": 19118,
+        "minimal": 17554,
+        "recommended": 17902
+      },
+      "ram": {
+        "full": 2284,
+        "minimal": 2097,
+        "recommended": 2139
+      }
+    }
+  },
+  "product": {
+    "license": {
+      "file": "LICENSE",
+      "name": "MIT License",
+      "spdx": "MIT"
+    },
+    "name": "PECS",
+    "version": "1.2.1"
+  },
+  "schema": "popopx-web-manifest/1",
+  "transport_status_vocabulary": {
+    "contract": "dedicated adapter contract documented in-tree; no shipped implementation",
+    "custom": "no dedicated contract or code; the integrator writes the adapter against the generic one-function send() seam",
+    "reference": "ships a working reference implementation under examples/"
+  },
+  "transports": [
+    {
+      "evidence": [
+        "examples/esp32/main/link_uart.c",
+        "examples/rp2040/src/main.c",
+        "examples/zephyr_nrf52/src/main.c",
+        "docs/en/mobile-profile.md"
+      ],
+      "id": "uart",
+      "label": "UART",
+      "status": "reference"
+    },
+    {
+      "evidence": [
+        "include/popopx/transport.h",
+        "docs/en/mobile-profile.md"
+      ],
+      "id": "ble-gatt",
+      "label": "BLE GATT",
+      "status": "contract"
+    },
+    {
+      "evidence": [
+        "docs/en/index.md",
+        "docs/en/d2d.md"
+      ],
+      "id": "esp-now",
+      "label": "ESP-NOW",
+      "status": "custom"
+    },
+    {
+      "evidence": [
+        "docs/en/index.md"
+      ],
+      "id": "lora",
+      "label": "LoRa",
+      "status": "custom"
+    },
+    {
+      "evidence": [
+        "docs/en/d2d.md"
+      ],
+      "id": "lwip",
+      "label": "lwIP / IP",
+      "status": "custom"
+    },
+    {
+      "evidence": [
+        "include/popopx/transport.h"
+      ],
+      "id": "can",
+      "label": "CAN",
+      "status": "custom"
+    },
+    {
+      "evidence": [
+        "include/popopx/transport.h"
+      ],
+      "id": "i2c",
+      "label": "I2C",
+      "status": "custom"
+    },
+    {
+      "evidence": [
+        "examples/rp2040/README.md",
+        "include/popopx/transport.h"
+      ],
+      "id": "spi",
+      "label": "SPI",
+      "status": "custom"
+    }
+  ],
+  "wire": {
+    "credential_header_len": 97,
+    "credential_max_size": 193,
+    "frame_header_len": 34,
+    "handshake": {
+      "m1": 32,
+      "m2": 80,
+      "m3": 48
+    },
+    "max_frame_size": 1024,
+    "max_links": 4,
+    "max_payload": 990,
+    "max_peers": 4,
+    "max_routes": 16,
+    "max_ttl": 16,
+    "replay_window": 64,
+    "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
+    "topic_max_len": 32,
+    "wire_version": 1
+  }
+}
