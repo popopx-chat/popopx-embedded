@@ -12,8 +12,8 @@
 /* ---- Version ----------------------------------------------------------- */
 #define PECS_VERSION_MAJOR 1
 #define PECS_VERSION_MINOR 2
-#define PECS_VERSION_PATCH 0
-#define PECS_VERSION_STRING "1.2.0"
+#define PECS_VERSION_PATCH 1
+#define PECS_VERSION_STRING "1.2.1"
 
 /* ---- Wire sizes (normative, do not tune) ------------------------------- */
 #define PECS_NODE_ID_LEN 8          /* truncated SHA-256 of Ed25519 pubkey   */

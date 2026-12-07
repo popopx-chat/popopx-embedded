@@ -121,7 +121,7 @@ v1.2 的行为详见[会话](sessions.md)、[D2D 帧与路由](d2d.md)、
 
 | 宏 | 默认值 | 含义 |
 |----|--------|------|
-| `PECS_VERSION_STRING` | `"1.2.0"` | SDK 版本 |
+| `PECS_VERSION_STRING` | `"1.2.1"` | SDK 版本 |
 | `PECS_MAX_FRAME_SIZE` | 1024 | 整个 D2D 帧上限 |
 | `PECS_D2D_HEADER_SIZE` | 34 | 帧头部 |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |

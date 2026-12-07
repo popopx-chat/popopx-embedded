@@ -133,7 +133,7 @@ The v1.2 behaviour is described in [Sessions](sessions.md),
 
 | macro | default | meaning |
 |-------|---------|---------|
-| `PECS_VERSION_STRING` | `"1.2.0"` | SDK version |
+| `PECS_VERSION_STRING` | `"1.2.1"` | SDK version |
 | `PECS_MAX_FRAME_SIZE` | 1024 | whole D2D frame bound |
 | `PECS_D2D_HEADER_SIZE` | 34 | frame header |
 | `PECS_MAX_PAYLOAD` | 990 | `MAX_FRAME_SIZE - 34` |

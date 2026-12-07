@@ -5,12 +5,12 @@
 SDK 遵循语义化版本。版本只在 `include/popopx/pecs_config.h` 中定义一次：
 
 ```c
-#define PECS_VERSION_STRING "1.2.0"
+#define PECS_VERSION_STRING "1.2.1"
 ```
 
 ESP-IDF 组件在 `idf_component.yml` 中声明同一版本号，主机构建在
-`CMakeLists.txt` 中声明 `project(pecs VERSION 1.2.0)`。当前发布版本为
-`1.2.0`。
+`CMakeLists.txt` 中声明 `project(pecs VERSION 1.2.1)`。当前发布版本为
+`1.2.1`。
 
 ## 构建发布包
 
@@ -31,8 +31,8 @@ sh scripts/package-release.sh
 
 `<version>` 并非取自 CMake：脚本从 `include/popopx/pecs_config.h` 中
 提取 `PECS_VERSION_STRING`（除非用 `--version X.Y.Z` 覆盖），因此当
-发布树携带 `1.2.0` 头文件时，产物为 `dist/pecs-sdk-1.2.0.tar.gz` 与
-`dist/pecs-sdk-1.2.0.zip`，与 `SHA256SUMS`、`release-manifest.json`
+发布树携带 `1.2.1` 头文件时，产物为 `dist/pecs-sdk-1.2.1.tar.gz` 与
+`dist/pecs-sdk-1.2.1.zip`，与 `SHA256SUMS`、`release-manifest.json`
 并列。
 
 选项：`--version X.Y.Z`、`--out <dir>`、`--skip-tests`（不得用于生产

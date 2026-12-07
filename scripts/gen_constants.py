@@ -495,7 +495,7 @@ CONFIG_HEADER = "include/popopx/pecs_config.h"
 def constants_doc():
     return {
         "schema": "popopx-pecs-constants/1",
-        "sdk_version": "1.2.0",
+        "sdk_version": "1.2.1",
         "wire_version": 1,
         "suite": "Noise_XX_25519_ChaChaPoly_SHA256",
         "handshake": {"m1": 32, "m2": 80, "m3": 48},
@@ -533,12 +533,17 @@ def constants_doc():
             "advert": {
                 "kind": 82,
                 "version": 1,
+                "signed_version": 2,
+                "signed_label": "POPOPX-PECS-ADVERT-v2",
                 "header_len": 3,
                 "entry_len": 9,
                 "entry": "dst u64 LE || metric u8; entry 0 is the sender (0)",
                 "relay": "ttl-1 and metric+1 per hop; 0xFF means unreachable",
             },
             "advertise_interval_ms": 30000,
+            "advertise_lifetime_ms": 90000,
+            "advert_rate_window_ms": 1000,
+            "advert_rate_max": 8,
             "bcast_dedup_slots": 16,
             "queue_policies": {"drop_newest": 0, "drop_oldest": 1},
             "default_overflow_policy": "drop_newest",
@@ -570,6 +575,14 @@ def constants_doc():
             "header_len": 56,
             "entry_len": 40,
             "max_entries": 16,
+            "slot_magic": "CS",
+            "slot_version": 1,
+            "slot_header_len": 12,
+            "slot_crc_len": 4,
+            "slot_max_size": 776,
+            "commit_magic": "CM",
+            "commit_version": 1,
+            "commit_size": 12,
         },
         "pair": {
             "version": 1,
@@ -580,6 +593,14 @@ def constants_doc():
             "signed_len": 57,
             "uri_scheme": "popopx://pair",
             "cred_uri_scheme": "popopx://cred",
+            "replay_slots": 4,
+            "used_record": {
+                "magic": "PBR1",
+                "version": 1,
+                "header_len": 8,
+                "entry_len": 64,
+                "crc_len": 4,
+            },
         },
         "topic": {"max_len": 32, "header_len": 1},
         "limits": {
@@ -631,6 +652,11 @@ def constants_consistency():
         "PECS_REPLAY_WINDOW": doc["limits"]["replay_window"],
         "PECS_MAX_TTL": doc["limits"]["max_ttl"],
         "PECS_ROUTE_ADVERTISE_MS": doc["router"]["advertise_interval_ms"],
+        "PECS_ROUTE_ADVERTISE_LIFETIME_MS": doc["router"][
+            "advertise_lifetime_ms"],
+        "PECS_ADVERT_RATE_WINDOW_MS": doc["router"]["advert_rate_window_ms"],
+        "PECS_ADVERT_RATE_MAX": doc["router"]["advert_rate_max"],
+        "PECS_PAIR_REPLAY_SLOTS": doc["pair"]["replay_slots"],
         "PECS_BCAST_DEDUP_SLOTS": doc["router"]["bcast_dedup_slots"],
         "PECS_QUEUE_DROP_NEWEST": doc["router"]["queue_policies"][
             "drop_newest"],

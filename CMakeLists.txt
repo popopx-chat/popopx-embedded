@@ -97,7 +97,7 @@ if(DEFINED ESP_PLATFORM)
 endif()
 
 cmake_minimum_required(VERSION 3.16)
-project(pecs VERSION 1.2.0 LANGUAGES C)
+project(pecs VERSION 1.2.1 LANGUAGES C)
 
 option(PECS_BUILD_TESTS "Build the unit test suite" ON)
 option(PECS_BUILD_TOOLS "Build the host CLI tools" ON)

@@ -6,12 +6,12 @@ The SDK follows semantic versioning. The version is defined once in
 `include/popopx/pecs_config.h`:
 
 ```c
-#define PECS_VERSION_STRING "1.2.0"
+#define PECS_VERSION_STRING "1.2.1"
 ```
 
 The ESP-IDF component declares the same version in `idf_component.yml`,
-and the host build declares `project(pecs VERSION 1.2.0)` in
-`CMakeLists.txt`. The current release is `1.2.0`.
+and the host build declares `project(pecs VERSION 1.2.1)` in
+`CMakeLists.txt`. The current release is `1.2.1`.
 
 ## Building a release
 
@@ -33,8 +33,8 @@ The script:
 
 `<version>` is not read from CMake: the script greps `PECS_VERSION_STRING`
 out of `include/popopx/pecs_config.h` (unless `--version X.Y.Z` overrides
-it), so the shipped `1.2.0` header produces `dist/pecs-sdk-1.2.0.tar.gz`
-and `dist/pecs-sdk-1.2.0.zip` next to `SHA256SUMS` and
+it), so the shipped `1.2.1` header produces `dist/pecs-sdk-1.2.1.tar.gz`
+and `dist/pecs-sdk-1.2.1.zip` next to `SHA256SUMS` and
 `release-manifest.json`.
 
 Options: `--version X.Y.Z`, `--out <dir>`, `--skip-tests` (not for

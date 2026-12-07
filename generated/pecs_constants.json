@@ -23,10 +23,18 @@
     "version": 1
   },
   "crl": {
+    "commit_magic": "CM",
+    "commit_size": 12,
+    "commit_version": 1,
     "entry_len": 40,
     "header_len": 56,
     "magic": "PR",
     "max_entries": 16,
+    "slot_crc_len": 4,
+    "slot_header_len": 12,
+    "slot_magic": "CS",
+    "slot_max_size": 776,
+    "slot_version": 1,
     "version": 1
   },
   "frame": {
@@ -128,8 +136,16 @@
     "label_field_len": 32,
     "offer_len": 121,
     "offer_magic": 184,
+    "replay_slots": 4,
     "signed_len": 57,
     "uri_scheme": "popopx://pair",
+    "used_record": {
+      "crc_len": 4,
+      "entry_len": 64,
+      "header_len": 8,
+      "magic": "PBR1",
+      "version": 1
+    },
     "version": 1
   },
   "router": {
@@ -139,9 +155,14 @@
       "header_len": 3,
       "kind": 82,
       "relay": "ttl-1 and metric+1 per hop; 0xFF means unreachable",
+      "signed_label": "POPOPX-PECS-ADVERT-v2",
+      "signed_version": 2,
       "version": 1
     },
+    "advert_rate_max": 8,
+    "advert_rate_window_ms": 1000,
     "advertise_interval_ms": 30000,
+    "advertise_lifetime_ms": 90000,
     "bcast_dedup_slots": 16,
     "default_overflow_policy": "drop_newest",
     "queue_policies": {
@@ -150,7 +171,7 @@
     }
   },
   "schema": "popopx-pecs-constants/1",
-  "sdk_version": "1.2.0",
+  "sdk_version": "1.2.1",
   "session": {
     "rekey_label": "POPOPX-PECS-REKEY-v1",
     "rekey_tombstone_frames": 16,

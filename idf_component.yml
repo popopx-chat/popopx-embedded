@@ -1,5 +1,5 @@
 name: popopx/pecs
-version: "1.2.0"
+version: "1.2.1"
 description: >-
   PECS v1.2 - self-sovereign Ed25519 identity, signed capability
   credentials, Noise XX end-to-end encrypted sessions with rekey and

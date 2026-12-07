@@ -17,12 +17,14 @@ in which relays forward ciphertext they cannot read.
   site route map: [`docs/DOCS-MAP.md`](docs/DOCS-MAP.md) ·
   [mobile profile](docs/en/mobile-profile.md) · [porting](docs/en/porting.md)
 - License: MIT
-- Status: v1.2.0 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
+- Status: v1.2.1 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
   Phase 2 (signed OTA, provisioning, ESP-IDF component, STM32 package, CI,
   bilingual docs), Phase 3 (high-level API, dynamic QR pairing, CRL
   revocation, hardware signer abstraction, Zephyr nRF52 and RP2040
-  examples) and its v1.2 hardening wave (session timeouts, poison and
-  rekey; route advertisements; multi-publisher OTA; fail-closed entropy)
+  examples), the v1.2 hardening wave (session timeouts, poison and rekey;
+  route advertisements; multi-publisher OTA; fail-closed entropy) and the
+  v1.2.1 security closure (pairing replay persistence, identity-provider
+  ABI 2, two-slot CRL, authorization chain gate, signed route adverts)
 
 ## Features
 
@@ -271,11 +273,12 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
   站点路由表：[`docs/DOCS-MAP.md`](docs/DOCS-MAP.md) ·
   [移动端配置](docs/zh-Hans/mobile-profile.md) · [移植](docs/zh-Hans/porting.md)
 - 许可证：MIT
-- 状态：v1.2.0 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
+- 状态：v1.2.1 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
   Phase 2（签名 OTA、产线配对、ESP-IDF 组件、STM32 接入包、CI、双语文档）、
   Phase 3（高层 API、动态二维码配对、CRL 撤销、硬件签名抽象、Zephyr nRF52
-  与 RP2040 样例）及其 v1.2 加固（会话超时、毒化与换钥；路由通告；
-  多发布方 OTA；失败即关闭的熵源）
+  与 RP2040 样例）、v1.2 加固（会话超时、毒化与换钥；路由通告；
+  多发布方 OTA；失败即关闭的熵源）以及 v1.2.1 安全收敛（配对重放持久化、
+  身份提供者 ABI 2、双槽 CRL、授权链闸门、签名路由通告）
 
 ## 特性
 

@@ -54,7 +54,7 @@ of v1.2.0. It keeps every wire format and closes six gaps:
 
 | Item | State |
 |------|-------|
-| Version | 1.2.0 |
+| Version | 1.2.1 |
 | License | MIT |
 | Host CI | Release + ASan/UBSan CTest (18 entries), variant limits, fuzz smoke, gcovr coverage floor, constants check, docs parity, packaging |
 | ESP32 | ESP-IDF component (`popopx/pecs`) + ESP32-S3 thermostat firmware |
