@@ -31,8 +31,8 @@
         "id": "ble-gatt",
         "label": {"en": "BLE GATT", "zh": "BLE GATT"},
         "note": {
-          "en": "Mobile Profile v0.2 reference bridges for ESP32-S3 (NimBLE) and nRF52840 (Zephyr): one phone at a time, length-prefixed reassembly, MTU-chunked notifications with completion backpressure, and a verified provisioning mailbox.",
-          "zh": "ESP32-S3（NimBLE）与 nRF52840（Zephyr）的 Mobile Profile v0.2 参考桥接：同一时刻仅一部手机、长度前缀重组、按 MTU 分块且带完成回调的背压通知，以及经校验的配网邮箱。"
+          "en": "Mobile Profile v0.3 reference bridges for ESP32-S3 (NimBLE) and nRF52840 (Zephyr): one phone at a time, length-prefixed reassembly, MTU-chunked notifications with completion backpressure and an observable TX failure state machine, BEGIN/CHUNK/COMPLETE CRL fragmentation with a SHA-256 digest check, a five-state Auth status readable by the phone, and a verified provisioning mailbox.",
+          "zh": "ESP32-S3（NimBLE）与 nRF52840（Zephyr）的 Mobile Profile v0.3 参考桥接：同一时刻仅一部手机、长度前缀重组、按 MTU 分块且带完成回调与可观测 TX 失败状态机的背压通知、带 SHA-256 摘要校验的 BEGIN/CHUNK/COMPLETE CRL 分片、手机可读的五态 Auth 状态，以及经校验的配网邮箱。"
         },
         "evidence": [
           "examples/esp32/main/app_ble_mobile.c",

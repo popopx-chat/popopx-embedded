@@ -123,7 +123,7 @@ permission model and topic pub/sub over frozen v1 data frames. Start with
 - [Secure storage](secure-storage.md) — `secure_storage.h` (signer vtable)
   and `storage.h` (persistence adapter, `popopx_memstore`).
 - `transport.h` — the one-function transport adapter plus the BLE GATT
-  reference adapters (Mobile Profile v0.2: ESP32-S3 NimBLE and nRF52840
+  reference adapters (Mobile Profile v0.3: ESP32-S3 NimBLE and nRF52840
   Zephyr bridges over the shared `examples/interop/pecs_ble_profile.h`
   core).
 

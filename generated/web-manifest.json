@@ -85,10 +85,11 @@
       "tx": "5ec50003-706f-4f70-8a2b-706f706f7821"
     },
     "credential_max_bytes": 193,
+    "crl_chunking_supported": true,
     "device_role": "responder",
     "max_frame_bytes": 1024,
     "phone_role": "initiator",
-    "profile_version": "v0.2",
+    "profile_version": "v0.3",
     "service_uuid": "5ec50001-706f-4f70-8a2b-706f706f7821",
     "verification_level": "compile_and_simulated"
   },
@@ -182,8 +183,8 @@
         "zh": "BLE GATT"
       },
       "note": {
-        "en": "Mobile Profile v0.2 reference bridges for ESP32-S3 (NimBLE) and nRF52840 (Zephyr): one phone at a time, length-prefixed reassembly, MTU-chunked notifications with completion backpressure, and a verified provisioning mailbox.",
-        "zh": "ESP32-S3\uff08NimBLE\uff09\u4e0e nRF52840\uff08Zephyr\uff09\u7684 Mobile Profile v0.2 \u53c2\u8003\u6865\u63a5\uff1a\u540c\u4e00\u65f6\u523b\u4ec5\u4e00\u90e8\u624b\u673a\u3001\u957f\u5ea6\u524d\u7f00\u91cd\u7ec4\u3001\u6309 MTU \u5206\u5757\u4e14\u5e26\u5b8c\u6210\u56de\u8c03\u7684\u80cc\u538b\u901a\u77e5\uff0c\u4ee5\u53ca\u7ecf\u6821\u9a8c\u7684\u914d\u7f51\u90ae\u7bb1\u3002"
+        "en": "Mobile Profile v0.3 reference bridges for ESP32-S3 (NimBLE) and nRF52840 (Zephyr): one phone at a time, length-prefixed reassembly, MTU-chunked notifications with completion backpressure and an observable TX failure state machine, BEGIN/CHUNK/COMPLETE CRL fragmentation with a SHA-256 digest check, a five-state Auth status readable by the phone, and a verified provisioning mailbox.",
+        "zh": "ESP32-S3\uff08NimBLE\uff09\u4e0e nRF52840\uff08Zephyr\uff09\u7684 Mobile Profile v0.3 \u53c2\u8003\u6865\u63a5\uff1a\u540c\u4e00\u65f6\u523b\u4ec5\u4e00\u90e8\u624b\u673a\u3001\u957f\u5ea6\u524d\u7f00\u91cd\u7ec4\u3001\u6309 MTU \u5206\u5757\u4e14\u5e26\u5b8c\u6210\u56de\u8c03\u4e0e\u53ef\u89c2\u6d4b TX \u5931\u8d25\u72b6\u6001\u673a\u7684\u80cc\u538b\u901a\u77e5\u3001\u5e26 SHA-256 \u6458\u8981\u6821\u9a8c\u7684 BEGIN/CHUNK/COMPLETE CRL \u5206\u7247\u3001\u624b\u673a\u53ef\u8bfb\u7684\u4e94\u6001 Auth \u72b6\u6001\uff0c\u4ee5\u53ca\u7ecf\u6821\u9a8c\u7684\u914d\u7f51\u90ae\u7bb1\u3002"
       },
       "status": "reference"
     },

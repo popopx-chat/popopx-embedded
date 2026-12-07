@@ -82,7 +82,7 @@ examples/zephyr_nrf52/
   reset produces a new node id; the RAM store keeps only the `pair`, `crl`
   and `crl_epoch` keys for the lifetime of the image.
 - BLE is compiled only when enabled: `src/app_ble_mobile.c` is a Mobile
-  Profile v0.2 GATT bridge (spec in `docs/en/mobile-profile.md`) that
+  Profile v0.3 GATT bridge (spec in `docs/en/mobile-profile.md`) that
   builds with `CONFIG_APP_BLE_MOBILE`; the default demo runs on UART1.
   `prj_mobile.conf` enables the bridge plus the Bluetooth stack, and an
   application can also implement `popopx_transport` over its own GATT

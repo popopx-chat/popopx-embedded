@@ -1,4 +1,4 @@
-# PECS Mobile Profile & BLE GATT / UART mapping v0.2
+# PECS Mobile Profile & BLE GATT / UART mapping v0.3
 
 This page is a normative profile for phone-to-device deployments of PECS
 v1.2. It pins the handshake roles, the BLE GATT attribute layout and the
@@ -37,7 +37,7 @@ the handshake (the slot-recovery exception is noted below).
 The profile allocates one vendor service and five characteristics: the
 two transport characteristics every adapter implements, plus three
 provisioning characteristics. The UUIDs below are part of Mobile Profile
-v0.2 (not values exported by the SDK); the phone stack and the device
+v0.3 (not values exported by the SDK); the phone stack and the device
 adapter must both use them verbatim.
 
 ```
@@ -85,17 +85,31 @@ authority key provision a device over BLE instead of a programmer:
   then persisted under storage key `pair` and the PECS handle is
   reinitialised so the credential loads. Verification and persistence
   happen before any change takes effect: a rejection or a failed store
-  leaves the previous credential and the live handle untouched. The read
-  returns a short status string: `awaiting credential`,
-  `credential stored` or `credential rejected (<code>)` with the
-  `POPOPX_ERR_*` value that led to the rejection.
-- **CRL (5ec50006, Write + Write Without Response).** The write carries
+  leaves the previous credential and the live handle untouched. The
+  read returns the application status as three fields, no terminator:
+  `state (1 byte) | reason (1 byte) | UTF-8 text`. The state byte walks
+  IDLE (0, nothing pushed yet) → RECEIVED (1, push queued) → VERIFYING
+  (2) → STORED (3, verified and persisted, handle reload pending) →
+  APPLIED (4, device reinitialised with the new credential), or FAILED
+  (5) with the low 8 bits of the applying `POPOPX_ERR_*` code in the
+  reason byte. The text reads `awaiting credential`, `credential
+  stored`, `credential stored; init failed` or `credential rejected
+  (<code>)`. The status survives a disconnect on purpose: after
+  reconnecting, the phone can still read whether its last credential
+  verified, stored and became live.
+- **CRL (5ec50006, Write + Write Without Response).** Two forms share
+  the characteristic, selected by the first byte. A write starting with
+  the CRL magic `'P'` (0x50) is the legacy whole-CRL form: it carries
   one complete signed CRL, at most `PECS_CRL_MAX_SIZE` (760) bytes — a
   56-byte header, up to 16 40-byte entries and a 64-byte signature —
   stored with `popopx_crl_store()` against the pinned mobile-authority
-  key. Epoch rules are unchanged: a CRL that is not strictly newer than
-  the stored one fails with `POPOPX_ERR_VERSION`, and the A/B slot
-  commit keeps the previous list intact on a torn write.
+  key. A 'P'-leading write shorter than 120 bytes (56-byte header plus
+  64-byte signature) or longer than 760 is rejected up front with
+  Invalid Attribute Length and never reaches the provisioning queue.
+  Any other first byte starts the fragment protocol below. Epoch rules
+  are unchanged: a CRL that is not strictly newer than the stored one
+  fails with `POPOPX_ERR_VERSION`, and the A/B slot commit keeps the
+  previous list intact on a torn write.
 - **Fail-closed pinning.** The authority key is a build-time pin, 64 hex
   characters in `CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`. When the pin is
   empty or unparsable, every Auth and CRL write is rejected with
@@ -105,13 +119,60 @@ authority key provision a device over BLE instead of a programmer:
   encrypted session — but only the holder of the authority private key
   can create a payload the device accepts.
 - **Push delivery is queued, not applied inline.** The BLE stack handler
-  only validates the length and enqueues the push; the application
+  only validates and enqueues the push; the application
   thread verifies, persists and applies it. The queue holds one push
   being applied plus one pending push, and a write that finds both slots
   occupied is rejected at the ATT layer with Insufficient Resources. A
   later write can therefore never overwrite a push the device has not
-  processed yet.
+  processed yet. A CRL fragment reassembly in progress is not a queue
+  slot: it enters the queue only when COMPLETE validates, and if the
+  queue is full at that point the reassembled message is kept so a
+  retried COMPLETE can deliver it.
 
+## CRL fragmentation (v0.3)
+
+A CRL characteristic write whose first byte is not `'P'` starts the
+fragment protocol. Every fragment frame is one physical GATT write
+(offset 0) that fits the phone's write capacity; the phone splits a CRL
+that exceeds it into one BEGIN sequence followed by ordered CHUNKs and a
+COMPLETE:
+
+| Frame | Layout |
+|-------|--------|
+| BEGIN | `'B' (0x42) \| tx_id (1) \| part (1) \| payload slice` |
+| CHUNK | `'K' (0x4B) \| tx_id (1) \| seq u16 LE \| offset u16 LE \| data` |
+| COMPLETE | `'E' (0x45) \| tx_id (1)` |
+
+The BEGIN logical payload is 38 bytes — declared CRL `total` (u16 LE,
+120..760) | `epoch` (u32 LE) | SHA-256 digest of the whole CRL (32) —
+and is sliced by the phone's write capacity into one to three physical
+writes whose `part` indices run 0, 1, 2 in order. At the default ATT MTU
+23 (20-byte writes) the slices are 17 / 17 / 4 payload bytes; a phone
+with 41 bytes of write capacity sends all 38 in one write. CHUNK
+sequence numbers start at 0 and offsets are absolute byte positions, so
+the device checks `seq` and `offset` against its running state: a gap, a
+duplicate, a wrong `tx_id` or data past `total` drops the reassembly.
+COMPLETE is accepted only after every declared byte arrived; the device
+recomputes SHA-256 over the reassembled bytes and compares it with the
+digest from BEGIN. Only a complete, digest-matched CRL enters the
+provisioning queue, where `popopx_crl_store()` still runs Ed25519
+verification and the atomic A/B persistence — so a failed or aborted
+push can never overwrite the stored CRL.
+
+Fragmentation failure semantics:
+
+- A duplicate BEGIN for the transaction already in progress drops that
+  reassembly; a BEGIN with a different `tx_id` supersedes any stale one.
+- A reassembly that sees no accepted fragment for 10 s is dropped. The
+  device advances this clock from its housekeeping loop (the reference
+  core does it in `pecs_ble_tick()`, called periodically with a monotonic
+  millisecond clock).
+- Every BLE connect and disconnect clears the reassembly, like the RX,
+  TX and mailbox state.
+- Malformed frames and out-of-order fragments are rejected at the ATT
+  layer with Invalid Attribute Length (the reassembly is dropped); a
+  digest mismatch is rejected the same way; a full provisioning queue at
+  COMPLETE returns Insufficient Resources and keeps the reassembly.
 
 ## BLE framing and flow control
 
@@ -156,11 +217,24 @@ both directions before the session fails closed.
 Exactly one phone is served at a time. A second concurrent BLE connection
 is terminated immediately with the Connection Limit Exceeded error, and
 every connect and disconnect clears the reassembly prefix, any partial
-frame, the TX queue and both pending push slots, so no state leaks from
-one connection into the next. On the TX side at most one notification is
-in flight; the next chunk is handed to the stack as soon as the previous
-one completes, which keeps units ordered without ever blocking the
-caller.
+frame, the TX queue, both pending push slots and any CRL fragment
+reassembly, so no state leaks from one connection into the next. On the
+TX side at most one notification is in flight; the next chunk is handed
+to the stack as soon as the previous one completes, which keeps units
+ordered without ever blocking the caller.
+
+TX progress is observable and bounded in time. The adapter exposes a TX
+state machine — IDLE, QUEUED, SENDING, WAIT_NOTIFY_COMPLETE, NEXT_CHUNK,
+FRAME_COMPLETE — and latches a failure code: QUEUE_FULL, SUBMIT_FAILED,
+NOTIFY_TIMEOUT, DISCONNECTED or STALE_GENERATION. A notification whose
+completion callback does not arrive within 5 s fails the whole queue:
+queued units are dropped, a generation counter is bumped so a late
+completion cannot revive them, the state returns to IDLE and
+NOTIFY_TIMEOUT is latched. Timeouts are checked from the adapter's
+housekeeping loop, not from a timer interrupt; the same tick drives the
+10 s CRL reassembly timeout. A late completion after a disconnect or
+timeout latches STALE_GENERATION instead of touching the new link's
+state.
 
 ## Concurrency contract
 
@@ -174,6 +248,13 @@ bite:
   frame into the transport's own SPSC RX ring and return; the application
   thread drains it with `popopx_transport_receive()` or
   `popopx_router_handle()`.
+- When the adapter core delivers a complete frame to a profile-owned
+  callback while holding its own lock (the reference core's RX sink
+  contract), that callback must not block, must not re-enter the profile
+  and must not call any `popopx_*` function — those take their own locks
+  and may call back into the transport. Hand the frame to a fixed-size
+  application queue (the reference bridges use a message queue drained
+  by the application thread) and return.
 - Exactly one owner thread per router or high-level `popopx` handle calls
   `handle`, `poll`, `tick`, `advertise` and the route/signer setters.
   Calling into the handle from the BLE task while the application thread
@@ -225,7 +306,7 @@ Credentials are provisioned before `popopx_init()`:
 3. Only then does the phone connect. In this profile the phone is always
    the initiator.
 
-Reconnect always means a fresh Noise handshake. v0.2 has no session
+Reconnect always means a fresh Noise handshake. v0.3 has no session
 resumption: there is no resumption ticket, PSK or cached traffic key in
 the API, and every link loss discards the session. The credential is
 presented again inside the new session.
@@ -317,11 +398,28 @@ cfg.time_ms_ctx = &clock;
   persistence succeed; a failed push leaves the previous credential in
   place, and a full push queue rejects the write with Insufficient
   Resources instead of overwriting an unprocessed push.
+- [ ] The Auth read returns `state | reason | text`: the state byte walks
+  IDLE, RECEIVED, VERIFYING, STORED, APPLIED or FAILED, the reason byte
+  carries the applying `POPOPX_ERR_*` code on failure, and the status
+  survives a reconnect.
 - [ ] One phone at a time; a second concurrent connection is terminated
   with the Connection Limit Exceeded error, and every connect and
-  disconnect resets the RX prefix, any partial frame, the TX queue and
-  the pending push slots.
-- [ ] CRL writes fit `PECS_CRL_MAX_SIZE` (760 bytes).
+  disconnect resets the RX prefix, any partial frame, the TX queue, the
+  pending push slots and any CRL fragment reassembly.
+- [ ] A 'P'-leading CRL write is the legacy whole-CRL form and must fit
+  `PECS_CRL_MAX_SIZE` (760 bytes); a write shorter than 120 bytes is
+  rejected with Invalid Attribute Length before it can enter the queue.
+- [ ] CRL fragments: BEGIN parts 0..2 in order (38-byte payload: total |
+  epoch | SHA-256), CHUNK `seq`/`offset` strictly in order, and
+  COMPLETE delivers to the provisioning queue only when the declared
+  length and digest match; a 10 s idle timeout, a disconnect, a
+  duplicate BEGIN or any out-of-order frame drops the reassembly
+  without touching the stored CRL.
+- [ ] TX notification timeouts are enforced: a completion that does not
+  arrive within 5 s drops the queued units, bumps the generation and
+  latches NOTIFY_TIMEOUT, and the failure codes (QUEUE_FULL,
+  SUBMIT_FAILED, NOTIFY_TIMEOUT, DISCONNECTED, STALE_GENERATION) are
+  observable.
 - [ ] ATT MTU of at least 247 requested; adapter queues are bounded and
   the router overflow policy is explicit.
 - [ ] Identity, trust anchor and credential provisioned before

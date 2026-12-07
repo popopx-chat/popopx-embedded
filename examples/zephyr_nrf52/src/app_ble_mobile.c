@@ -4,8 +4,11 @@
  * One phone at a time: a second concurrent connection is disconnected with
  * Connection Limit Exceeded, and every connect/disconnect clears RX, TX and
  * provisioning state through the shared pecs_ble_profile core
- * (examples/interop/pecs_ble_profile.h). Auth/CRL pushes land in a bounded
- * mailbox; the application thread applies them only after verification and
+ * (examples/interop/pecs_ble_profile.h). Auth pushes land in a bounded
+ * mailbox and the phone reads back a state byte plus text; CRL pushes are
+ * one whole-CRL write or the v0.3 BEGIN/CHUNK/COMPLETE fragments, with the
+ * digest checked before anything reaches the application thread. The
+ * application thread applies pushes only after verification and
  * persistence succeed.
  *
  * SPDX-License-Identifier: MIT
@@ -116,9 +119,20 @@ static ssize_t auth_read(struct bt_conn *conn,
                          const struct bt_gatt_attr *attr, void *buf,
                          uint16_t len, uint16_t offset)
 {
+    /* v0.3 payload: state byte | reason byte | UTF-8 text. */
+    uint8_t payload[2 + sizeof(g_status)];
+    uint8_t st;
+    int reason;
+    size_t n;
+
     (void)attr;
-    return bt_gatt_attr_read(conn, attr, buf, len, offset, g_status,
-                             strlen(g_status));
+    pecs_ble_auth_get(&g_prof, &st, &reason);
+    payload[0] = st;
+    payload[1] = (uint8_t)reason;
+    n = strlen(g_status);
+    memcpy(payload + 2, g_status, n);
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, payload,
+                             2 + n);
 }
 
 static ssize_t rx_write(struct bt_conn *conn,
@@ -153,14 +167,21 @@ static ssize_t crl_write(struct bt_conn *conn,
                          const struct bt_gatt_attr *attr, const void *buf,
                          uint16_t len, uint16_t offset, uint8_t flags)
 {
+    int rc;
+
     (void)conn;
     (void)attr;
     (void)flags;
-    if (offset != 0 || len > PECS_CRL_MAX_SIZE)
-        return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
-    if (pecs_ble_mailbox_push(&g_prof, PECS_BLE_MSG_CRL, buf, len) !=
-        POPOPX_OK)
+    if (offset != 0)
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+    /* One legacy whole-CRL write or a v0.3 fragment; the core classifies,
+     * reassembles and validates the digest before the mailbox. */
+    rc = pecs_ble_crl_write(&g_prof, (const uint8_t *)buf, len,
+                            (uint32_t)k_uptime_get());
+    if (rc == POPOPX_ERR_FULL)
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
+    if (rc != POPOPX_OK)
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     return (ssize_t)len;
 }
 
@@ -383,22 +404,31 @@ BT_CONN_CB_DEFINE(pecs_conn_cb) = {
 /* ---- provisioning apply (application thread) -------------------------- */
 
 /* A push is applied only after verification AND persistence succeed; any
- * failure leaves the previous credential and the live handle untouched. */
+ * failure leaves the previous credential and the live handle untouched.
+ * The profile status tells the phone how far the application got. */
 static void apply_auth(const uint8_t *buf, size_t len)
 {
-    int rc = cred_verify(buf, len);
+    int rc;
 
+    pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_VERIFYING, 0);
+    rc = cred_verify(buf, len);
     if (rc == POPOPX_OK)
         rc = g_storage->write(g_storage->ctx, PECS_STORE_KEY_PAIR, buf, len);
     if (rc == POPOPX_OK) {
+        pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_STORED, 0);
+        snprintf(g_status, sizeof(g_status), "credential stored");
         g_ready = 0;
         popopx_deinit(&g_h);
-        if (handle_init() != 0)
+        if (handle_init() != 0) {
+            pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_FAILED,
+                              POPOPX_ERR_STATE);
             snprintf(g_status, sizeof(g_status),
                      "credential stored; init failed");
-        else
-            snprintf(g_status, sizeof(g_status), "credential stored");
+        } else {
+            pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_APPLIED, 0);
+        }
     } else {
+        pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_FAILED, rc);
         snprintf(g_status, sizeof(g_status), "credential rejected (%d)", rc);
     }
     printk("[PECS-MOBILE] %s\n", g_status);
@@ -453,6 +483,7 @@ void app_ble_mobile_service(void)
     struct ble_rx_msg msg;
     pecs_ble_mailbox_msg pm;
 
+    pecs_ble_tick(&g_prof, (uint32_t)k_uptime_get());
     while (g_ready && k_msgq_get(&g_ble_rx_q, &msg, K_NO_WAIT) == 0)
         (void)popopx_transport_receive(&g_h, PECS_BLE_LINK, msg.data,
                                        msg.len);

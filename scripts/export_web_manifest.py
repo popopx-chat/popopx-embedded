@@ -15,7 +15,7 @@ gate-checked sources only:
                                       contract / custom), each with the
                                       code and doc evidence it rests on
     generated/release-manifest.json - release identity and bilingual notes
-    docs/*/mobile-profile.md        - Mobile Profile v0.2 version and UUIDs,
+    docs/*/mobile-profile.md        - Mobile Profile version and UUIDs,
                                       asserted verbatim in both languages
     LICENSE                         - product license
 Every transport evidence path is asserted to exist, and the coverage floor
@@ -52,10 +52,10 @@ LICENSE_URL = REPOSITORY + "/blob/main/LICENSE"
 
 TRANSPORT_TIERS = ("reference", "contract", "custom")
 
-# Mobile Profile v0.2 facts. The UUIDs and the profile version must appear
+# Mobile Profile facts. The UUIDs and the profile version must appear
 # verbatim in both language versions of the profile spec; the sizes come
 # from the frozen wire constants.
-MOBILE_PROFILE_VERSION = "v0.2"
+MOBILE_PROFILE_VERSION = "v0.3"
 MOBILE_PROFILE_DOCS = ("docs/en/mobile-profile.md",
                        "docs/zh-Hans/mobile-profile.md")
 MOBILE_CHARACTERISTICS = ("rx", "tx", "offer", "auth", "crl")
@@ -385,7 +385,7 @@ def build_manifest():
         else:
             status_vocabulary = raw_vocabulary
 
-    # Mobile Profile v0.2: roles and UUIDs are spec facts, so both language
+    # Mobile Profile v0.3: roles and UUIDs are spec facts, so both language
     # versions of the profile document must state them verbatim; sizes are
     # derived from the frozen wire constants. A transport tier going empty
     # is fine (the contract tier emptied when BLE GATT shipped references),
@@ -399,6 +399,7 @@ def build_manifest():
                             for name in MOBILE_CHARACTERISTICS},
         "max_frame_bytes": wire.get("max_frame_size"),
         "credential_max_bytes": wire.get("credential_max_size"),
+        "crl_chunking_supported": True,
         "verification_level": MOBILE_VERIFICATION_LEVEL,
     }
     for rel in MOBILE_PROFILE_DOCS:

@@ -90,7 +90,7 @@ the identity, as `main.c` does.
   only.
 - UART1 uses the DK's default pin routing; a custom board needs its own
   overlay.
-- BLE is off by default: the example ships a Mobile Profile v0.2 GATT
+- BLE is off by default: the example ships a Mobile Profile v0.3 GATT
   bridge (`src/app_ble_mobile.c`) that compiles only with
   `CONFIG_APP_BLE_MOBILE`, and the default demo keeps running on UART1.
   Enabling it also needs the Bluetooth stack in the project

@@ -204,7 +204,7 @@ closes the loop on the returned credential.
 Shipped: offer creation/decoding, URI encoding, the pairing state machine,
 the device-side `popopx_pair()` flow, credential signing for the phone
 side (`popopx_pair_respond()`), the CLI commands, and the BLE Mobile
-Profile v0.2 reference adapters that serve the signed offer URI on the
+Profile v0.3 reference adapters that serve the signed offer URI on the
 Offer characteristic (`examples/esp32/main/app_ble_mobile.c`,
 `examples/zephyr_nrf52/src/app_ble_mobile.c`; spec in
 [mobile-profile.md](mobile-profile.md)).

@@ -153,7 +153,7 @@ len)`; the frame must be complete and within
 adapter's job, not PECS's. The reference framing is a 2-byte little-endian
 length followed by the frame; `examples/esp32/main/link_uart.c`
 implements it and rejects out-of-range lengths. For BLE, `transport.h`
-points at the Mobile Profile v0.2 reference adapters (shared core in
+points at the Mobile Profile v0.3 reference adapters (shared core in
 `examples/interop/pecs_ble_profile.h`, ESP32-S3 NimBLE and nRF52840
 Zephyr bridges; RX writes fed to link 1, TX notifications chunked to the
 ATT MTU with at most one in flight, reassembly before injection). Keep

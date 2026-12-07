@@ -301,7 +301,7 @@ Phone-to-device deployments have a normative profile: the
 [移动端配置](zh-Hans/mobile-profile.md)) pins the Noise roles (phone
 initiator, device responder), the BLE GATT service and characteristics,
 the UART mapping, flow control, the provisioning/connect/rekey lifecycle
-and a conformance checklist for Mobile Profile v0.2. This document stays
+and a conformance checklist for Mobile Profile v0.3. This document stays
 authoritative for the frame and crypto rules that profile cites.
 
 ## 8. Security considerations

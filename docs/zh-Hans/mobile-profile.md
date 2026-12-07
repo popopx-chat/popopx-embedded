@@ -1,4 +1,4 @@
-# PECS 移动端配置文件（Mobile Profile）与 BLE GATT / UART 对接规范 v0.2
+# PECS 移动端配置文件（Mobile Profile）与 BLE GATT / UART 对接规范 v0.3
 
 本页是 PECS v1.2 手机—设备部署的规范性配置文件（Mobile Profile）。它固化
 握手角色、BLE GATT 属性布局与 UART 字节流，使独立实现的手机端 SDK 与固件
@@ -30,7 +30,7 @@
 ## BLE GATT 服务
 
 本配置文件分配一个厂商服务与五个特征：所有适配器都必须实现的两个传输
-特征，以及三个预置特征。下列 UUID 属于 Mobile Profile v0.2 的一部分
+特征，以及三个预置特征。下列 UUID 属于 Mobile Profile v0.3 的一部分
 （并非 SDK 导出的数值）；手机协议栈与设备适配器必须原样使用。
 
 ```
@@ -72,25 +72,73 @@ Service   5ec50001-706f-4f70-8a2b-706f706f7821
   mobile-authority 密钥下验证通过；携带 `PECS_CAP_MESSAGE`。接受后
   凭证写入存储键 `pair`，并重新初始化 PECS 句柄使其加载。校验与持久化
   全部成功之后才会生效：拒绝或落盘失败都会保留旧凭证与在线句柄不变。
-  Read 返回简短状态串：`awaiting credential`、`credential stored` 或
-  `credential rejected (<code>)`，code 为导致拒绝的 `POPOPX_ERR_*`
-  取值。
-- **CRL（5ec50006，Write + Write Without Response）。** 写入内容是一份
-  完整的签名 CRL，最长 `PECS_CRL_MAX_SIZE`（760）字节 —— 56 字节头部、
-  最多 16 条 40 字节条目与 64 字节签名 —— 经 `popopx_crl_store()` 以
-  固化的 mobile-authority 密钥校验后落盘。纪元规则不变：不严格新于
-  已存 CRL 的列表以 `POPOPX_ERR_VERSION` 失败；A/B 槽提交保证撕裂写入
-  时旧列表完好。
+  Read 返回应用状态，三个字段、无终止符：
+  `state（1 字节）| reason（1 字节）| UTF-8 文本`。state 字节依次推进
+  IDLE（0，尚未收到推送）→ RECEIVED（1，推送已入队）→ VERIFYING（2）
+  → STORED（3，校验并持久化完成，句柄重载待进行）→ APPLIED（4，设备已
+  用新凭证重新初始化），失败时为 FAILED（5），reason 字节携带导致失败
+  的 `POPOPX_ERR_*` 码低 8 位。文本为 `awaiting credential`、
+  `credential stored`、`credential stored; init failed` 或
+  `credential rejected (<code>)`。状态在断连后刻意保留：手机重连后仍能
+  读回上一次凭证是否通过校验、落盘并生效。
+- **CRL（5ec50006，Write + Write Without Response）。** 该特征承载两种
+  形式，由首字节区分。首字节为 CRL 魔数 `'P'`（0x50）的写入是传统整份
+  形式：携带一份完整的签名 CRL，最长 `PECS_CRL_MAX_SIZE`（760）字节
+  —— 56 字节头部、最多 16 条 40 字节条目与 64 字节签名 —— 经
+  `popopx_crl_store()` 以固化的 mobile-authority 密钥校验后落盘。以
+  `'P'` 开头但短于 120 字节（56 字节头部加 64 字节签名）或长于 760
+  字节的写入会在入口处以 Invalid Attribute Length 拒绝，绝不进入预置
+  队列。其他任何首字节都会启动下文的分片协议。纪元规则不变：不严格
+  新于已存 CRL 的列表以 `POPOPX_ERR_VERSION` 失败；A/B 槽提交保证撕裂
+  写入时旧列表完好。
 - **失败关闭的固化。** authority 密钥是构建期固化的 64 个十六进制
   字符（`CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`）。固化为空或无法解析时，
   每次 Auth 与 CRL 写入都以 `POPOPX_ERR_CREDENTIAL` 被拒，配对退回
   纯二维码路径；不存在运行时设置接口。两个写入载荷都是公开产物
   （签名凭证与签名撤销列表），因此不需要加密会话 —— 但只有持有
   authority 私钥的一方能构造设备接受的载荷。
-- **推送入队处理，不就地应用。** BLE 协议栈处理函数只校验长度并把推送
+- **推送入队处理，不就地应用。** BLE 协议栈处理函数只做校验并把推送
   入队；由应用线程完成校验、持久化与应用。队列容纳一个正在应用的推送
   加一个待处理推送；两个槽位都占用时，后续写入在 ATT 层以 Insufficient
-  Resources 拒绝。因此后到的写入绝不会覆盖设备尚未处理的推送。
+  Resources 拒绝。因此后到的写入绝不会覆盖设备尚未处理的推送。进行中的
+  CRL 分片重组不占用队列槽位：COMPLETE 校验通过后才入队；若此时队列
+  已满，重组结果会保留，手机重试 COMPLETE 即可投递。
+
+## CRL 分片协议（v0.3）
+
+首字节不是 `'P'` 的 CRL 特征写入会启动分片协议。每个分片帧是一次
+独立的物理 GATT 写入（offset 0），大小不超过手机的写入容量；手机把
+超出容量的 CRL 拆成一次 BEGIN 前缀、若干有序 CHUNK 与一次 COMPLETE：
+
+| 帧 | 布局 |
+|----|------|
+| BEGIN | `'B' (0x42) \| tx_id (1) \| part (1) \| 载荷切片` |
+| CHUNK | `'K' (0x4B) \| tx_id (1) \| seq u16 LE \| offset u16 LE \| 数据` |
+| COMPLETE | `'E' (0x45) \| tx_id (1)` |
+
+BEGIN 的逻辑载荷为 38 字节 —— 声明的 CRL 总长 `total`（u16 LE，
+120..760）| `epoch`（u32 LE）| 整份 CRL 的 SHA-256 摘要（32 字节）
+—— 手机按写入容量把它切成 1 至 3 次物理写入，`part` 序号依次为
+0、1、2。默认 ATT MTU 23（20 字节写入）时切片为 17 / 17 / 4 字节
+载荷；写入容量达到 41 字节的手机可一次发完全部 38 字节。CHUNK 序号
+从 0 开始，offset 为绝对字节位置，设备按运行状态核对 `seq` 与
+`offset`：出现空洞、重复、`tx_id` 不符或数据越过 `total` 都会丢弃
+整个重组。仅当声明的每个字节都按序到达，设备才对重组结果重新计算
+SHA-256 并与 BEGIN 中的摘要比对；只有完整且摘要匹配的 CRL 才进入
+预置队列，由 `popopx_crl_store()` 继续做 Ed25519 验签与原子 A/B
+持久化 —— 因此失败或中止的推送绝不可能覆盖已存 CRL。
+
+分片失败语义：
+
+- 对进行中的同一事务重复发送 BEGIN 会丢弃该重组；携带不同 `tx_id`
+  的 BEGIN 会取代任何陈旧重组。
+- 重组在 10 秒内没有收到任何被接受的帧即被丢弃。设备从自己的后台
+  循环推进该时钟（参考核心在 `pecs_ble_tick()` 中完成，以单调毫秒
+  时钟周期性调用）。
+- 每次 BLE 连接与断开都会清空重组，与 RX、TX 和邮箱状态一致。
+- 畸形帧与乱序分片在 ATT 层以 Invalid Attribute Length 拒绝（重组
+  被丢弃）；摘要不匹配同样被拒绝；COMPLETE 时若预置队列已满，返回
+  Insufficient Resources 并保留重组。
 
 ## BLE 成帧与流控
 
@@ -124,10 +172,19 @@ u16 LE 长度 | 一个完整的 PECS D2D 帧（长度范围 [34, 1024]）
 （16）个旧密钥帧，之后会话失败关闭。
 
 同一时刻只服务一部手机。并发的第二条 BLE 连接会立即以 Connection Limit
-Exceeded 错误终止；每次连接与断开都会清空重组前缀、任何半帧、TX 队列
-与两个待处理推送槽位，状态绝不会从一条连接泄漏到下一条。TX 侧同一时刻
-至多一条通知在飞；上一条完成即向协议栈递交下一个分块，从而在不阻塞
-调用者的前提下保持单元有序。
+Exceeded 错误终止；每次连接与断开都会清空重组前缀、任何半帧、TX 队列、
+两个待处理推送槽位以及任何 CRL 分片重组，状态绝不会从一条连接泄漏到
+下一条。TX 侧同一时刻至多一条通知在飞；上一条完成即向协议栈递交下一个
+分块，从而在不阻塞调用者的前提下保持单元有序。
+
+TX 进度可观测且有明确时限。适配器暴露一个 TX 状态机 —— IDLE、QUEUED、
+SENDING、WAIT_NOTIFY_COMPLETE、NEXT_CHUNK、FRAME_COMPLETE —— 并锁存
+失败码：QUEUE_FULL、SUBMIT_FAILED、NOTIFY_TIMEOUT、DISCONNECTED 或
+STALE_GENERATION。通知的完成回调若在 5 秒内没有到达，整个队列失败：
+已排队单元被丢弃，代际计数器自增使迟到的完成无法复活它们，状态回到
+IDLE 并锁存 NOTIFY_TIMEOUT。超时由适配器的后台循环检查，而不是定时器
+中断；同一 tick 也驱动 10 秒的 CRL 重组超时。断连或超时之后迟到的
+完成回调只会锁存 STALE_GENERATION，绝不触碰新链路的状态。
 
 ## 并发契约
 
@@ -139,6 +196,11 @@ Exceeded 错误终止；每次连接与断开都会清空重组前缀、任何�
 - BLE 的 RX 处理函数只允许把收到的字节或一个完整帧复制进 transport
   自己的 SPSC RX 环后返回；由应用线程用 `popopx_transport_receive()` 或
   `popopx_router_handle()` 排空。
+- 适配器核心把完整帧投递给自身持有锁的 profile 回调时（参考核心的
+  RX sink 契约），该回调不得阻塞、不得重入该 profile、不得调用任何
+  `popopx_*` 函数 —— 那些函数会获取自己的锁并可能回调 transport。
+  把帧交给固定大小的应用队列（参考桥接使用由应用线程排空的消息队列）
+  后立即返回。
 - 每个路由器或高层 `popopx` 句柄只有一个所有者线程调用 `handle`、
   `poll`、`tick`、`advertise` 以及路由与 signer 设置函数。BLE 任务与
   应用线程都要进入句柄时，必须有 PAL 锁或两者之间的队列。
@@ -182,7 +244,7 @@ u16 LE 长度 | 完整的 PECS D2D 帧
    `popopx_pair()`。
 3. 之后手机才发起连接。在本配置文件中，手机始终是发起方。
 
-重连始终意味着全新的 Noise 握手。v0.2 没有会话恢复：API 中不存在恢复
+重连始终意味着全新的 Noise 握手。v0.3 没有会话恢复：API 中不存在恢复
 票据、PSK 或缓存的流量密钥，每次链路断开都会丢弃会话。凭证会在新会话
 中重新呈递。
 
@@ -258,10 +320,22 @@ cfg.time_ms_ctx = &clock;
 - [ ] Auth 与 CRL 推送只有在校验与持久化全部成功后才会应用；失败的推送
   保留旧凭证，队列已满时以 Insufficient Resources 拒绝写入，而不是
   覆盖未处理的推送。
+- [ ] Auth 的 Read 返回 `state | reason | text`：state 字节依次经历
+  IDLE、RECEIVED、VERIFYING、STORED、APPLIED 或 FAILED，失败时
+  reason 字节携带对应的 `POPOPX_ERR_*` 码，状态在重连后保留。
 - [ ] 同一时刻只服务一部手机；并发的第二条连接以 Connection Limit
-  Exceeded 终止，每次连接与断开都重置 RX 前缀、任何半帧、TX 队列与
-  待处理推送槽位。
-- [ ] CRL 写入不超过 `PECS_CRL_MAX_SIZE`（760 字节）。
+  Exceeded 终止，每次连接与断开都重置 RX 前缀、任何半帧、TX 队列、
+  待处理推送槽位与任何 CRL 分片重组。
+- [ ] 以 `'P'` 开头的 CRL 写入是传统整份形式，必须不超过
+  `PECS_CRL_MAX_SIZE`（760 字节）；短于 120 字节的写入在进入队列前即
+  以 Invalid Attribute Length 拒绝。
+- [ ] CRL 分片：BEGIN 的 part 0..2 按序到达（38 字节载荷：total |
+  epoch | SHA-256），CHUNK 的 `seq`/`offset` 严格按序，COMPLETE 仅在
+  声明长度与摘要均匹配时才投递预置队列；10 秒空闲超时、断连、重复
+  BEGIN 或任何乱序帧都会丢弃重组，且不触碰已存 CRL。
+- [ ] 强制执行 TX 通知超时：完成回调 5 秒内未到达即丢弃排队单元、
+  自增代际并锁存 NOTIFY_TIMEOUT；失败码（QUEUE_FULL、SUBMIT_FAILED、
+  NOTIFY_TIMEOUT、DISCONNECTED、STALE_GENERATION）可观测。
 - [ ] 请求至少 247 的 ATT MTU；适配器队列有界，路由溢出策略明确。
 - [ ] 身份、信任锚与凭证在 `popopx_init()` 之前完成预置；每次连接由手机
   发起。

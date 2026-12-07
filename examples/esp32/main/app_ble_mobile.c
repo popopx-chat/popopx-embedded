@@ -1,12 +1,13 @@
 /*
  * PECS BLE Mobile Profile bridge (ESP32-S3, NimBLE).
  *
- * Implements docs/en/mobile-profile.md: service 5ec50001-... with
+ * Implements docs/en/mobile-profile.md v0.3: service 5ec50001-... with
  *   0002 RX          write  - length-prefixed D2D frames from the phone
  *   0003 TX          notify - D2D frames addressed to the phone
  *   0004 Offer       read   - popopx://pair?v=1&d=... pairing offer URI
- *   0005 Authorization write/read - signed device credential + status
- *   0006 CRL         write  - signed revocation list pushed by the phone
+ *   0005 Authorization write/read - signed device credential + state byte
+ *   0006 CRL         write  - signed revocation list, one write or the
+ *                             v0.3 BEGIN/CHUNK/COMPLETE fragments
  *
  * The phone is the Noise initiator; the high-level popopx handle answers on
  * link 1. One phone at a time: a second concurrent connection is terminated
@@ -29,6 +30,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -276,22 +278,31 @@ static int handle_init(void)
 /* ---- provisioning apply (event task only) ----------------------------- */
 
 /* A push is applied only after verification AND persistence succeed; any
- * failure leaves the previous credential and the live handle untouched. */
+ * failure leaves the previous credential and the live handle untouched.
+ * The profile status tells the phone how far the application got. */
 static void apply_auth(const uint8_t *buf, size_t len)
 {
-    int rc = cred_verify(buf, len);
+    int rc;
 
+    pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_VERIFYING, 0);
+    rc = cred_verify(buf, len);
     if (rc == POPOPX_OK)
         rc = g_store.write(g_store.ctx, PECS_STORE_KEY_PAIR, buf, len);
     if (rc == POPOPX_OK) {
+        pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_STORED, 0);
+        snprintf(g_ble.status, sizeof(g_ble.status), "credential stored");
         g_ble.ready = 0;
         popopx_deinit(&g_h);
-        if (handle_init() != 0)
+        if (handle_init() != 0) {
+            pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_FAILED,
+                              POPOPX_ERR_STATE);
             snprintf(g_ble.status, sizeof(g_ble.status),
                      "credential stored; init failed");
-        else
-            snprintf(g_ble.status, sizeof(g_ble.status), "credential stored");
+        } else {
+            pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_APPLIED, 0);
+        }
     } else {
+        pecs_ble_auth_set(&g_prof, PECS_BLE_AUTH_FAILED, rc);
         snprintf(g_ble.status, sizeof(g_ble.status),
                  "credential rejected (%d)", rc);
     }
@@ -327,17 +338,28 @@ static int gatt_access(uint16_t conn, uint16_t attr,
     (void)attr;
     (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        const char *text = NULL;
-
         if (ble_uuid_cmp(ctxt->chr->uuid, &g_offer_uuid.u) == 0)
-            text = g_ble.offer_uri;
-        else if (ble_uuid_cmp(ctxt->chr->uuid, &g_auth_uuid.u) == 0)
-            text = g_ble.status;
-        if (!text)
-            return 0;
-        return os_mbuf_append(ctxt->om, text, strlen(text)) == 0
-                   ? 0
-                   : BLE_ATT_ERR_INSUFFICIENT_RES;
+            return os_mbuf_append(ctxt->om, g_ble.offer_uri,
+                                  strlen(g_ble.offer_uri)) == 0
+                       ? 0
+                       : BLE_ATT_ERR_INSUFFICIENT_RES;
+        if (ble_uuid_cmp(ctxt->chr->uuid, &g_auth_uuid.u) == 0) {
+            /* v0.3 payload: state byte | reason byte | UTF-8 text. */
+            uint8_t payload[2 + sizeof(g_ble.status)];
+            uint8_t st;
+            int reason;
+            size_t n;
+
+            pecs_ble_auth_get(&g_prof, &st, &reason);
+            payload[0] = st;
+            payload[1] = (uint8_t)reason;
+            n = strlen(g_ble.status);
+            memcpy(payload + 2, g_ble.status, n);
+            return os_mbuf_append(ctxt->om, payload, (uint16_t)(2 + n)) == 0
+                       ? 0
+                       : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        return 0;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         uint16_t got = OS_MBUF_PKTLEN(ctxt->om);
@@ -357,9 +379,22 @@ static int gatt_access(uint16_t conn, uint16_t attr,
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             kind = PECS_BLE_MSG_AUTH;
         } else if (ble_uuid_cmp(ctxt->chr->uuid, &g_crl_uuid.u) == 0) {
-            if (got > PECS_CRL_MAX_SIZE)
+            int rc;
+
+            if (got > sizeof(g_stage))
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            kind = PECS_BLE_MSG_CRL;
+            if (ble_hs_mbuf_to_flat(ctxt->om, g_stage, sizeof(g_stage),
+                                    &got) != 0)
+                return BLE_ATT_ERR_UNLIKELY;
+            /* One legacy whole-CRL write or a v0.3 fragment; the core
+             * classifies, reassembles and validates the digest. */
+            rc = pecs_ble_crl_write(&g_prof, g_stage, got,
+                                    (uint32_t)(esp_timer_get_time() / 1000));
+            if (rc == POPOPX_ERR_FULL)
+                return BLE_ATT_ERR_INSUFFICIENT_RES;
+            if (rc != POPOPX_OK)
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            return 0;
         }
         if (kind != 0) {
             if (ble_hs_mbuf_to_flat(ctxt->om, g_stage, sizeof(g_stage),
@@ -555,6 +590,7 @@ static void event_task(void *arg)
         struct ble_rx_msg m;
         pecs_ble_mailbox_msg pm;
 
+        pecs_ble_tick(&g_prof, (uint32_t)(esp_timer_get_time() / 1000));
         while (g_ble.ready && xQueueReceive(g_rx_q, &m, 0) == pdTRUE)
             (void)popopx_transport_receive(&g_h, PECS_BLE_LINK, m.data,
                                            m.len);

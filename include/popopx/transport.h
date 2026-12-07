@@ -5,7 +5,7 @@
  * single send() hook for complete D2D frames; ingress is pushed back with
  * popopx_transport_receive() (declared in popopx/popopx.h).
  *
- * BLE GATT reference adapters (Mobile Profile v0.2):
+ * BLE GATT reference adapters (Mobile Profile v0.3):
  *   - ESP32-S3 (NimBLE):      examples/esp32/main/app_ble_mobile.c
  *   - nRF52840 (Zephyr GATT): examples/zephyr_nrf52/src/app_ble_mobile.c
  * Both are thin platform shims over the shared, host-tested core in

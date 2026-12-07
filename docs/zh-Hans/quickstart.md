@@ -258,7 +258,7 @@ SDK 已交付：`popopx` 句柄、Noise/凭证状态机、主题封装、RAM 存
 仅为适配器契约（由应用实现）：传输层（`popopx_transport.send()` 加
 `popopx_transport_receive()`）、真实 Flash 上的持久化、配对承载
 （二维码屏幕/摄像头），以及安全元件签名。BLE 部署所需的 Mobile
-Profile v0.2 参考适配器已随 ESP32-S3 与 nRF52840 示例交付
+Profile v0.3 参考适配器已随 ESP32-S3 与 nRF52840 示例交付
 （各自的 `app_ble_mobile.c`，规范见 [mobile-profile.md](mobile-profile.md)，
 由 `CONFIG_APP_BLE_MOBILE` 控制）；覆盖 GATT 承载、预置推送与 CRL
 分发。

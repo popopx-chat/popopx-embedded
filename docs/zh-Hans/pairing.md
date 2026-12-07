@@ -181,7 +181,7 @@ pecs_pair show-uri <offer-uri> [now-unix]
 已交付：offer 的创建/解码、URI 编码、配对状态机、设备侧
 `popopx_pair()` 流程、手机侧凭证签名（`popopx_pair_respond()`）、
 上述 CLI 命令，以及把签名 offer URI 通过 Offer 特征提供的 BLE Mobile
-Profile v0.2 参考适配器（`examples/esp32/main/app_ble_mobile.c`、
+Profile v0.3 参考适配器（`examples/esp32/main/app_ble_mobile.c`、
 `examples/zephyr_nrf52/src/app_ble_mobile.c`；规范见
 [mobile-profile.md](mobile-profile.md)）。
 
