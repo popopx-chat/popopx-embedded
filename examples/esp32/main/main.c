@@ -26,6 +26,7 @@
 #include "app_ota.h"
 #include "link_uart.h"
 #include "popopx/pecs.h"
+#include "popopx/secure_storage.h"
 #include "session_demo.h"
 #include "thermostat.h"
 
@@ -33,6 +34,11 @@ static const char *TAG = "pecs-app";
 
 /* Kept off the (small) app_main stack: routes + rx queue live inside. */
 static popopx_router g_router;
+
+/* The console task and the BLE mobile bridge keep references after
+ * app_main returns, so the identity and its signer are file-scope. */
+static popopx_identity g_id;
+static popopx_signer g_signer;
 
 static int pal_entropy(void *ctx, uint8_t *buf, size_t len)
 {
@@ -71,7 +77,6 @@ static esp_err_t nvs_bringup(void)
 
 void app_main(void)
 {
-    popopx_identity id;
     thermostat *t;
     int rc;
 
@@ -82,10 +87,11 @@ void app_main(void)
     popopx_pal_baremetal_set_time(pal_time_ms, NULL);
     popopx_pal_set(popopx_pal_baremetal());
 
-    if (app_identity_init(&id) != ESP_OK) {
+    if (app_identity_init(&g_id) != ESP_OK) {
         ESP_LOGE(TAG, "identity bring-up failed");
         return;
     }
+    popopx_signer_software(&g_signer, &g_id);
 
     t = thermostat_create();
     if (!t) {
@@ -97,15 +103,15 @@ void app_main(void)
 
     ESP_ERROR_CHECK(app_ota_init());
     app_ota_status();
-    app_identity_report_credential(&id);
+    app_identity_report_credential(&g_id);
 
-    rc = pecs_bench_session(&id);
+    rc = pecs_bench_session(&g_id);
     if (rc == 0)
         ESP_LOGI(TAG, "on-device Noise XX session proof: OK");
     else
         ESP_LOGE(TAG, "on-device Noise XX session proof failed at %d", rc);
 
-    popopx_router_init(&g_router, popopx_node_id(id.pub));
+    popopx_router_init(&g_router, popopx_node_id(g_id.pub));
 #if CONFIG_APP_INTEROP_ROLE
     /* The interop task is the only router owner and pumps UART itself. */
     if (link_uart_start_no_rx(&g_router) != ESP_OK)
@@ -114,11 +120,11 @@ void app_main(void)
 #endif
         ESP_LOGW(TAG, "bench link unavailable; console still works");
 
-    if (app_interop_start(&g_router, &id) != POPOPX_OK)
+    if (app_interop_start(&g_router, &g_id) != POPOPX_OK)
         ESP_LOGE(TAG, "interop engine failed to start");
-    if (app_ble_mobile_start(&id) != POPOPX_OK)
+    if (app_ble_mobile_start(&g_id, &g_signer) != POPOPX_OK)
         ESP_LOGE(TAG, "BLE mobile bridge failed to start");
 
-    app_console_start(&id, t);
+    app_console_start(&g_id, t);
     ESP_LOGI(TAG, "ready");
 }

@@ -81,9 +81,12 @@ examples/zephyr_nrf52/
 - The identity is generated at boot and nothing is persisted, so every
   reset produces a new node id; the RAM store keeps only the `pair`, `crl`
   and `crl_epoch` keys for the lifetime of the image.
-- No BLE code ships. The GATT mapping is an adapter contract documented in
-  `include/popopx/transport.h`; implement `popopx_transport` over your own
-  GATT service and keep the framing outside the D2D frame.
+- BLE is compiled only when enabled: `src/app_ble_mobile.c` is a Mobile
+  Profile v0.2 GATT bridge (spec in `docs/en/mobile-profile.md`) that
+  builds with `CONFIG_APP_BLE_MOBILE`; the default demo runs on UART1.
+  `prj_mobile.conf` enables the bridge plus the Bluetooth stack, and an
+  application can also implement `popopx_transport` over its own GATT
+  service, keeping the length framing outside the D2D frame.
 - All core sources are compiled from `core/` directly; there is no library
   target, so the application controls compiler flags and can trim
   `PECS_*` bounds per board.

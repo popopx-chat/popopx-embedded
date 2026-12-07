@@ -134,9 +134,10 @@ typedef struct popopx_transport {
 完整，且长度位于 `[PECS_D2D_HEADER_SIZE, PECS_MAX_FRAME_SIZE]`。字节流
 成帧是适配器的职责，不属于 PECS。参考成帧是 2 字节小端长度加完整帧；
 `examples/esp32/main/link_uart.c` 实现了它并拒绝越界长度。对于 BLE，
-`transport.h` 记录了 GATT 适配器契约（RX 写入送入链路 1，TX 通知原样
-发送 `send()` 交出的内容，注入前完成重组）。链路索引要与 `cfg.link`
-及路由表项保持一致。
+`transport.h` 指向 Mobile Profile v0.2 参考适配器（共享核心在
+`examples/interop/pecs_ble_profile.h`，ESP32-S3 NimBLE 与 nRF52840
+Zephyr 桥；RX 写入送入链路 1，TX 通知按 ATT MTU 分块且同一时刻至多一条
+在飞，注入前完成重组）。链路索引要与 `cfg.link` 及路由表项保持一致。
 
 ## 存储与安全存储接口
 

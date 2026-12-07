@@ -16,6 +16,7 @@
 
 #include "popopx/pecs_pal.h"
 #include "popopx/popopx.h"
+#include "popopx/secure_storage.h"
 
 #include "app_ble_mobile.h"
 
@@ -39,6 +40,7 @@ static popopx_transport g_tx;
 static popopx_memstore g_memstore;
 static popopx_storage g_storage;
 static popopx_identity g_identity;
+static popopx_signer g_signer;
 #if !CONFIG_APP_INTEROP_ROLE
 static popopx g_peers;
 #endif
@@ -150,6 +152,7 @@ int main(void)
         printk("entropy failure\n");
         return 0;
     }
+    popopx_signer_software(&g_signer, &g_identity);
 #if CONFIG_APP_INTEROP_ROLE
     {
         pecs_itp_cfg itp_cfg;
@@ -188,7 +191,8 @@ int main(void)
 #endif
 
 #if defined(CONFIG_APP_BLE_MOBILE)
-    if (app_ble_mobile_start(&g_identity, &g_storage) != POPOPX_OK)
+    if (app_ble_mobile_start(&g_identity, &g_storage, &g_signer) !=
+        POPOPX_OK)
         printk("BLE mobile bridge failed\n");
 #endif
 

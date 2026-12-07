@@ -111,8 +111,9 @@ typedef struct popopx_stats_snapshot {
 - [撤销](revocation.md) —— `pecs_revocation.h`：签名 CRL。
 - [安全存储](secure-storage.md) —— `secure_storage.h`（签名器 vtable）
   与 `storage.h`（持久化适配器、`popopx_memstore`）。
-- `transport.h` —— 单函数传输适配器，以及记录在案的 BLE GATT 适配器
-  契约。
+- `transport.h` —— 单函数传输适配器，以及 BLE GATT 参考适配器
+  （Mobile Profile v0.2：ESP32-S3 NimBLE 与 nRF52840 Zephyr 桥接，
+  共用 `examples/interop/pecs_ble_profile.h` 核心）。
 
 v1.2 的行为详见[会话](sessions.md)、[D2D 帧与路由](d2d.md)、
 [签名 OTA](ota.md) 与[安全](security.md)。

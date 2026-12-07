@@ -270,6 +270,8 @@ the host tools.
 Adapter-only, i.e. documented contracts the application implements:
 transports (`popopx_transport.send()` plus
 `popopx_transport_receive()`), persistent storage on real flash, the
-pairing bearer (QR screen/camera or BLE characteristic), CRL delivery, and
-secure-element signing. The BLE GATT adapter shape is documented in
-`include/popopx/transport.h`; no BLE code ships in this tree.
+pairing bearer (QR screen/camera), and secure-element signing. For BLE
+deployments the Mobile Profile v0.2 reference adapters ship in the
+ESP32-S3 and nRF52840 examples (`app_ble_mobile.c` in each, spec in
+[mobile-profile.md](mobile-profile.md), gated by `CONFIG_APP_BLE_MOBILE`);
+they cover the GATT bearer, provisioning pushes and CRL delivery.

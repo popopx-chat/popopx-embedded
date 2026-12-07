@@ -79,8 +79,10 @@ CRL 与 CRL epoch 因此只存在于 RAM：重启后全部重新生成。Zephyr 
   请按[快速开始](../quickstart.md)添加信任锚与凭证。
 - 应用从不调用 `popopx_publish()`；它只收不发。
 - UART1 使用 DK 的默认引脚路由；自定义板卡需要自己的 overlay。
-- 不使用 BLE：BLE GATT 传输是 `include/popopx/transport.h` 中记录的
-  适配器契约，本仓库中没有相应代码。
+- BLE 默认关闭：示例带有 Mobile Profile v0.2 GATT 桥
+  （`src/app_ble_mobile.c`），仅在 `CONFIG_APP_BLE_MOBILE` 下参与编译，
+  默认演示仍运行在 UART1 上。启用还要求项目配置包含蓝牙协议栈
+  （`prj_mobile.conf`）。
 
 ## CI
 

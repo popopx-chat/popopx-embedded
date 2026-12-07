@@ -83,16 +83,19 @@ authority key provision a device over BLE instead of a programmer:
   equals the device's own public key, its signature verifies under the
   pinned mobile-authority key, and it carries `PECS_CAP_MESSAGE`; it is
   then persisted under storage key `pair` and the PECS handle is
-  reinitialised so the credential loads. The read returns a short status
-  string: `awaiting credential`, `credential stored` or
-  `credential rejected (<code>)` with the `POPOPX_ERR_*` value that led
-  to the rejection.
+  reinitialised so the credential loads. Verification and persistence
+  happen before any change takes effect: a rejection or a failed store
+  leaves the previous credential and the live handle untouched. The read
+  returns a short status string: `awaiting credential`,
+  `credential stored` or `credential rejected (<code>)` with the
+  `POPOPX_ERR_*` value that led to the rejection.
 - **CRL (5ec50006, Write + Write Without Response).** The write carries
-  one complete signed CRL (at most 1024 bytes), stored with
-  `popopx_crl_store()` against the pinned mobile-authority key. Epoch
-  rules are unchanged: a CRL that is not strictly newer than the stored
-  one fails with `POPOPX_ERR_VERSION`, and the A/B slot commit keeps the
-  previous list intact on a torn write.
+  one complete signed CRL, at most `PECS_CRL_MAX_SIZE` (760) bytes — a
+  56-byte header, up to 16 40-byte entries and a 64-byte signature —
+  stored with `popopx_crl_store()` against the pinned mobile-authority
+  key. Epoch rules are unchanged: a CRL that is not strictly newer than
+  the stored one fails with `POPOPX_ERR_VERSION`, and the A/B slot
+  commit keeps the previous list intact on a torn write.
 - **Fail-closed pinning.** The authority key is a build-time pin, 64 hex
   characters in `CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`. When the pin is
   empty or unparsable, every Auth and CRL write is rejected with
@@ -101,6 +104,13 @@ authority key provision a device over BLE instead of a programmer:
   and a signed revocation list), which is why they do not need an
   encrypted session — but only the holder of the authority private key
   can create a payload the device accepts.
+- **Push delivery is queued, not applied inline.** The BLE stack handler
+  only validates the length and enqueues the push; the application
+  thread verifies, persists and applies it. The queue holds one push
+  being applied plus one pending push, and a write that finds both slots
+  occupied is rejected at the ATT layer with Insufficient Resources. A
+  later write can therefore never overwrite a push the device has not
+  processed yet.
 
 
 ## BLE framing and flow control
@@ -142,6 +152,15 @@ policy defaults to `PECS_QUEUE_DROP_NEWEST`; `PECS_QUEUE_DROP_OLDEST` is
 valid only under the router's single-threaded contract. During a rekey,
 up to `PECS_REKEY_TOMBSTONE_FRAMES` (16) old-key frames are tolerated in
 both directions before the session fails closed.
+
+Exactly one phone is served at a time. A second concurrent BLE connection
+is terminated immediately with the Connection Limit Exceeded error, and
+every connect and disconnect clears the reassembly prefix, any partial
+frame, the TX queue and both pending push slots, so no state leaks from
+one connection into the next. On the TX side at most one notification is
+in flight; the next chunk is handed to the stack as soon as the previous
+one completes, which keeps units ordered without ever blocking the
+caller.
 
 ## Concurrency contract
 
@@ -294,6 +313,15 @@ cfg.time_ms_ctx = &clock;
   prefix. GATT Prepare/Execute long writes are not required.
 - [ ] Auth and CRL pushes verify against the pinned mobile-authority key;
   an empty pin rejects every push and leaves QR pairing available.
+- [ ] Auth and CRL pushes are applied only after verification and
+  persistence succeed; a failed push leaves the previous credential in
+  place, and a full push queue rejects the write with Insufficient
+  Resources instead of overwriting an unprocessed push.
+- [ ] One phone at a time; a second concurrent connection is terminated
+  with the Connection Limit Exceeded error, and every connect and
+  disconnect resets the RX prefix, any partial frame, the TX queue and
+  the pending push slots.
+- [ ] CRL writes fit `PECS_CRL_MAX_SIZE` (760 bytes).
 - [ ] ATT MTU of at least 247 requested; adapter queues are bounded and
   the router overflow policy is explicit.
 - [ ] Identity, trust anchor and credential provisioned before

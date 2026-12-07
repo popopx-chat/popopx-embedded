@@ -99,5 +99,6 @@ headers and the JSON cannot diverge silently.
 
 - Not a cloud service: no accounts, no telemetry, no service dependency.
 - Not a PKI: trust is established by out-of-band pairing and pinned keys.
-- Not a radio stack: the transport (UART, ESP-NOW, BLE, LoRa, ...) is yours;
+- Not a radio stack: reference adapters ship for UART and BLE GATT over
+  the Mobile Profile; every other link (ESP-NOW, LoRa, ...) is yours.
   PECS secures the frames that travel over it.

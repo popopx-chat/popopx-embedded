@@ -26,19 +26,26 @@
           "examples/zephyr_nrf52/src/main.c",
           "docs/en/mobile-profile.md"
         ]
-      }
-    ],
-    "contract": [
+      },
       {
         "id": "ble-gatt",
         "label": {"en": "BLE GATT", "zh": "BLE GATT"},
         "note": {
-          "en": "Documented GATT contract: one RX/TX characteristic pair carrying whole frames. MTU fragmentation and the BLE stack are application work.",
-          "zh": "已文档化的 GATT 契约：一对 RX/TX 特征承载整帧。MTU 分片与 BLE 协议栈由应用实现。"
+          "en": "Mobile Profile v0.2 reference bridges for ESP32-S3 (NimBLE) and nRF52840 (Zephyr): one phone at a time, length-prefixed reassembly, MTU-chunked notifications with completion backpressure, and a verified provisioning mailbox.",
+          "zh": "ESP32-S3（NimBLE）与 nRF52840（Zephyr）的 Mobile Profile v0.2 参考桥接：同一时刻仅一部手机、长度前缀重组、按 MTU 分块且带完成回调的背压通知，以及经校验的配网邮箱。"
         },
-        "evidence": ["include/popopx/transport.h", "docs/en/mobile-profile.md"]
+        "evidence": [
+          "examples/esp32/main/app_ble_mobile.c",
+          "examples/zephyr_nrf52/src/app_ble_mobile.c",
+          "examples/interop/pecs_ble_profile.h",
+          "tests/test_ble_profile.c",
+          "docs/en/mobile-profile.md",
+          "docs/zh-Hans/mobile-profile.md",
+          "include/popopx/transport.h"
+        ]
       }
     ],
+    "contract": [],
     "custom": [
       {
         "id": "esp-now",

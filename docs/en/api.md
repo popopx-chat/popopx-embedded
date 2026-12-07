@@ -122,8 +122,10 @@ permission model and topic pub/sub over frozen v1 data frames. Start with
 - [Revocation](revocation.md) — `pecs_revocation.h`: signed CRLs.
 - [Secure storage](secure-storage.md) — `secure_storage.h` (signer vtable)
   and `storage.h` (persistence adapter, `popopx_memstore`).
-- `transport.h` — the one-function transport adapter plus the documented
-  BLE GATT adapter contract.
+- `transport.h` — the one-function transport adapter plus the BLE GATT
+  reference adapters (Mobile Profile v0.2: ESP32-S3 NimBLE and nRF52840
+  Zephyr bridges over the shared `examples/interop/pecs_ble_profile.h`
+  core).
 
 The v1.2 behaviour is described in [Sessions](sessions.md),
 [D2D frames and routing](d2d.md), [Signed OTA](ota.md) and

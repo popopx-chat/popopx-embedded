@@ -192,6 +192,7 @@ if(PECS_BUILD_TESTS)
         test_router
         test_mesh
         test_entropy
+        test_ble_profile
         test_fuzz
     )
     foreach(suite ${PECS_TEST_SUITES})
@@ -202,6 +203,8 @@ if(PECS_BUILD_TESTS)
         target_compile_options(${suite} PRIVATE ${PECS_WARNINGS})
         add_test(NAME ${suite} COMMAND ${suite})
     endforeach()
+    target_include_directories(test_ble_profile PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/examples/interop)
     target_compile_definitions(test_fuzz PRIVATE
         PECS_FUZZ_ITERATIONS=${PECS_FUZZ_ITERATIONS})
 

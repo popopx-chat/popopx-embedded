@@ -15,6 +15,8 @@ gate-checked sources only:
                                       contract / custom), each with the
                                       code and doc evidence it rests on
     generated/release-manifest.json - release identity and bilingual notes
+    docs/*/mobile-profile.md        - Mobile Profile v0.2 version and UUIDs,
+                                      asserted verbatim in both languages
     LICENSE                         - product license
 Every transport evidence path is asserted to exist, and the coverage floor
 and version quoted by README.md and docs/*/release.md are re-measured
@@ -49,6 +51,26 @@ REPOSITORY = "https://github.com/popopx-chat/popopx-embedded"
 LICENSE_URL = REPOSITORY + "/blob/main/LICENSE"
 
 TRANSPORT_TIERS = ("reference", "contract", "custom")
+
+# Mobile Profile v0.2 facts. The UUIDs and the profile version must appear
+# verbatim in both language versions of the profile spec; the sizes come
+# from the frozen wire constants.
+MOBILE_PROFILE_VERSION = "v0.2"
+MOBILE_PROFILE_DOCS = ("docs/en/mobile-profile.md",
+                       "docs/zh-Hans/mobile-profile.md")
+MOBILE_CHARACTERISTICS = ("rx", "tx", "offer", "auth", "crl")
+MOBILE_UUIDS = {
+    "service": "5ec50001-706f-4f70-8a2b-706f706f7821",
+    "rx": "5ec50002-706f-4f70-8a2b-706f706f7821",
+    "tx": "5ec50003-706f-4f70-8a2b-706f706f7821",
+    "offer": "5ec50004-706f-4f70-8a2b-706f706f7821",
+    "auth": "5ec50005-706f-4f70-8a2b-706f706f7821",
+    "crl": "5ec50006-706f-4f70-8a2b-706f706f7821",
+}
+# Host unit tests cover the shared bridge core (examples/interop/
+# pecs_ble_profile.h); the firmware bridges themselves are proven only by
+# the CI compile-proof steps, never by a host run.
+MOBILE_VERIFICATION_LEVEL = "compile_and_simulated"
 
 # Noise suite properties: the 8-byte session sequence and the 16-byte
 # ChaChaPoly tag sit outside the largest plaintext (pecs_config.h comment
@@ -327,17 +349,21 @@ def build_manifest():
                             "exactly %s" % (list(TRANSPORT_TIERS),))
         else:
             seen = set()
+            total = 0
             for tier in TRANSPORT_TIERS:
                 entries = matrix[tier]
-                if not isinstance(entries, list) or not entries:
-                    failures.append("transport-matrix: %s must be a "
-                                    "non-empty list" % tier)
+                if not isinstance(entries, list):
+                    failures.append("transport-matrix: %s must be a list"
+                                    % tier)
                     continue
+                total += len(entries)
                 for entry in entries:
                     transport = validate_transport(
                         tier, entry, seen, failures)
                     if transport is not None:
                         transports.append(transport)
+            if total == 0:
+                failures.append("transport-matrix: no transports defined")
         raw_labels = transport_doc.get("status_labels")
         if (not isinstance(raw_labels, dict)
                 or sorted(raw_labels) != sorted(TRANSPORT_TIERS)):
@@ -358,6 +384,36 @@ def build_manifest():
                             "%s strings" % (list(TRANSPORT_TIERS),))
         else:
             status_vocabulary = raw_vocabulary
+
+    # Mobile Profile v0.2: roles and UUIDs are spec facts, so both language
+    # versions of the profile document must state them verbatim; sizes are
+    # derived from the frozen wire constants. A transport tier going empty
+    # is fine (the contract tier emptied when BLE GATT shipped references),
+    # but the matrix as a whole must still describe at least one transport.
+    mobile_profile = {
+        "profile_version": MOBILE_PROFILE_VERSION,
+        "phone_role": "initiator",
+        "device_role": "responder",
+        "service_uuid": MOBILE_UUIDS["service"],
+        "characteristics": {name: MOBILE_UUIDS[name]
+                            for name in MOBILE_CHARACTERISTICS},
+        "max_frame_bytes": wire.get("max_frame_size"),
+        "credential_max_bytes": wire.get("credential_max_size"),
+        "verification_level": MOBILE_VERIFICATION_LEVEL,
+    }
+    for rel in MOBILE_PROFILE_DOCS:
+        try:
+            profile_text = read_text(rel)
+        except FileNotFoundError:
+            failures.append("%s missing" % rel)
+            continue
+        if MOBILE_PROFILE_VERSION not in profile_text:
+            failures.append("%s: no profile version %s"
+                            % (rel, MOBILE_PROFILE_VERSION))
+        for name, uuid in MOBILE_UUIDS.items():
+            if uuid not in profile_text:
+                failures.append("%s: %s UUID %s missing"
+                                % (rel, name, uuid))
 
     rel_from = None
     rel_to = None
@@ -468,6 +524,7 @@ def build_manifest():
         "ci": ci,
         "release": release,
         "wire": wire,
+        "mobile_profile": mobile_profile,
         "boards": boards,
         "transports": transports,
         "transport_status_labels": status_labels,

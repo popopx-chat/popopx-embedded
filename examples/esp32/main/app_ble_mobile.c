@@ -9,7 +9,11 @@
  *   0006 CRL         write  - signed revocation list pushed by the phone
  *
  * The phone is the Noise initiator; the high-level popopx handle answers on
- * link 1 through the transport hooks below. Gated by CONFIG_APP_BLE_MOBILE.
+ * link 1. One phone at a time: a second concurrent connection is terminated
+ * with the Connection Limit Exceeded error, and every connect/disconnect
+ * clears the RX, TX and provisioning state through the shared
+ * pecs_ble_profile core (examples/interop/pecs_ble_profile.h). Gated by
+ * CONFIG_APP_BLE_MOBILE.
  *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 POPOPX
@@ -27,6 +31,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -44,6 +49,7 @@
  * (ble_hs_pvcy.c and IDF's NimBLE examples declare it at file scope). */
 void ble_store_config_init(void);
 
+#include "pecs_ble_profile.h"
 #include "popopx/pecs.h"
 #include "popopx/popopx.h"
 #include "popopx/transport.h"
@@ -52,7 +58,6 @@ static const char *TAG = "pecs-ble";
 
 #define PECS_NVS_NAMESPACE "pecs"
 #define PECS_BLE_LINK 1
-#define PECS_CRL_BUF_MAX 1024
 #define PECS_BLE_RX_SLOTS 4
 
 /* The GATT access callback runs on the NimBLE host task; complete frames
@@ -79,11 +84,11 @@ static struct {
     char offer_uri[PECS_PAIR_URI_MAX];
     char status[48];
     uint16_t tx_val;
-    uint16_t conn;
     int ready;
 } g_ble;
 
 static const popopx_identity *g_id;
+static const popopx_signer *g_signer;
 static uint8_t g_anchor[32];
 static int g_anchor_ok;
 
@@ -91,29 +96,56 @@ static popopx g_h;
 static popopx_storage g_store;
 static popopx_transport g_tx;
 static QueueHandle_t g_rx_q;
+static uint8_t g_stage[PECS_CRL_MAX_SIZE]; /* largest write: CRL 760 */
 
-static uint8_t g_auth_pending[PECS_CRED_MAX_SIZE];
-static size_t g_auth_pending_len;
-static uint8_t g_crl_pending[PECS_CRL_BUF_MAX];
-static size_t g_crl_pending_len;
-static volatile int g_reinit_pending;
+static pecs_ble_profile g_prof;
+static SemaphoreHandle_t g_lock;
+
+static void prof_lock(void *ctx)
+{
+    (void)ctx;
+    (void)xSemaphoreTake(g_lock, portMAX_DELAY);
+}
+
+static void prof_unlock(void *ctx)
+{
+    (void)ctx;
+    (void)xSemaphoreGive(g_lock);
+}
 
 /* ---- NVS key/value storage adapter ------------------------------------ */
+
+static int nvs_err(esp_err_t err)
+{
+    switch (err) {
+    case ESP_ERR_NVS_NOT_FOUND:
+        return POPOPX_ERR_NOTFOUND;
+    case ESP_ERR_NVS_INVALID_LENGTH:
+        return POPOPX_ERR_BUFFER;
+    case ESP_ERR_NVS_CORRUPT_KEY_PART:
+        return POPOPX_ERR_CORRUPT;
+    case ESP_ERR_NVS_NOT_ENOUGH_SPACE:
+        return POPOPX_ERR_FULL;
+    default:
+        return POPOPX_ERR_IO;
+    }
+}
 
 static int nvs_read(void *ctx, const char *key, uint8_t *buf, size_t cap,
                     size_t *len)
 {
     nvs_handle_t h;
     size_t vlen = cap;
+    esp_err_t err;
 
     (void)ctx;
-    if (nvs_open(PECS_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK)
-        return POPOPX_ERR_NOTFOUND;
-    if (nvs_get_blob(h, key, buf, &vlen) != ESP_OK) {
-        nvs_close(h);
-        return POPOPX_ERR_NOTFOUND;
-    }
+    err = nvs_open(PECS_NVS_NAMESPACE, NVS_READONLY, &h);
+    if (err != ESP_OK)
+        return nvs_err(err);
+    err = nvs_get_blob(h, key, buf, &vlen);
     nvs_close(h);
+    if (err != ESP_OK)
+        return nvs_err(err);
     if (vlen > cap)
         return POPOPX_ERR_BUFFER;
     *len = vlen;
@@ -124,15 +156,17 @@ static int nvs_write(void *ctx, const char *key, const uint8_t *buf,
                      size_t len)
 {
     nvs_handle_t h;
-    int rc = POPOPX_ERR_IO;
+    esp_err_t err;
 
     (void)ctx;
-    if (nvs_open(PECS_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK)
-        return POPOPX_ERR_IO;
-    if (nvs_set_blob(h, key, buf, len) == ESP_OK && nvs_commit(h) == ESP_OK)
-        rc = POPOPX_OK;
+    err = nvs_open(PECS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK)
+        return nvs_err(err);
+    err = nvs_set_blob(h, key, buf, len);
+    if (err == ESP_OK)
+        err = nvs_commit(h);
     nvs_close(h);
-    return rc;
+    return err == ESP_OK ? POPOPX_OK : nvs_err(err);
 }
 
 static int nvs_erase(void *ctx, const char *key)
@@ -141,17 +175,14 @@ static int nvs_erase(void *ctx, const char *key)
     esp_err_t err;
 
     (void)ctx;
-    if (nvs_open(PECS_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK)
-        return POPOPX_ERR_IO;
+    err = nvs_open(PECS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK)
+        return nvs_err(err);
     err = nvs_erase_key(h, key);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        nvs_close(h);
-        return POPOPX_ERR_NOTFOUND;
-    }
     if (err == ESP_OK)
-        (void)nvs_commit(h);
+        err = nvs_commit(h);
     nvs_close(h);
-    return err == ESP_OK ? POPOPX_OK : POPOPX_ERR_IO;
+    return err == ESP_OK ? POPOPX_OK : nvs_err(err);
 }
 
 /* ---- mobile profile helpers ------------------------------------------- */
@@ -186,12 +217,14 @@ static int parse_anchor(const char *hex, uint8_t out[32])
 
 static void generate_offer(void)
 {
-    popopx_signer signer;
     popopx_pair_offer offer;
     uint8_t raw[PECS_PAIR_OFFER_LEN];
 
-    popopx_signer_software(&signer, g_id);
-    if (popopx_pair_offer_create(&offer, &signer, NULL, 0, raw) !=
+    if (!g_signer) {
+        g_ble.offer_uri[0] = '\0';
+        return;
+    }
+    if (popopx_pair_offer_create(&offer, g_signer, NULL, 0, raw) !=
             POPOPX_OK ||
         popopx_pair_offer_uri(&offer, g_ble.offer_uri,
                               sizeof(g_ble.offer_uri)) != POPOPX_OK) {
@@ -240,7 +273,52 @@ static int handle_init(void)
     return 0;
 }
 
+/* ---- provisioning apply (event task only) ----------------------------- */
+
+/* A push is applied only after verification AND persistence succeed; any
+ * failure leaves the previous credential and the live handle untouched. */
+static void apply_auth(const uint8_t *buf, size_t len)
+{
+    int rc = cred_verify(buf, len);
+
+    if (rc == POPOPX_OK)
+        rc = g_store.write(g_store.ctx, PECS_STORE_KEY_PAIR, buf, len);
+    if (rc == POPOPX_OK) {
+        g_ble.ready = 0;
+        popopx_deinit(&g_h);
+        if (handle_init() != 0)
+            snprintf(g_ble.status, sizeof(g_ble.status),
+                     "credential stored; init failed");
+        else
+            snprintf(g_ble.status, sizeof(g_ble.status), "credential stored");
+    } else {
+        snprintf(g_ble.status, sizeof(g_ble.status),
+                 "credential rejected (%d)", rc);
+    }
+    ESP_LOGI(TAG, "%s", g_ble.status);
+}
+
+static void apply_crl(const uint8_t *buf, size_t len)
+{
+    int rc = g_anchor_ok ? popopx_crl_store(&g_store, g_anchor, buf, len, 0)
+                         : POPOPX_ERR_CREDENTIAL;
+
+    ESP_LOGI(TAG, "crl push: %d", rc);
+}
+
 /* ---- GATT ------------------------------------------------------------- */
+
+static int rx_frame_sink(void *ctx, const uint8_t *frame, size_t len)
+{
+    struct ble_rx_msg m;
+
+    (void)ctx;
+    if (len > PECS_MAX_FRAME_SIZE)
+        return -1;
+    m.len = (uint16_t)len;
+    memcpy(m.data, frame, len);
+    return xQueueSend(g_rx_q, &m, 0) == pdTRUE ? 0 : -1;
+}
 
 static int gatt_access(uint16_t conn, uint16_t attr,
                        struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -262,69 +340,34 @@ static int gatt_access(uint16_t conn, uint16_t attr,
                    : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+        uint16_t got = OS_MBUF_PKTLEN(ctxt->om);
+        uint8_t kind = 0;
 
         if (ble_uuid_cmp(ctxt->chr->uuid, &g_rx_uuid.u) == 0) {
-            static uint8_t hdr[2];
-            static size_t hdr_len;
-            static size_t need;
-            static uint8_t frame[PECS_MAX_FRAME_SIZE];
-            static size_t fill;
-            uint8_t buf[512];
-            uint16_t got = len;
-
-            if (got > sizeof(buf))
+            if (got > sizeof(g_stage))
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof(buf), &got) != 0)
+            if (ble_hs_mbuf_to_flat(ctxt->om, g_stage, sizeof(g_stage),
+                                    &got) != 0)
                 return BLE_ATT_ERR_UNLIKELY;
-            for (uint16_t i = 0; i < got; i++) {
-                uint8_t b = buf[i];
-
-                if (hdr_len < 2) {
-                    hdr[hdr_len++] = b;
-                    if (hdr_len == 2) {
-                        need = (size_t)hdr[0] | ((size_t)hdr[1] << 8);
-                        fill = 0;
-                        if (need < PECS_D2D_HEADER_SIZE ||
-                            need > PECS_MAX_FRAME_SIZE)
-                            hdr_len = 0;
-                    }
-                } else {
-                    frame[fill++] = b;
-                    if (fill == need) {
-                        struct ble_rx_msg m;
-
-                        m.len = (uint16_t)fill;
-                        memcpy(m.data, frame, fill);
-                        (void)xQueueSend(g_rx_q, &m, 0);
-                        hdr_len = 0;
-                    }
-                }
-            }
+            pecs_ble_rx_feed(&g_prof, g_stage, got, rx_frame_sink, NULL);
             return 0;
         }
         if (ble_uuid_cmp(ctxt->chr->uuid, &g_auth_uuid.u) == 0) {
-            uint16_t got = len;
-
-            if (got > sizeof(g_auth_pending))
+            if (got > PECS_CRED_MAX_SIZE)
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            if (ble_hs_mbuf_to_flat(ctxt->om, g_auth_pending,
-                                    sizeof(g_auth_pending), &got) != 0)
-                return BLE_ATT_ERR_UNLIKELY;
-            g_auth_pending_len = got;
-            g_reinit_pending = 1;
-            return 0;
+            kind = PECS_BLE_MSG_AUTH;
+        } else if (ble_uuid_cmp(ctxt->chr->uuid, &g_crl_uuid.u) == 0) {
+            if (got > PECS_CRL_MAX_SIZE)
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            kind = PECS_BLE_MSG_CRL;
         }
-        if (ble_uuid_cmp(ctxt->chr->uuid, &g_crl_uuid.u) == 0) {
-            uint16_t got = len;
-
-            if (got > sizeof(g_crl_pending))
-                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            if (ble_hs_mbuf_to_flat(ctxt->om, g_crl_pending,
-                                    sizeof(g_crl_pending), &got) != 0)
+        if (kind != 0) {
+            if (ble_hs_mbuf_to_flat(ctxt->om, g_stage, sizeof(g_stage),
+                                    &got) != 0)
                 return BLE_ATT_ERR_UNLIKELY;
-            g_crl_pending_len = got;
-            g_reinit_pending = 2;
+            if (pecs_ble_mailbox_push(&g_prof, kind, g_stage, got) !=
+                POPOPX_OK)
+                return BLE_ATT_ERR_INSUFFICIENT_RES;
             return 0;
         }
     }
@@ -374,68 +417,44 @@ static void gatt_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
 
 /* ---- transport -------------------------------------------------------- */
 
-static int ble_tx(void *ctx, uint8_t link, const uint8_t *frame, size_t len)
+static size_t ble_chunk_max(void)
 {
-    uint8_t hdr[2];
+    uint16_t conn;
     uint16_t mtu;
-    size_t chunk;
-    size_t off = 0;
+
+    if (!pecs_ble_link_active(&g_prof, &conn))
+        return 20;
+    mtu = ble_att_mtu(conn);
+    return mtu > 3 ? (size_t)mtu - 3 : 20;
+}
+
+static int ble_notify_chunk(void *ctx, const uint8_t *data, size_t len)
+{
+    uint16_t conn;
+    struct os_mbuf *om;
 
     (void)ctx;
-    (void)link;
-    if (g_ble.conn == BLE_HS_CONN_HANDLE_NONE || !g_ble.tx_val ||
-        len > PECS_MAX_FRAME_SIZE)
+    if (!pecs_ble_link_active(&g_prof, &conn) || !g_ble.tx_val)
         return -1;
-    mtu = ble_att_mtu(g_ble.conn);
-    chunk = mtu > 3 ? (size_t)mtu - 3 : 20;
-    /* Every notification carries the length-prefixed unit: the 2-byte
-     * prefix opens the first notification, frame chunks follow. */
-    hdr[0] = (uint8_t)(len & 0xff);
-    hdr[1] = (uint8_t)(len >> 8);
-    {
-        struct os_mbuf *om = ble_hs_mbuf_from_flat(hdr, 2);
+    om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
+    if (!om)
+        return -1;
+    return ble_gatts_notify_custom(conn, g_ble.tx_val, om) == 0 ? 0 : -1;
+}
 
-        if (!om || ble_gatts_notify_custom(g_ble.conn, g_ble.tx_val, om) != 0)
-            return -1;
-    }
-    while (off < len) {
-        size_t n = len - off < chunk ? len - off : chunk;
-        struct os_mbuf *om = ble_hs_mbuf_from_flat(frame + off, (uint16_t)n);
-
-        if (!om)
-            return -1;
-        if (ble_gatts_notify_custom(g_ble.conn, g_ble.tx_val, om) != 0)
-            return -1;
-        off += n;
-    }
+static int ble_tx(void *ctx, uint8_t link, const uint8_t *frame, size_t len)
+{
+    (void)ctx;
+    (void)link;
+    if (pecs_ble_tx_queue(&g_prof, frame, len) != POPOPX_OK)
+        return -1; /* bounded queue full: drop, the session layer retries */
+    pecs_ble_tx_pump(&g_prof, ble_chunk_max(), ble_notify_chunk, NULL);
     return 0;
 }
 
 /* ---- GAP -------------------------------------------------------------- */
 
-static int gap_event(struct ble_gap_event *event, void *arg)
-{
-    (void)arg;
-    switch (event->type) {
-    case BLE_GAP_EVENT_CONNECT:
-        if (event->connect.status == 0) {
-            g_ble.conn = event->connect.conn_handle;
-            generate_offer();
-        }
-        return 0;
-    case BLE_GAP_EVENT_DISCONNECT:
-        g_ble.conn = BLE_HS_CONN_HANDLE_NONE;
-        ble_gap_adv_start(BLE_GAP_CONN_MODE_UND, NULL, BLE_HS_FOREVER,
-                          &g_adv_params, gap_event, NULL);
-        return 0;
-    case BLE_GAP_EVENT_ADV_COMPLETE:
-        ble_gap_adv_start(BLE_GAP_CONN_MODE_UND, NULL, BLE_HS_FOREVER,
-                          &g_adv_params, gap_event, NULL);
-        return 0;
-    default:
-        return 0;
-    }
-}
+static int gap_event(struct ble_gap_event *event, void *arg);
 
 static void start_advertising(void)
 {
@@ -459,6 +478,49 @@ static void start_advertising(void)
     (void)ble_gap_adv_rsp_set_fields(&rsp);
     (void)ble_gap_adv_start(BLE_GAP_CONN_MODE_UND, NULL, BLE_HS_FOREVER,
                             &g_adv_params, gap_event, NULL);
+}
+
+static int gap_event(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status != 0) {
+            start_advertising();
+            return 0;
+        }
+        if (!pecs_ble_link_connect(&g_prof, event->connect.conn_handle)) {
+            ESP_LOGW(TAG, "second phone rejected");
+            (void)ble_gap_terminate(event->connect.conn_handle,
+                                    BLE_ERR_CONN_LIMIT);
+            return 0;
+        }
+        pecs_ble_profile_reset(&g_prof);
+        generate_offer();
+        return 0;
+    case BLE_GAP_EVENT_DISCONNECT:
+        /* A rejected second connection also ends here; only the tracked
+         * link clears state and restarts advertising. */
+        if (pecs_ble_link_disconnect(&g_prof,
+                                     event->disconnect.conn.conn_handle)) {
+            pecs_ble_profile_reset(&g_prof);
+            start_advertising();
+        }
+        return 0;
+    case BLE_GAP_EVENT_NOTIFY_TX:
+        /* The stack reports every notification; on an error the link is
+         * dying and the disconnect event resets TX state. */
+        pecs_ble_tx_complete(&g_prof);
+        if (event->notify_tx.status == 0)
+            pecs_ble_tx_pump(&g_prof, ble_chunk_max(), ble_notify_chunk,
+                             NULL);
+        return 0;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        start_advertising();
+        return 0;
+    default:
+        return 0;
+    }
 }
 
 static void on_sync(void)
@@ -485,48 +547,23 @@ static void host_task(void *param)
 
 /* ---- service loop ----------------------------------------------------- */
 
-static void service_pending(void)
-{
-    int kind = g_reinit_pending;
-
-    g_reinit_pending = 0;
-    if (kind == 1) {
-        int rc = cred_verify(g_auth_pending, g_auth_pending_len);
-
-        if (rc == POPOPX_OK &&
-            g_store.write(g_store.ctx, PECS_STORE_KEY_PAIR, g_auth_pending,
-                          g_auth_pending_len) == POPOPX_OK) {
-            snprintf(g_ble.status, sizeof(g_ble.status), "credential stored");
-            g_ble.ready = 0;
-            popopx_deinit(&g_h);
-            (void)handle_init();
-        } else {
-            snprintf(g_ble.status, sizeof(g_ble.status),
-                     "credential rejected (%d)", rc);
-        }
-        ESP_LOGI(TAG, "%s", g_ble.status);
-    } else if (kind == 2) {
-        int rc = g_anchor_ok ? popopx_crl_store(&g_store, g_anchor,
-                                                g_crl_pending,
-                                                g_crl_pending_len, 0)
-                             : POPOPX_ERR_CREDENTIAL;
-
-        ESP_LOGI(TAG, "crl push: %d", rc);
-    }
-}
-
 static void event_task(void *arg)
 {
     (void)arg;
     for (;;) {
         popopx_event ev;
         struct ble_rx_msg m;
+        pecs_ble_mailbox_msg pm;
 
         while (g_ble.ready && xQueueReceive(g_rx_q, &m, 0) == pdTRUE)
             (void)popopx_transport_receive(&g_h, PECS_BLE_LINK, m.data,
                                            m.len);
-        if (g_reinit_pending)
-            service_pending();
+        while (pecs_ble_mailbox_pop(&g_prof, &pm) == POPOPX_OK) {
+            if (pm.kind == PECS_BLE_MSG_AUTH)
+                apply_auth(pm.data.auth, pm.len);
+            else if (pm.kind == PECS_BLE_MSG_CRL)
+                apply_crl(pm.data.crl, pm.len);
+        }
         while (g_ble.ready && popopx_poll(&g_h, &ev) == POPOPX_OK &&
                ev.type != POPOPX_EVENT_NONE) {
             if (ev.type == POPOPX_EVENT_PEER_UP)
@@ -547,12 +584,17 @@ static void event_task(void *arg)
     }
 }
 
-int app_ble_mobile_start(const popopx_identity *id)
+int app_ble_mobile_start(const popopx_identity *id,
+                         const popopx_signer *signer)
 {
-    if (!id)
+    if (!id || !signer)
         return POPOPX_ERR_ARG;
     g_id = id;
-    g_ble.conn = BLE_HS_CONN_HANDLE_NONE;
+    g_signer = signer;
+    g_lock = xSemaphoreCreateMutex();
+    if (!g_lock)
+        return POPOPX_ERR_FULL;
+    pecs_ble_profile_init(&g_prof, prof_lock, prof_unlock, NULL);
     snprintf(g_ble.status, sizeof(g_ble.status), "awaiting credential");
     g_anchor_ok =
         parse_anchor(CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX, g_anchor) == 0;
@@ -588,9 +630,11 @@ int app_ble_mobile_start(const popopx_identity *id)
 
 #else /* !CONFIG_APP_BLE_MOBILE */
 
-int app_ble_mobile_start(const popopx_identity *id)
+int app_ble_mobile_start(const popopx_identity *id,
+                         const popopx_signer *signer)
 {
     (void)id;
+    (void)signer;
     return POPOPX_OK;
 }
 

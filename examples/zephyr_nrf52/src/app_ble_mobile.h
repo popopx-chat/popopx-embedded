@@ -12,6 +12,7 @@
 #define APP_BLE_MOBILE_H
 
 #include "popopx/pecs.h"
+#include "popopx/secure_storage.h"
 #include "popopx/storage.h"
 
 #ifdef __cplusplus
@@ -19,10 +20,13 @@ extern "C" {
 #endif
 
 /* Enable the Bluetooth stack, register the GATT service, print the pairing
- * offer URI and start advertising. */
-int app_ble_mobile_start(const popopx_identity *id, popopx_storage *storage);
+ * offer URI and start advertising. `signer` signs the pairing offer
+ * (hardware or software, application supplied); it and `id` must outlive
+ * the bridge. */
+int app_ble_mobile_start(const popopx_identity *id, popopx_storage *storage,
+                         const popopx_signer *signer);
 
-/* Drive handshakes / commands and apply pending Authorization or CRL
+/* Drive handshakes / commands and apply queued Authorization or CRL
  * writes. Call from the main loop. */
 void app_ble_mobile_service(void);
 

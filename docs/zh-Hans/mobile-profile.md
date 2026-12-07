@@ -70,21 +70,27 @@ Service   5ec50001-706f-4f70-8a2b-706f706f7821
   `PECS_CRED_MAX_SIZE`（193）字节，无长度前缀。设备仅在以下条件全部
   满足时接受：能够解码；`subject` 等于设备自身公钥；签名在固化的
   mobile-authority 密钥下验证通过；携带 `PECS_CAP_MESSAGE`。接受后
-  凭证写入存储键 `pair`，并重新初始化 PECS 句柄使其加载。Read 返回
-  简短状态串：`awaiting credential`、`credential stored` 或
+  凭证写入存储键 `pair`，并重新初始化 PECS 句柄使其加载。校验与持久化
+  全部成功之后才会生效：拒绝或落盘失败都会保留旧凭证与在线句柄不变。
+  Read 返回简短状态串：`awaiting credential`、`credential stored` 或
   `credential rejected (<code>)`，code 为导致拒绝的 `POPOPX_ERR_*`
   取值。
 - **CRL（5ec50006，Write + Write Without Response）。** 写入内容是一份
-  完整的签名 CRL（最长 1024 字节），经 `popopx_crl_store()` 以固化的
-  mobile-authority 密钥校验后落盘。纪元规则不变：不严格新于已存 CRL
-  的列表以 `POPOPX_ERR_VERSION` 失败；A/B 槽提交保证撕裂写入时旧列表
-  完好。
+  完整的签名 CRL，最长 `PECS_CRL_MAX_SIZE`（760）字节 —— 56 字节头部、
+  最多 16 条 40 字节条目与 64 字节签名 —— 经 `popopx_crl_store()` 以
+  固化的 mobile-authority 密钥校验后落盘。纪元规则不变：不严格新于
+  已存 CRL 的列表以 `POPOPX_ERR_VERSION` 失败；A/B 槽提交保证撕裂写入
+  时旧列表完好。
 - **失败关闭的固化。** authority 密钥是构建期固化的 64 个十六进制
   字符（`CONFIG_APP_MOBILE_AUTHORITY_PUB_HEX`）。固化为空或无法解析时，
   每次 Auth 与 CRL 写入都以 `POPOPX_ERR_CREDENTIAL` 被拒，配对退回
   纯二维码路径；不存在运行时设置接口。两个写入载荷都是公开产物
   （签名凭证与签名撤销列表），因此不需要加密会话 —— 但只有持有
   authority 私钥的一方能构造设备接受的载荷。
+- **推送入队处理，不就地应用。** BLE 协议栈处理函数只校验长度并把推送
+  入队；由应用线程完成校验、持久化与应用。队列容纳一个正在应用的推送
+  加一个待处理推送；两个槽位都占用时，后续写入在 ATT 层以 Insufficient
+  Resources 拒绝。因此后到的写入绝不会覆盖设备尚未处理的推送。
 
 ## BLE 成帧与流控
 
@@ -116,6 +122,12 @@ u16 LE 长度 | 一个完整的 PECS D2D 帧（长度范围 [34, 1024]）
 `PECS_QUEUE_DROP_NEWEST`；`PECS_QUEUE_DROP_OLDEST` 仅在路由的单线程
 契约下有效。重密钥期间，双向各容忍最多 `PECS_REKEY_TOMBSTONE_FRAMES`
 （16）个旧密钥帧，之后会话失败关闭。
+
+同一时刻只服务一部手机。并发的第二条 BLE 连接会立即以 Connection Limit
+Exceeded 错误终止；每次连接与断开都会清空重组前缀、任何半帧、TX 队列
+与两个待处理推送槽位，状态绝不会从一条连接泄漏到下一条。TX 侧同一时刻
+至多一条通知在飞；上一条完成即向协议栈递交下一个分块，从而在不阻塞
+调用者的前提下保持单元有序。
 
 ## 并发契约
 
@@ -243,6 +255,13 @@ cfg.time_ms_ctx = &clock;
   长度前缀重组；不要求 GATT Prepare/Execute 长写。
 - [ ] Auth 与 CRL 推送必须通过固化的 mobile-authority 密钥校验；固化
   为空时拒绝一切推送，二维码配对仍可用。
+- [ ] Auth 与 CRL 推送只有在校验与持久化全部成功后才会应用；失败的推送
+  保留旧凭证，队列已满时以 Insufficient Resources 拒绝写入，而不是
+  覆盖未处理的推送。
+- [ ] 同一时刻只服务一部手机；并发的第二条连接以 Connection Limit
+  Exceeded 终止，每次连接与断开都重置 RX 前缀、任何半帧、TX 队列与
+  待处理推送槽位。
+- [ ] CRL 写入不超过 `PECS_CRL_MAX_SIZE`（760 字节）。
 - [ ] 请求至少 247 的 ATT MTU；适配器队列有界，路由溢出策略明确。
 - [ ] 身份、信任锚与凭证在 `popopx_init()` 之前完成预置；每次连接由手机
   发起。

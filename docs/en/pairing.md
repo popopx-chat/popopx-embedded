@@ -203,11 +203,13 @@ closes the loop on the returned credential.
 
 Shipped: offer creation/decoding, URI encoding, the pairing state machine,
 the device-side `popopx_pair()` flow, credential signing for the phone
-side (`popopx_pair_respond()`) and the CLI commands.
+side (`popopx_pair_respond()`), the CLI commands, and the BLE Mobile
+Profile v0.2 reference adapters that serve the signed offer URI on the
+Offer characteristic (`examples/esp32/main/app_ble_mobile.c`,
+`examples/zephyr_nrf52/src/app_ble_mobile.c`; spec in
+[mobile-profile.md](mobile-profile.md)).
 
-Adapter-only: the bearer itself. There is no QR renderer, no camera
-scanner and no BLE characteristic implementation in this repository; the
-BLE GATT adapter shape is a documented contract in
-`include/popopx/transport.h`. The phone wallet application that signs the
-credential is also out of scope — `popopx_pair_respond()` is the whole
-SDK-side surface it needs.
+Adapter-only: the bearer hardware. There is no QR renderer and no camera
+scanner in this repository, and the phone wallet application that scans
+the code and signs the credential is also out of scope —
+`popopx_pair_respond()` is the whole SDK-side surface it needs.
