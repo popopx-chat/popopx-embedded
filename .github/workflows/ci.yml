@@ -79,7 +79,7 @@ jobs:
           cmake -S . -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DPECS_COVERAGE=ON
           cmake --build build-coverage -j"$(nproc)"
           ctest --test-dir build-coverage --output-on-failure
-          gcovr --root . --filter 'core/' --fail-under-line 87 \
+          gcovr --root . --filter 'core/' --fail-under-line 88 \
             --print-summary --txt | tee coverage.log
 
       - name: Package release

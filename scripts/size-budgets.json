@@ -1,31 +1,31 @@
 {
   "schema": 2,
-  "_comment": "Schema 2: minimal = calibrated +1% (warn only), recommended = calibrated +3% (CI gate), full = calibrated +10% (hard cap, fails even under a wider tier). check-size.py rejects a non-monotonic ladder. Values are the v1.2.0 calibration from run 47672691089 (+3%, ceil) replicated across all three tiers until the v1.2.1 measurement round calibrates them; flash = text + data, RAM = data + bss from `<toolchain>-size -B`, esp32s3 uses the IDF report (flash = Total image size, RAM = used DIRAM). The coverage floor is that run's 89.1% line figure minus 2 points.",
+  "_comment": "Schema 2: minimal = calibrated +1% (warn only), recommended = calibrated +3% (CI gate), full = calibrated +10% (hard cap, fails even under a wider tier). check-size.py rejects a non-monotonic ladder. Values are ceil(measured x 1.01/1.03/1.10) from the v1.2.1 measurement run 47720704686; flash = text + data, RAM = data + bss from `<toolchain>-size -B`, esp32s3 uses the IDF report (flash = Total image size, RAM = used DIRAM). The coverage floor is that run's 90.0% line figure minus 2 points.",
   "boards": {
     "esp32s3": {
-      "minimal": {"flash": 274083, "ram": 74168},
-      "recommended": {"flash": 274083, "ram": 74168},
-      "full": {"flash": 274083, "ram": 74168}
+      "minimal": {"flash": 269646, "ram": 73018},
+      "recommended": {"flash": 274986, "ram": 74464},
+      "full": {"flash": 293674, "ram": 79525}
     },
     "stm32-f407": {
-      "minimal": {"flash": 17861, "ram": 2139},
-      "recommended": {"flash": 17861, "ram": 2139},
-      "full": {"flash": 17861, "ram": 2139}
+      "minimal": {"flash": 17643, "ram": 2097},
+      "recommended": {"flash": 17993, "ram": 2139},
+      "full": {"flash": 19215, "ram": 2284}
     },
     "stm32-h563": {
-      "minimal": {"flash": 17778, "ram": 2139},
-      "recommended": {"flash": 17778, "ram": 2139},
-      "full": {"flash": 17778, "ram": 2139}
+      "minimal": {"flash": 17554, "ram": 2097},
+      "recommended": {"flash": 17902, "ram": 2139},
+      "full": {"flash": 19118, "ram": 2284}
     },
     "zephyr-nrf52840": {
-      "minimal": {"flash": 44661, "ram": 39601},
-      "recommended": {"flash": 44661, "ram": 39601},
-      "full": {"flash": 44661, "ram": 39601}
+      "minimal": {"flash": 46780, "ram": 43438},
+      "recommended": {"flash": 47706, "ram": 44298},
+      "full": {"flash": 50948, "ram": 47308}
     },
     "rp2040": {
-      "minimal": {"flash": 89833, "ram": 27848},
-      "recommended": {"flash": 89833, "ram": 27848},
-      "full": {"flash": 89833, "ram": 27848}
+      "minimal": {"flash": 91304, "ram": 31912},
+      "recommended": {"flash": 93112, "ram": 32544},
+      "full": {"flash": 99440, "ram": 34756}
     }
   }
 }

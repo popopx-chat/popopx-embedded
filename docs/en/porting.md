@@ -297,7 +297,7 @@ python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 The coverage job builds with `-DPECS_COVERAGE=ON` and enforces
-`gcovr --filter 'core/' --fail-under-line 87`. Release, sanitizer, variant
+`gcovr --filter 'core/' --fail-under-line 88`. Release, sanitizer, variant
 and fuzz runs must all stay green: the variant build proves the macros are
 really compile-time, and ASan/UBSan catch pointer and arithmetic bugs that
 the functional tests miss. The stack-usage step is report-only: it parses
@@ -317,9 +317,9 @@ tiers per board:
 | `full` | calibrated +10% | hard cap, fails even under a wider tier |
 
 The ladder must be monotonic — `check-size.py` exits 2 otherwise. The JSON
-is the single source of truth for the numbers; the v1.2.0 calibration
-occupies all three tiers until the v1.2.1 measurement round recalibrates
-them. Example invocation:
+is the single source of truth for the numbers; the v1.2.1 values are the
+measurements of CI run 47720704686 with the tier headroom applied. Example
+invocation:
 
 ```sh
 python3 scripts/check-size.py --board stm32-f407 \

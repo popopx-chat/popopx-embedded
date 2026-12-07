@@ -270,7 +270,7 @@ python3 scripts/stack-usage.py build-stack --top 20
 ```
 
 覆盖率任务以 `-DPECS_COVERAGE=ON` 构建，并强制执行
-`gcovr --filter 'core/' --fail-under-line 87`。Release、消毒器、变体与
+`gcovr --filter 'core/' --fail-under-line 88`。Release、消毒器、变体与
 模糊测试都必须保持绿色：变体构建证明这些宏确实是编译期的，而
 ASan/UBSan 能捕获功能测试漏掉的指针与算术错误。栈用量步骤只做报告：
 它解析 GCC/Clang 的 `.su` 文件并打印最大的栈帧，标出动态或不设界的
@@ -288,8 +288,8 @@ ASan/UBSan 能捕获功能测试漏掉的指针与算术错误。栈用量步骤
 | `full` | 校准值 +10% | 硬上限，即使所选框位更宽也失败 |
 
 档位阶梯必须单调 —— 否则 `check-size.py` 以退出码 2 失败。数值以该
-JSON 为唯一来源；在 v1.2.1 测量轮完成校准之前，三档暂取 v1.2.0 的
-校准值。调用示例：
+JSON 为唯一来源；v1.2.1 的三档取运行 47720704686 的实测值并加上档位
+余量。调用示例：
 
 ```sh
 python3 scripts/check-size.py --board stm32-f407 \
