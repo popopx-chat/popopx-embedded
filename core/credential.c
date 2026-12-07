@@ -195,6 +195,15 @@ int popopx_credential_verify(popopx_credential *cred, const uint8_t *buf,
     } else if (popopx_ct_compare(cred->issuer, cred->subject, 32)) {
         return POPOPX_ERR_CREDENTIAL;
     }
+    /* Strategy 2: issuer and subject are device identities; both must be
+     * canonical, non-identity, prime-order-subgroup keys. */
+    if (popopx_ed25519_public_key_eligible(cred->issuer,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK ||
+        popopx_ed25519_public_key_eligible(cred->subject,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     rc = popopx_ed25519_verify(trust_anchor, buf, encoded_prefix_len(cred),
                                cred->signature);
     if (rc != POPOPX_OK)

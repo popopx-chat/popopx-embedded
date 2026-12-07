@@ -340,6 +340,12 @@ int popopx_pair_offer_decode(popopx_pair_offer *offer, const uint8_t *buf,
     memcpy(offer->signature, buf + PECS_PAIR_SIGNED_LEN,
            PECS_ED25519_SIG_LEN);
 
+    /* Strategy 2: a device identity must be a canonical, non-identity,
+     * prime-order-subgroup key before its signature is even considered. */
+    if (popopx_ed25519_public_key_eligible(offer->peer_pub,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     offer_signature_msg(offer, msg);
     if (popopx_ed25519_verify(offer->peer_pub, msg, sizeof(msg),
                               offer->signature) != POPOPX_OK)
@@ -510,6 +516,12 @@ int popopx_pairing_accept(popopx_pairing *pairing,
     if (pairing->state != POPOPX_PAIR_IDLE &&
         pairing->state != POPOPX_PAIR_FAILED)
         return POPOPX_ERR_STATE;
+    if (popopx_ed25519_public_key_eligible(offer->peer_pub,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK) {
+        pairing->state = POPOPX_PAIR_FAILED;
+        return POPOPX_ERR_CREDENTIAL;
+    }
     offer_signature_msg(offer, msg);
     if (popopx_ed25519_verify(offer->peer_pub, msg, sizeof(msg),
                               offer->signature) != POPOPX_OK) {

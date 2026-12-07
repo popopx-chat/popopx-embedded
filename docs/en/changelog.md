@@ -5,6 +5,21 @@
 Security-closure release driven by an adversarial review of 1.2.0. Every
 wire format is unchanged.
 
+### Identity eligibility (Strategy 2)
+
+- New `popopx_ed25519_public_key_eligible()`: a device identity must be a
+  canonical encoding, decode to a curve point, be non-identity, and lie in
+  the prime-order subgroup (`[8]P` prefilter, then `[L]P == identity`).
+  Refusals return `POPOPX_ERR_AUTH` with a `popopx_ed25519_key_reason_t`;
+  bad pointers/lengths return `POPOPX_ERR_ARG`. Every entry point that
+  accepts an identity calls it before signature verification (offer decode
+  and pairing accept, credential issuer and subject, CRL trust anchor, D2D
+  origin adverts, OTA publisher, secure-storage signer, session connect
+  peer, both bind directions, `popopx_init()`). Small-order, identity and
+  mixed-torsion keys may verify signatures mathematically; eligibility is
+  a separate decision. Verification semantics are unchanged and this is
+  not a wire-format change.
+
 ### Pairing replay persistence
 
 - `popopx_pairing_accept()` records every accepted offer in a persisted

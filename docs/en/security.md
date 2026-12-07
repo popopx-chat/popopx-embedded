@@ -41,7 +41,10 @@ The trust split is deliberate:
 - **Authenticity and tamper-evidence** — Ed25519 signatures: CRL lists
   are re-verified against the pinned anchor on every load, pairing offers
   are self-signed, credentials and OTA envelopes are issuer-signed. On
-  the wire the same role is played by the Noise/AEAD layer.
+  the wire the same role is played by the Noise/AEAD layer. Identity keys
+  are additionally gated by the Strategy 2 eligibility rule (canonical,
+  on-curve, non-identity, prime-order subgroup) before any signature is
+  verified — see [Identity](identity.md).
 - **Anti-rollback** — the strictly monotonic, persisted `epoch` compared
   against the commit marker (see [Revocation](revocation.md)), never the
   CRC.

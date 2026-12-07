@@ -165,6 +165,10 @@ static int verify_bind(popopx_session *s, const uint8_t *in, size_t len)
         return POPOPX_ERR_BINDING;
     if (!s->px_have_rs)
         return POPOPX_ERR_BINDING;
+    /* Strategy 2: the remote bind key is the peer's device identity. */
+    if (popopx_ed25519_public_key_eligible(in + 1, PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_BINDING;
     if (popopx_ed25519_to_x25519_pub(in + 1, x) != POPOPX_OK)
         return POPOPX_ERR_BINDING;
     if (!popopx_ct_compare(x, s->px_rs, sizeof(x)))
@@ -189,6 +193,11 @@ static int bind_sign(popopx_session *s, const uint8_t *msg, size_t len,
 {
     int rc;
 
+    /* Strategy 2: never emit a bind proof for an ineligible local identity. */
+    if (popopx_ed25519_public_key_eligible(s->px_local_ed,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     if (!s->px_provider)
         return popopx_ed25519_sign(sig, s->px_local_seed, msg, len);
     rc = s->px_provider->sign(s->px_provider->ctx, msg, len, sig);

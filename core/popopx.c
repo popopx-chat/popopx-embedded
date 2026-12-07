@@ -510,6 +510,11 @@ int popopx_init(popopx *h, const popopx_config *cfg)
         return POPOPX_ERR_TIME;
     memset(h, 0, sizeof(*h));
     h->identity = *cfg->identity;
+    /* Strategy 2: the local device identity must itself be eligible. */
+    if (popopx_ed25519_public_key_eligible(h->identity.pub,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     h->transport = cfg->transport;
     h->storage = cfg->storage;
     h->policy_caps = cfg->policy_caps;
@@ -612,6 +617,10 @@ int popopx_connect(popopx *h, const uint8_t peer_pub[32],
 
     if (!h || !peer_pub || (cred_len && !cred_buf))
         return POPOPX_ERR_ARG;
+    /* Strategy 2: adopt only eligible peer identities. */
+    if (popopx_ed25519_public_key_eligible(peer_pub, PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     node_id = popopx_node_id(peer_pub);
     slot = slot_by_node(h, node_id);
     if (slot && slot->state == SLOT_ACTIVE)

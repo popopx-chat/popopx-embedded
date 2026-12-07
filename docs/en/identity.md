@@ -27,6 +27,35 @@ secret and collisions are handled by signature checks at the session layer.
   Ed25519 identity are cryptographically bound — the post-handshake bind
   proves possession of one key pair, not two.
 
+## Identity eligibility (Strategy 2)
+
+Every Ed25519 public key that arrives from outside is an identity intake, and
+`popopx_ed25519_public_key_eligible()` is the single authority that decides
+whether it may act as a device identity:
+
+- the 32 bytes must be a canonical encoding,
+- decode to a point on the curve,
+- not be the identity point, and
+- be a member of the prime-order subgroup (`[L]P == identity`, prefiltered by
+  `[8]P != identity`).
+
+```c
+popopx_ed25519_key_reason_t why;
+int rc = popopx_ed25519_public_key_eligible(pk, 32, &why);
+/* rc == POPOPX_OK        -> eligible
+   rc == POPOPX_ERR_ARG   -> bad pointer/length (why INVALID_ARGUMENT / INVALID_LENGTH)
+   rc == POPOPX_ERR_AUTH  -> refusal, `why` names the failed test */
+```
+
+The check runs **before** signature verification at every entry point that
+accepts an identity: offer decode and pairing accept, credential issuer and
+subject, CRL trust anchor, D2D origin adverts, OTA publisher, secure-storage
+signer, session connect peer, the post-handshake bind in both directions, and
+the local identity at `popopx_init()`. Small-order, identity and mixed-torsion
+keys can carry mathematically valid signatures; eligibility is a separate
+decision and is never implied by a successful verification. The policy is a
+validation rule, not a wire-format change.
+
 ## Persistence
 
 | Platform | Where the seed lives |

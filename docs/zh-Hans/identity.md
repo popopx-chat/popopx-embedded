@@ -24,6 +24,30 @@ popopx_node_id(id.pub);               /* u64 路由 id */
 - 两者派生自同一种子，因此会话静态密钥与 Ed25519 身份在密码学上绑定 ——
   握手后的绑定证明的是同一对密钥，而不是两对。
 
+## 身份资格（Strategy 2）
+
+所有来自外部的 Ed25519 公钥都是身份入口，
+`popopx_ed25519_public_key_eligible()` 是判定其能否作为设备身份的唯一权威：
+
+- 32 字节必须是规范编码（canonical），
+- 能解码为曲线上的点，
+- 不是单位元点，且
+- 属于素数阶子群（`[L]P == identity`，先以 `[8]P != identity` 预筛）。
+
+```c
+popopx_ed25519_key_reason_t why;
+int rc = popopx_ed25519_public_key_eligible(pk, 32, &why);
+/* rc == POPOPX_OK        -> 合格
+   rc == POPOPX_ERR_ARG   -> 指针/长度错误（why 为 INVALID_ARGUMENT / INVALID_LENGTH）
+   rc == POPOPX_ERR_AUTH  -> 拒绝，why 指明失败的检查 */
+```
+
+该检查在**签名验证之前**运行，覆盖所有接受身份的入口：Offer 解码与配对接受、
+凭证的签发者与主体、CRL 信任锚、D2D 来源通告、OTA 发布者、安全存储签名者、
+会话连接对端、双向握手绑定，以及 `popopx_init()` 时的本地身份。小阶、单位元与
+混合扭结（mixed-torsion）密钥可能携带数学上有效的签名；资格是独立的判定，
+绝不因验签成功而被推定。该策略只改变校验规则，不是线格式变更。
+
 ## 持久化
 
 | 平台 | 种子存放位置 |
