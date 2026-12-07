@@ -1,10 +1,31 @@
 {
-  "_comment": "Flash = text + data, RAM = data + bss from `<toolchain>-size -B`; esp32s3 uses the IDF size report (flash = Total image size, RAM = used DIRAM). Every value is the run 47672691089 measurement plus 3% (ceil); the coverage floor is that run's 89.1% line figure minus 2 points.",
+  "schema": 2,
+  "_comment": "Schema 2: minimal = calibrated +1% (warn only), recommended = calibrated +3% (CI gate), full = calibrated +10% (hard cap, fails even under a wider tier). check-size.py rejects a non-monotonic ladder. Values are the v1.2.0 calibration from run 47672691089 (+3%, ceil) replicated across all three tiers until the v1.2.1 measurement round calibrates them; flash = text + data, RAM = data + bss from `<toolchain>-size -B`, esp32s3 uses the IDF report (flash = Total image size, RAM = used DIRAM). The coverage floor is that run's 89.1% line figure minus 2 points.",
   "boards": {
-    "esp32s3": {"flash": 274083, "ram": 74168},
-    "stm32-f407": {"flash": 17861, "ram": 2139},
-    "stm32-h563": {"flash": 17778, "ram": 2139},
-    "zephyr-nrf52840": {"flash": 44661, "ram": 39601},
-    "rp2040": {"flash": 89833, "ram": 27848}
+    "esp32s3": {
+      "minimal": {"flash": 274083, "ram": 74168},
+      "recommended": {"flash": 274083, "ram": 74168},
+      "full": {"flash": 274083, "ram": 74168}
+    },
+    "stm32-f407": {
+      "minimal": {"flash": 17861, "ram": 2139},
+      "recommended": {"flash": 17861, "ram": 2139},
+      "full": {"flash": 17861, "ram": 2139}
+    },
+    "stm32-h563": {
+      "minimal": {"flash": 17778, "ram": 2139},
+      "recommended": {"flash": 17778, "ram": 2139},
+      "full": {"flash": 17778, "ram": 2139}
+    },
+    "zephyr-nrf52840": {
+      "minimal": {"flash": 44661, "ram": 39601},
+      "recommended": {"flash": 44661, "ram": 39601},
+      "full": {"flash": 44661, "ram": 39601}
+    },
+    "rp2040": {
+      "minimal": {"flash": 89833, "ram": 27848},
+      "recommended": {"flash": 89833, "ram": 27848},
+      "full": {"flash": 89833, "ram": 27848}
+    }
   }
 }

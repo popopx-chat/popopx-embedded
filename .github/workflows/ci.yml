@@ -41,6 +41,15 @@ jobs:
           cmake --build build-release -j"$(nproc)"
           ctest --test-dir build-release --output-on-failure
 
+      - name: Host stack usage report
+        continue-on-error: true
+        run: |
+          cmake -S . -B build-stack -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-fstack-usage"
+          cmake --build build-stack --target pecs -j"$(nproc)"
+          python3 scripts/stack-usage.py build-stack --top 20 \
+            | tee stack-usage.log
+
       - name: Build and test (ASan + UBSan)
         run: |
           cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
@@ -127,7 +136,7 @@ jobs:
       - name: Enforce size budget
         run: |
           python3 scripts/check-size.py --board esp32s3 \
-            --idf-report examples/esp32/size.log
+            --idf-report examples/esp32/size.log --tier recommended
 
       - name: Upload firmware image
         uses: actions/upload-artifact@v4
@@ -189,7 +198,7 @@ jobs:
         run: |
           python3 scripts/check-size.py --board stm32-${{ matrix.board }} \
             --elf build-${{ matrix.board }}/pecs_stm32_demo.elf \
-            --size-tool arm-none-eabi-size
+            --size-tool arm-none-eabi-size --tier recommended
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
@@ -282,7 +291,7 @@ jobs:
                  head -1)
           python3 scripts/check-size.py --board zephyr-nrf52840 \
             --elf "$WORKSPACE/build-nrf52/zephyr/zephyr.elf" \
-            --size-tool "$SIZE"
+            --size-tool "$SIZE" --tier recommended
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
@@ -337,7 +346,8 @@ jobs:
       - name: Enforce size budget
         run: |
           python3 scripts/check-size.py --board rp2040 \
-            --elf build-rp2040/pecs_rp2040.elf --size-tool arm-none-eabi-size
+            --elf build-rp2040/pecs_rp2040.elf --size-tool arm-none-eabi-size \
+            --tier recommended
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
