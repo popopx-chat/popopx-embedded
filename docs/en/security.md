@@ -26,6 +26,57 @@
   facts while unsigned adverts stay notice-level; see
   [D2D frames and routing](d2d.md).
 
+## CRC-32 is a corruption detector, not a MAC
+
+Persisted protocol records — the CRL slots and commit marker, the
+`pair_used` replay ring — carry a CRC-32. That check detects torn or
+accidental writes across a power cut or flash fault, so a half-written
+slot fails closed as `POPOPX_ERR_CORRUPT` instead of being trusted. It is
+unkeyed: anyone who can rewrite storage can recompute it, and a valid CRC
+proves nothing about authenticity. Do not use a passing CRC as a
+tamper check anywhere above the storage adapter.
+
+The trust split is deliberate:
+
+- **Authenticity and tamper-evidence** — Ed25519 signatures: CRL lists
+  are re-verified against the pinned anchor on every load, pairing offers
+  are self-signed, credentials and OTA envelopes are issuer-signed. On
+  the wire the same role is played by the Noise/AEAD layer.
+- **Anti-rollback** — the strictly monotonic, persisted `epoch` compared
+  against the commit marker (see [Revocation](revocation.md)), never the
+  CRC.
+- **Trusted storage boundary** — both mechanisms assume the storage
+  backend itself is not attacker-writable. An adversary who can replace
+  the commit marker *and* both slots with an older consistent set defeats
+  the epoch check; there is no secure counter in this design. Read-protect
+  the partition, or keep the state in a secure element, when that class
+  matters.
+
+## Offline operation and revocation
+
+PECS is built for devices that may never be online, so revocation has
+explicit boundaries:
+
+- **No live revocation feed.** A device learns about a revocation only
+  when it receives a newer signed CRL. Producing, scheduling and
+  delivering that list — over the air, at provisioning time, or in a
+  management frame — is application work; no distribution protocol ships
+  in this tree.
+- **Until the next list arrives**, enforcement is bounded by what the
+  device holds: the last verified list, the local `max_age_s` staleness
+  gate, and the validity windows inside credentials.
+- **No-RTC devices** have no freshness enforcement: `now_s == 0` disables
+  the `issued_at`/`ttl_s`/`max_age_s` checks, while the anchor and the
+  Ed25519 signature remain mandatory. A windowed credential presented to
+  a handle without a wall clock is denied `POPOPX_ERR_TIME` rather than
+  trusted indefinitely.
+- **Fleet policy**: `fail_closed = 1` refuses to start without a valid
+  list (a fleet-lockdown posture); `fail_closed = 0` keeps working
+  offline with the last-known state. Revoking a fully offline device is
+  therefore not immediate — pair time-critical bans with operational
+  controls, and remember that a serial-0 CRL entry revokes every
+  credential of that subject as soon as the device sees the list.
+
 ## Out of scope / non-goals
 
 - **Traffic analysis** — a network observer sees node ids, frame types,

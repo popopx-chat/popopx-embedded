@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "sdk_commit": "28366e4",
+  "status_vocabulary": {
+    "reference": "ships a working reference implementation under examples/",
+    "contract": "dedicated adapter contract documented in-tree; no shipped implementation",
+    "custom": "no dedicated contract or code; the integrator writes the adapter against the generic one-function send() seam"
+  },
+  "status_labels": {
+    "reference": {"en": "Reference implementation", "zh": "参考实现"},
+    "contract": {"en": "Adapter contract · integration required", "zh": "适配器契约 · 需自行集成"},
+    "custom": {"en": "Custom adapter · bring your own link", "zh": "自定义适配器 · 自备链路"}
+  },
+  "transports": {
+    "reference": [
+      {
+        "id": "uart",
+        "label": {"en": "UART", "zh": "UART"},
+        "note": {
+          "en": "Whole-frame link used by the ESP32-S3, nRF52840 and RP2040 examples: u16 LE length prefix, one complete D2D frame per packet.",
+          "zh": "ESP32-S3、nRF52840 与 RP2040 示例使用的整帧链路：u16 小端长度前缀，每个包恰好一个完整 D2D 帧。"
+        },
+        "evidence": [
+          "examples/esp32/main/link_uart.c",
+          "examples/rp2040/src/main.c",
+          "examples/zephyr_nrf52/src/main.c",
+          "docs/en/mobile-profile.md"
+        ]
+      }
+    ],
+    "contract": [
+      {
+        "id": "ble-gatt",
+        "label": {"en": "BLE GATT", "zh": "BLE GATT"},
+        "note": {
+          "en": "Documented GATT contract: one RX/TX characteristic pair carrying whole frames. MTU fragmentation and the BLE stack are application work.",
+          "zh": "已文档化的 GATT 契约：一对 RX/TX 特征承载整帧。MTU 分片与 BLE 协议栈由应用实现。"
+        },
+        "evidence": ["include/popopx/transport.h", "docs/en/mobile-profile.md"]
+      }
+    ],
+    "custom": [
+      {
+        "id": "esp-now",
+        "label": {"en": "ESP-NOW", "zh": "ESP-NOW"},
+        "note": {
+          "en": "Named as an example link in the docs; radio pairing and the send() adapter are yours to write.",
+          "zh": "文档将其列为示例链路；无线配对与 send() 适配器需自行实现。"
+        },
+        "evidence": ["docs/en/index.md", "docs/en/d2d.md"]
+      },
+      {
+        "id": "lora",
+        "label": {"en": "LoRa", "zh": "LoRa"},
+        "note": {
+          "en": "Named as an example long-range link; framing, duty cycle and buffering are application work.",
+          "zh": "文档将其列为远距离示例链路；分帧、占空比与缓冲由应用负责。"
+        },
+        "evidence": ["docs/en/index.md"]
+      },
+      {
+        "id": "lwip",
+        "label": {"en": "lwIP / IP", "zh": "lwIP / IP"},
+        "note": {
+          "en": "The D2D chapter names lwIP as an example IP link; the UDP/TCP adapter, discovery and retries are application policies.",
+          "zh": "D2D 章节将 lwIP 列为 IP 示例链路；UDP/TCP 适配器、发现与重试属于应用策略。"
+        },
+        "evidence": ["docs/en/d2d.md"]
+      },
+      {
+        "id": "can",
+        "label": {"en": "CAN", "zh": "CAN"},
+        "note": {
+          "en": "Whole-frame mapping over CAN; segmentation, arbitration and timing are application work.",
+          "zh": "在 CAN 上映射整帧；分段、仲裁与时序由应用实现。"
+        },
+        "evidence": ["include/popopx/transport.h"]
+      },
+      {
+        "id": "i2c",
+        "label": {"en": "I2C", "zh": "I2C"},
+        "note": {
+          "en": "Whole-frame adapter over I2C; no contract or implementation ships in-tree.",
+          "zh": "I2C 整帧适配器；仓库内无契约或实现。"
+        },
+        "evidence": ["include/popopx/transport.h"]
+      },
+      {
+        "id": "spi",
+        "label": {"en": "SPI", "zh": "SPI"},
+        "note": {
+          "en": "Whole-frame adapter over an SPI radio; the RP2040 README names it as a companion option.",
+          "zh": "SPI 射频整帧适配器；RP2040 README 将其列为配套选项。"
+        },
+        "evidence": ["examples/rp2040/README.md", "include/popopx/transport.h"]
+      }
+    ]
+  }
+}

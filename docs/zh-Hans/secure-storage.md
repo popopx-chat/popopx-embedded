@@ -208,6 +208,21 @@ popopx_memstore_init(&store, &storage);   /* 8 slots x 1024 bytes */
 之间的中断则是[撤销](revocation.md)中记录的恢复情形，因此适配器不需要
 跨键原子性 —— 只需保证返回成功即已持久。
 
+## 硬件安全集成矩阵
+
+硬件边界按层交付；每一行说明本仓库实际提供的内容：
+
+| 层级 | 产物 | 本仓库内状态 |
+|------|------|--------------|
+| 接口定义 | `include/popopx/secure_storage.h` 中的 `popopx_signer`、`popopx_identity_provider`（ABI 2）与 `popopx_storage` | ABI 已冻结；由主机套件与 transcript 常量测试验证 |
+| 软件参考实现 | `popopx_signer_software()`、`popopx_identity_provider_software()`、`popopx_memstore` | 已交付并由主机测试执行；种子位于 RAM，适用于主机、测试与台架 |
+| 外部安全元件适配契约 | 实现上述 vtable 的厂商驱动、遵守前文持久性规则的 NVS/Flash 胶水层、`popopx_signer_sign_checked()` 自校验、初始化时的 `POPOPX_ERR_BINDING` 钉住 | 契约在此文档化；适配器是集成方代码 —— 驱动、NVS 胶水层与磨损均衡均不随仓库交付 |
+| 实机验证状态 | CI 目标：ESP32-S3、STM32F407/H563、nRF52840、RP2040 | 仅软件路径：本仓库未验证任何安全元件或硬件密钥库。硬件集成必须由集成方自行验证；冻结的 transcript 常量是交叉核对手段 |
+
+离线提醒：安全元件可以封装密钥并执行本地策略，但任何元件都无法在未
+收到 CRL 的情况下得知远端撤销 —— 分发始终属于应用层工作（见
+[安全](security.md)）。
+
 ## 交付内容
 
 已交付：`popopx_signer` 接口、`popopx_signer_software()`、

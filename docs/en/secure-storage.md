@@ -232,6 +232,23 @@ interruptions between keys are the recovery cases documented in
 [Revocation](revocation.md), so the adapter does not need cross-key
 atomicity — only that a returned success is durable.
 
+## Hardware security integration matrix
+
+The hardware boundary is delivered in layers; each row states what this
+tree actually provides:
+
+| Layer | Artifact | Status in this tree |
+|-------|----------|---------------------|
+| Interface definition | `popopx_signer`, `popopx_identity_provider` (ABI 2) and `popopx_storage` in `include/popopx/secure_storage.h` | Frozen ABI; validated by the host suite and the transcript-constant tests |
+| Software reference implementation | `popopx_signer_software()`, `popopx_identity_provider_software()`, `popopx_memstore` | Shipped and exercised by host tests; seeds live in RAM, so these are for hosts, tests and benches |
+| External secure-element adapter contract | Vendor driver implementing the vtables, NVS/flash glue honouring the durability rules above, `popopx_signer_sign_checked()` self-verification, init-time `POPOPX_ERR_BINDING` pinning | Contract documented here; the adapter is integrator code — no driver, NVS glue or wear-levelling ships |
+| On-device validation status | CI targets: ESP32-S3, STM32F407/H563, nRF52840, RP2040 | Software paths only: no secure element or hardware key store is validated in this repository. A hardware integration must be validated by the integrator; the frozen transcript constants are the cross-check |
+
+Offline caveat: a secure element can seal keys and enforce the local
+policy, but no element can learn about a remote revocation without a
+delivered CRL — distribution stays application work (see
+[Security](security.md)).
+
 ## What is shipped
 
 Shipped: the `popopx_signer` interface, `popopx_signer_software()`,

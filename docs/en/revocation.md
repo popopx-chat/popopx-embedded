@@ -44,6 +44,18 @@ with a current epoch. The storage keys are:
 | `crl_a`, `crl_b` | slot records: magic `"CS"`, version 1, slot id, epoch, payload length, CRC32, then the raw list (16 + N bytes) |
 | `crl_commit` | commit marker: magic `"CM"`, version 1, active slot, epoch, CRC32 (12 bytes) |
 
+The `CRC32` fields are torn-write detectors, not authentication: they catch
+a slot or marker interrupted by power loss so the loader classifies it
+`POPOPX_ERR_CORRUPT` instead of trusting partial bytes, but anyone who can
+rewrite flash can recompute them — a valid CRC is not a MAC and proves
+nothing about tampering. What resists an active attacker is the Ed25519
+signature re-verified against the pinned anchor on every load (a forged
+list fails the decode/anchor/signature path), plus the strictly monotonic
+`epoch` for rollback. Both mechanisms assume a trusted storage boundary:
+an attacker who can roll back the marker and both slots together is out of
+scope (see the residual risk below), so read-protect the partition or keep
+the state in a secure element when that class matters.
+
 `popopx_crl_store()` verifies the list first, then reads the commit marker
 and requires `epoch > marker.epoch` — an equal epoch is
 `POPOPX_ERR_VERSION`, so a replayed old CRL cannot resurrect a revoked

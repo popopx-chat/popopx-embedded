@@ -6,16 +6,21 @@ Usage:
     python3 scripts/export_web_manifest.py --check    # verify committed file
     python3 scripts/export_web_manifest.py --write    # regenerate committed file
 
-Derives the public facts the official site consumes from committed,
+Merges the public facts the official site consumes from committed,
 gate-checked sources only:
-    generated/pecs_constants.json  - version and frozen PECS wire sizes
-    scripts/size-budgets.json      - per-board flash/RAM budget tiers,
-                                     measurement run and coverage floor
-    LICENSE                        - product license
-The transport matrix, release highlights and board labels below are the
-literal tables; every evidence path is asserted to exist so moving a file
-fails the export instead of shipping a stale claim. Recalibrate the release
-constants (commit, previous version, highlights) together with each release.
+    generated/pecs_constants.json   - version and frozen PECS wire sizes
+    scripts/size-budgets.json       - per-board flash/RAM budget tiers,
+                                      measurement run and coverage floor
+    generated/transport-matrix.json - transport tiers (reference /
+                                      contract / custom), each with the
+                                      code and doc evidence it rests on
+    generated/release-manifest.json - release identity and bilingual notes
+    LICENSE                         - product license
+Every transport evidence path is asserted to exist, and the coverage floor
+and version quoted by README.md and docs/*/release.md are re-measured
+against the manifest, so moving a file or editing a quoted number fails
+the export instead of shipping a stale claim. Recalibrate the two
+structured source files together with each release.
 
 Pure Python, no third-party imports. Output is deterministic (sorted keys,
 no timestamps), so --check is a byte comparison.
@@ -25,6 +30,7 @@ Copyright (c) 2026 POPOPX
 """
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,14 +38,17 @@ OUTPUT = "generated/web-manifest.json"
 
 CONSTANTS = "generated/pecs_constants.json"
 BUDGETS = "scripts/size-budgets.json"
+TRANSPORT_MATRIX = "generated/transport-matrix.json"
+RELEASE_MANIFEST = "generated/release-manifest.json"
 LICENSE = "LICENSE"
 
-# Release-time constants; bump together with PECS_VERSION_STRING.
-PREVIOUS_VERSION = "1.2.0"
-RELEASE_COMMIT = "28366e4"
-RELEASE_KIND = "security-closure"
+# Both structured source files carry this schema number.
+SOURCE_SCHEMA_VERSION = 1
+
 REPOSITORY = "https://github.com/popopx-chat/popopx-embedded"
 LICENSE_URL = REPOSITORY + "/blob/main/LICENSE"
+
+TRANSPORT_TIERS = ("reference", "contract", "custom")
 
 # Noise suite properties: the 8-byte session sequence and the 16-byte
 # ChaChaPoly tag sit outside the largest plaintext (pecs_config.h comment
@@ -57,139 +66,27 @@ BOARDS = [
 ]
 TIERS = ("minimal", "recommended", "full")
 
-TRANSPORT_STATUS_VOCABULARY = {
-    "reference": "ships a working reference implementation under examples/",
-    "contract": "dedicated adapter contract documented in-tree; no shipped "
-                "implementation",
-    "custom": "no dedicated contract or code; the integrator writes the "
-              "adapter against the generic one-function send() seam",
-}
-
-TRANSPORT_STATUS_LABELS = {
-    "reference": {"en": "Reference implementation",
-                  "zh": "参考实现"},
-    "contract": {"en": "Adapter contract · integration required",
-                 "zh": "适配器契约 · 需自行集成"},
-    "custom": {"en": "Custom adapter · bring your own link",
-               "zh": "自定义适配器 · 自备链路"},
-}
-
-TRANSPORTS = [
-    {"id": "uart",
-     "label": {"en": "UART", "zh": "UART"},
-     "status": "reference",
-     "note": {
-         "en": "Whole-frame link used by the ESP32-S3, nRF52840 and RP2040 "
-               "examples: u16 LE length prefix, one complete D2D frame per "
-               "packet.",
-         "zh": "ESP32-S3、nRF52840 与 RP2040 示例使用的整帧链路：u16 小端"
-               "长度前缀，每个包恰好一个完整 D2D 帧。"},
-     "evidence": ["examples/esp32/main/link_uart.c",
-                  "examples/rp2040/src/main.c",
-                  "examples/zephyr_nrf52/src/main.c",
-                  "docs/en/mobile-profile.md"]},
-    {"id": "ble-gatt",
-     "label": {"en": "BLE GATT", "zh": "BLE GATT"},
-     "status": "contract",
-     "note": {
-         "en": "Documented GATT contract: one RX/TX characteristic pair "
-               "carrying whole frames. MTU fragmentation and the BLE stack "
-               "are application work.",
-         "zh": "已文档化的 GATT 契约：一对 RX/TX 特征承载整帧。MTU 分片与 "
-               "BLE 协议栈由应用实现。"},
-     "evidence": ["include/popopx/transport.h",
-                  "docs/en/mobile-profile.md"]},
-    {"id": "esp-now",
-     "label": {"en": "ESP-NOW", "zh": "ESP-NOW"},
-     "status": "custom",
-     "note": {
-         "en": "Named as an example link in the docs; radio pairing and the "
-               "send() adapter are yours to write.",
-         "zh": "文档将其列为示例链路；无线配对与 send() 适配器需自行实现。"},
-     "evidence": ["docs/en/index.md", "docs/en/d2d.md"]},
-    {"id": "lora",
-     "label": {"en": "LoRa", "zh": "LoRa"},
-     "status": "custom",
-     "note": {
-         "en": "Named as an example long-range link; framing, duty cycle and "
-               "buffering are application work.",
-         "zh": "文档将其列为远距离示例链路；分帧、占空比与缓冲由应用负责。"},
-     "evidence": ["docs/en/index.md"]},
-    {"id": "lwip",
-     "label": {"en": "lwIP / IP", "zh": "lwIP / IP"},
-     "status": "custom",
-     "note": {
-         "en": "The D2D chapter names lwIP as an example IP link; the "
-               "UDP/TCP adapter, discovery and retries are application "
-               "policies.",
-         "zh": "D2D 章节将 lwIP 列为 IP 示例链路；UDP/TCP 适配器、发现与"
-               "重试属于应用策略。"},
-     "evidence": ["docs/en/d2d.md"]},
-    {"id": "can",
-     "label": {"en": "CAN", "zh": "CAN"},
-     "status": "custom",
-     "note": {
-         "en": "Whole-frame mapping over CAN; segmentation, arbitration and "
-               "timing are application work.",
-         "zh": "在 CAN 上映射整帧；分段、仲裁与时序由应用实现。"},
-     "evidence": ["include/popopx/transport.h"]},
-    {"id": "i2c",
-     "label": {"en": "I2C", "zh": "I2C"},
-     "status": "custom",
-     "note": {
-         "en": "Whole-frame adapter over I2C; no contract or implementation "
-               "ships in-tree.",
-         "zh": "I2C 整帧适配器；仓库内无契约或实现。"},
-     "evidence": ["include/popopx/transport.h"]},
-    {"id": "spi",
-     "label": {"en": "SPI", "zh": "SPI"},
-     "status": "custom",
-     "note": {
-         "en": "Whole-frame adapter over an SPI radio; the RP2040 README "
-               "names it as a companion option.",
-         "zh": "SPI 射频整帧适配器；RP2040 README 将其列为配套选项。"},
-     "evidence": ["examples/rp2040/README.md",
-                  "include/popopx/transport.h"]},
+# Version and coverage-floor statements that live in prose. Every match
+# found is checked, not just the first, so one missed line fails the gate.
+DOC_VERSION_PATTERNS = [
+    ("README.md", r"^- Status: v(\d+\.\d+\.\d+)"),
+    ("README.md", r"^- 状态：v(\d+\.\d+\.\d+)"),
+    ("docs/en/release.md", r'PECS_VERSION_STRING "(\d+\.\d+\.\d+)"'),
+    ("docs/en/release.md", r"project\(pecs VERSION (\d+\.\d+\.\d+)\)"),
+    ("docs/en/release.md", r"The current release is `(\d+\.\d+\.\d+)`"),
+    ("docs/zh-Hans/release.md", r'PECS_VERSION_STRING "(\d+\.\d+\.\d+)"'),
+    ("docs/zh-Hans/release.md", r"project\(pecs VERSION (\d+\.\d+\.\d+)\)"),
+    ("docs/zh-Hans/release.md", r"当前发布版本为\s*`(\d+\.\d+\.\d+)`"),
 ]
 
-# v1.2.0 -> v1.2.1 security-closure narrative, bilingual, one bullet per
-# changelog item. Keep in step with docs/en/changelog.md at release time.
-HIGHLIGHTS_EN = [
-    "Pairing replay persistence: accepted offers are recorded in a 4-slot "
-    "CRC-protected ring under PECS_STORE_KEY_PAIR_USED before a pairing is "
-    "reported; a failed write fails the pairing and "
-    "popopx_pair_used_reset() clears the ring.",
-    "Identity-provider ABI 2: public_key, sign and an X25519 dh hook let a "
-    "secure element run the Noise static step; the provider proof is "
-    "self-verified and bound with POPOPX_ERR_BINDING.",
-    "CRL two-slot atomicity: crl_a / crl_b plus the crl_commit marker; a "
-    "strictly newer epoch is required, a torn slot or marker is "
-    "POPOPX_ERR_CORRUPT, and a one-time migration imports the v1.1 crl / "
-    "crl_epoch pair.",
-    "Authorization chain gate: popopx_authorization_check_chain() "
-    "re-verifies every delegation link against the anchor and consults the "
-    "CRL per link at decision time; each refusal counts in authz_denied.",
-    "Signed v2 route adverts: POPOPX-PECS-ADVERT-v2 with issuer pinning, 8 "
-    "adverts per second per link, 90 s route aging and new router counters.",
-    "Concurrency contract, three size tiers and fault-injection tests; "
-    "every wire format is unchanged from v1.2.",
+DOC_COVERAGE_PATTERNS = [
+    ("README.md", r"coverage floor[^\n]*?(\d+)%"),
+    ("README.md", r"覆盖率下限[^\n]*?(\d+)%"),
+    ("docs/en/release.md", r"--fail-under-line (\d+)"),
+    ("docs/zh-Hans/release.md", r"--fail-under-line (\d+)"),
 ]
 
-HIGHLIGHTS_ZH = [
-    "配对重放持久化：已接受的 offer 在报告配对成功前写入 "
-    "PECS_STORE_KEY_PAIR_USED 下的 4 槽 CRC 保护环；写入失败则配对失败，"
-    "popopx_pair_used_reset() 可清空。",
-    "身份提供者 ABI 2：public_key、sign 与 X25519 dh 钩子让安全元件直接"
-    "执行 Noise 静态步骤；提供者证明自校验并以 POPOPX_ERR_BINDING 绑定。",
-    "CRL 双槽原子性：crl_a / crl_b 加 crl_commit 标记；要求 epoch 严格"
-    "更新，撕裂槽或标记返回 POPOPX_ERR_CORRUPT，并一次性迁移 v1.1 的 "
-    "crl / crl_epoch。",
-    "授权链门禁：popopx_authorization_check_chain() 在决策点对每级委托"
-    "链接重新对照信任锚验证，并逐链检查 CRL；每次拒绝计入 authz_denied。",
-    "签名 v2 路由通告：POPOPX-PECS-ADVERT-v2 支持签发者固定、每链路每秒 "
-    "8 条限速、90 秒路由老化与新的路由器计数器。",
-    "并发契约、三级尺寸预算与故障注入测试；所有线格式与 v1.2 完全一致。",
-]
+COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 
 
 def read_text(rel):
@@ -213,6 +110,74 @@ def pick_str(doc, *path):
     if not isinstance(cur, str):
         raise TypeError("%s is not a string" % ".".join(path))
     return cur
+
+
+def load_source(rel, failures):
+    try:
+        return json.loads(read_text(rel))
+    except FileNotFoundError:
+        failures.append("%s missing" % rel)
+    except ValueError as exc:
+        failures.append("%s: %s" % (rel, exc))
+    return None
+
+
+def bilingual(value, where, failures):
+    if (isinstance(value, dict) and sorted(value) == ["en", "zh"]
+            and all(isinstance(v, str) and v for v in value.values())):
+        return True
+    failures.append("%s: expected non-empty {\"en\", \"zh\"} strings" % where)
+    return False
+
+
+def check_doc_values(failures, rel, pattern, expected, what):
+    try:
+        text = read_text(rel)
+    except FileNotFoundError:
+        failures.append("%s missing" % rel)
+        return
+    found = re.findall(pattern, text, re.MULTILINE)
+    if not found:
+        failures.append("%s: no %s statement matched" % (rel, what))
+        return
+    for value in found:
+        if value != expected:
+            failures.append("%s: %s %r != manifest %r"
+                            % (rel, what, value, expected))
+
+
+def validate_transport(tier, entry, seen, failures):
+    if not isinstance(entry, dict):
+        failures.append("transport-matrix %s: entry is not an object" % tier)
+        return None
+    try:
+        tid = pick_str(entry, "id")
+    except (KeyError, TypeError) as exc:
+        failures.append("transport-matrix %s: %s" % (tier, exc))
+        return None
+    if tid in seen:
+        failures.append("transport-matrix: duplicate id %s" % tid)
+    seen.add(tid)
+    ok = bilingual(entry.get("label"),
+                   "transport-matrix %s.%s.label" % (tier, tid), failures)
+    ok = bilingual(entry.get("note"),
+                   "transport-matrix %s.%s.note" % (tier, tid),
+                   failures) and ok
+    evidence = entry.get("evidence")
+    if (not isinstance(evidence, list) or not evidence
+            or not all(isinstance(p, str) and p for p in evidence)):
+        failures.append("transport-matrix %s.%s: evidence must be a "
+                        "non-empty path list" % (tier, tid))
+        ok = False
+        evidence = []
+    for rel in evidence:
+        if not os.path.exists(os.path.join(ROOT, rel)):
+            failures.append("transport %s evidence missing: %s" % (tid, rel))
+            ok = False
+    if not ok:
+        return None
+    return {"id": tid, "label": entry["label"], "note": entry["note"],
+            "status": tier, "evidence": evidence}
 
 
 def build_manifest():
@@ -304,29 +269,160 @@ def build_manifest():
     except (KeyError, TypeError) as exc:
         failures.append("pecs_constants.json: %s" % exc)
 
+    floor = None
     ci = {}
     try:
+        floor = pick_int(budgets, "coverage_floor")
         ci = {
             "budget_run": pick_int(budgets, "measurement_run"),
-            "measured_sdk_commit": RELEASE_COMMIT,
-            "coverage_floor_pct": pick_int(budgets, "coverage_floor"),
+            "coverage_floor_pct": floor,
         }
     except (KeyError, TypeError) as exc:
         failures.append("size-budgets.json: %s" % exc)
 
+    transport_doc = load_source(TRANSPORT_MATRIX, failures) or {}
+    release_doc = load_source(RELEASE_MANIFEST, failures) or {}
+
+    for rel, doc in ((TRANSPORT_MATRIX, transport_doc),
+                     (RELEASE_MANIFEST, release_doc)):
+        if not doc:
+            continue
+        try:
+            schema = pick_int(doc, "schema_version")
+            if schema != SOURCE_SCHEMA_VERSION:
+                failures.append("%s: schema_version %d != %d"
+                                % (rel, schema, SOURCE_SCHEMA_VERSION))
+        except (KeyError, TypeError) as exc:
+            failures.append("%s: %s" % (rel, exc))
+
+    sdk_commit = None
+    commits = {}
+    for rel, doc in ((TRANSPORT_MATRIX, transport_doc),
+                     (RELEASE_MANIFEST, release_doc)):
+        if not doc:
+            continue
+        try:
+            commits[rel] = pick_str(doc, "sdk_commit")
+        except (KeyError, TypeError) as exc:
+            failures.append("%s: %s" % (rel, exc))
+    if len(set(commits.values())) > 1:
+        failures.append("sdk_commit differs: %s"
+                        % ", ".join("%s=%s" % item
+                                    for item in sorted(commits.items())))
+    elif commits:
+        sdk_commit = next(iter(commits.values()))
+        ci["measured_sdk_commit"] = sdk_commit
+        if not COMMIT_RE.fullmatch(sdk_commit):
+            failures.append("sdk_commit %r is not a 7-40 char lowercase "
+                            "hex id" % sdk_commit)
+
+    transports = []
+    status_labels = {}
+    status_vocabulary = {}
+    if transport_doc:
+        matrix = transport_doc.get("transports")
+        if (not isinstance(matrix, dict)
+                or sorted(matrix) != sorted(TRANSPORT_TIERS)):
+            failures.append("transport-matrix: transports must be keyed "
+                            "exactly %s" % (list(TRANSPORT_TIERS),))
+        else:
+            seen = set()
+            for tier in TRANSPORT_TIERS:
+                entries = matrix[tier]
+                if not isinstance(entries, list) or not entries:
+                    failures.append("transport-matrix: %s must be a "
+                                    "non-empty list" % tier)
+                    continue
+                for entry in entries:
+                    transport = validate_transport(
+                        tier, entry, seen, failures)
+                    if transport is not None:
+                        transports.append(transport)
+        raw_labels = transport_doc.get("status_labels")
+        if (not isinstance(raw_labels, dict)
+                or sorted(raw_labels) != sorted(TRANSPORT_TIERS)):
+            failures.append("transport-matrix: status_labels must cover "
+                            "exactly %s" % (list(TRANSPORT_TIERS),))
+        else:
+            for tier in TRANSPORT_TIERS:
+                if bilingual(raw_labels[tier],
+                             "transport-matrix status_labels.%s" % tier,
+                             failures):
+                    status_labels[tier] = raw_labels[tier]
+        raw_vocabulary = transport_doc.get("status_vocabulary")
+        if (not isinstance(raw_vocabulary, dict)
+                or sorted(raw_vocabulary) != sorted(TRANSPORT_TIERS)
+                or not all(isinstance(v, str) and v
+                           for v in raw_vocabulary.values())):
+            failures.append("transport-matrix: status_vocabulary must be "
+                            "%s strings" % (list(TRANSPORT_TIERS),))
+        else:
+            status_vocabulary = raw_vocabulary
+
+    rel_from = None
+    rel_to = None
+    rel_kind = None
+    wire_unchanged = True
+    notes_en = []
+    notes_zh = []
+    if release_doc:
+        try:
+            rel_from = pick_str(release_doc, "from")
+            rel_to = pick_str(release_doc, "to")
+            rel_kind = pick_str(release_doc, "kind")
+        except (KeyError, TypeError) as exc:
+            failures.append("%s: %s" % (RELEASE_MANIFEST, exc))
+        notes = release_doc.get("release_notes")
+        if not isinstance(notes, dict) or sorted(notes) != ["en", "zh"]:
+            failures.append("%s: release_notes must be {en, zh}"
+                            % RELEASE_MANIFEST)
+        else:
+            validated = {}
+            for lang in ("en", "zh"):
+                values = notes[lang]
+                if (not isinstance(values, list) or not values
+                        or not all(isinstance(b, str) and b
+                                   for b in values)):
+                    failures.append("%s: release_notes.%s must be a "
+                                    "non-empty string list"
+                                    % (RELEASE_MANIFEST, lang))
+                else:
+                    validated[lang] = values
+            notes_en = validated.get("en", [])
+            notes_zh = validated.get("zh", [])
+        wire_unchanged = release_doc.get("wire_format_unchanged")
+        if not isinstance(wire_unchanged, bool):
+            failures.append("%s: wire_format_unchanged must be a boolean"
+                            % RELEASE_MANIFEST)
+            wire_unchanged = True
+        if version is not None and rel_to != version:
+            failures.append("%s: release to %r != pecs_constants "
+                            "sdk_version %r"
+                            % (RELEASE_MANIFEST, rel_to, version))
+        if rel_from is not None and rel_from == rel_to:
+            failures.append("%s: release from/to are both %s"
+                            % (RELEASE_MANIFEST, rel_to))
+    if len(notes_en) != len(notes_zh):
+        failures.append("release notes en/zh lengths differ (%d vs %d)"
+                        % (len(notes_en), len(notes_zh)))
+
+    if version is not None:
+        for rel, pattern in DOC_VERSION_PATTERNS:
+            check_doc_values(failures, rel, pattern, version, "version")
+    if floor is not None:
+        for rel, pattern in DOC_COVERAGE_PATTERNS:
+            check_doc_values(failures, rel, pattern, str(floor),
+                             "coverage floor")
+
     release = {
-        "from": PREVIOUS_VERSION,
-        "to": version,
-        "kind": RELEASE_KIND,
-        "wire_format_unchanged": True,
-        "commit": RELEASE_COMMIT,
-        "highlights_en": HIGHLIGHTS_EN,
-        "highlights_zh": HIGHLIGHTS_ZH,
+        "from": rel_from,
+        "to": rel_to,
+        "kind": rel_kind,
+        "wire_format_unchanged": wire_unchanged,
+        "commit": sdk_commit,
+        "highlights_en": notes_en,
+        "highlights_zh": notes_zh,
     }
-    if version is not None and version == PREVIOUS_VERSION:
-        failures.append("release from/to are both %s" % version)
-    if len(HIGHLIGHTS_EN) != len(HIGHLIGHTS_ZH):
-        failures.append("highlights_en and highlights_zh lengths differ")
 
     first_line = read_text(LICENSE).splitlines()[0].strip()
     if first_line != "MIT License":
@@ -358,18 +454,12 @@ def build_manifest():
                 board[kind][tier] = value
         boards[public] = board
 
-    for transport in TRANSPORTS:
-        for rel in transport["evidence"]:
-            if not os.path.exists(os.path.join(ROOT, rel)):
-                failures.append("transport %s evidence missing: %s"
-                                % (transport["id"], rel))
-
     doc = {
         "schema": "popopx-web-manifest/1",
         "product": {
             "name": "PECS",
             "version": version,
-            "previous_version": PREVIOUS_VERSION,
+            "previous_version": rel_from,
             "license": {"name": "MIT License", "spdx": "MIT",
                         "file": LICENSE},
             "repository": REPOSITORY,
@@ -379,9 +469,9 @@ def build_manifest():
         "release": release,
         "wire": wire,
         "boards": boards,
-        "transports": TRANSPORTS,
-        "transport_status_labels": TRANSPORT_STATUS_LABELS,
-        "transport_status_vocabulary": TRANSPORT_STATUS_VOCABULARY,
+        "transports": transports,
+        "transport_status_labels": status_labels,
+        "transport_status_vocabulary": status_vocabulary,
     }
     return json.dumps(doc, indent=2, sort_keys=True) + "\n", failures
 

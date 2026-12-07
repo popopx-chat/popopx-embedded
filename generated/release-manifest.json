@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "sdk_commit": "28366e4",
+  "from": "1.2.0",
+  "to": "1.2.1",
+  "kind": "security-closure",
+  "wire_format_unchanged": true,
+  "release_notes": {
+    "en": [
+      "Pairing replay persistence: accepted offers are recorded in a 4-slot CRC-protected ring under PECS_STORE_KEY_PAIR_USED before a pairing is reported; a failed write fails the pairing and popopx_pair_used_reset() clears the ring.",
+      "Identity-provider ABI 2: public_key, sign and an X25519 dh hook let a secure element run the Noise static step; the provider proof is self-verified and bound with POPOPX_ERR_BINDING.",
+      "CRL two-slot atomicity: crl_a / crl_b plus the crl_commit marker; a strictly newer epoch is required, a torn slot or marker is POPOPX_ERR_CORRUPT, and a one-time migration imports the v1.1 crl / crl_epoch pair.",
+      "Authorization chain gate: popopx_authorization_check_chain() re-verifies every delegation link against the anchor and consults the CRL per link at decision time; each refusal counts in authz_denied.",
+      "Signed v2 route adverts: POPOPX-PECS-ADVERT-v2 with issuer pinning, 8 adverts per second per link, 90 s route aging and new router counters.",
+      "Concurrency contract, three size tiers and fault-injection tests; every wire format is unchanged from v1.2."
+    ],
+    "zh": [
+      "配对重放持久化：已接受的 offer 在报告配对成功前写入 PECS_STORE_KEY_PAIR_USED 下的 4 槽 CRC 保护环；写入失败则配对失败，popopx_pair_used_reset() 可清空。",
+      "身份提供者 ABI 2：public_key、sign 与 X25519 dh 钩子让安全元件直接执行 Noise 静态步骤；提供者证明自校验并以 POPOPX_ERR_BINDING 绑定。",
+      "CRL 双槽原子性：crl_a / crl_b 加 crl_commit 标记；要求 epoch 严格更新，撕裂槽或标记返回 POPOPX_ERR_CORRUPT，并一次性迁移 v1.1 的 crl / crl_epoch。",
+      "授权链门禁：popopx_authorization_check_chain() 在决策点对每级委托链接重新对照信任锚验证，并逐链检查 CRL；每次拒绝计入 authz_denied。",
+      "签名 v2 路由通告：POPOPX-PECS-ADVERT-v2 支持签发者固定、每链路每秒 8 条限速、90 秒路由老化与新的路由器计数器。",
+      "并发契约、三级尺寸预算与故障注入测试；所有线格式与 v1.2 完全一致。"
+    ]
+  }
+}

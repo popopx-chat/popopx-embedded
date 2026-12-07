@@ -131,6 +131,16 @@ persisted through the storage adapter:
 The record lives under the storage key `pair_used`; the adapter contract is
 in [secure-storage](secure-storage.md).
 
+The record CRC is a torn-write detector, not a MAC: it exists so a
+half-written ring record fails closed after a power cut, and it can be
+recomputed by anyone who can rewrite storage. The offer stays
+tamper-evident through its own Ed25519 signature, re-verified by
+`popopx_pairing_accept()` before the ring is consulted. The ring's
+anti-replay integrity — like the CRL's monotonic `epoch` — rests on the
+trusted storage boundary; it has no secure counter, so a whole-image
+rollback of the ring is the same documented residual-risk class as the
+CRL's.
+
 ## Bearer contract
 
 The pairing exchange only moves short text URIs, so the bearer is two
