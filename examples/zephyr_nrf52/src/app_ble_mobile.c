@@ -124,7 +124,8 @@ static ssize_t rx_write(struct bt_conn *conn,
                 g_rx_need = (size_t)g_rx_hdr[0] |
                             ((size_t)g_rx_hdr[1] << 8);
                 g_rx_fill = 0;
-                if (g_rx_need == 0 || g_rx_need > PECS_MAX_FRAME_SIZE)
+                if (g_rx_need < PECS_D2D_HEADER_SIZE ||
+                    g_rx_need > PECS_MAX_FRAME_SIZE)
                     g_rx_hdr_len = 0;
             }
         } else {
@@ -207,14 +208,22 @@ static struct bt_conn *g_conn;
 
 static int ble_tx_raw(const uint8_t *frame, size_t len)
 {
+    uint8_t hdr[2];
     uint16_t mtu;
     size_t chunk;
     size_t off = 0;
 
-    if (!g_conn)
+    if (!g_conn || len > PECS_MAX_FRAME_SIZE)
         return -1;
     mtu = bt_gatt_get_mtu(g_conn);
     chunk = mtu > 3 ? (size_t)mtu - 3 : 20;
+    /* Every notification carries the length-prefixed unit: the 2-byte
+     * prefix opens the first notification, frame chunks follow. */
+    hdr[0] = (uint8_t)(len & 0xff);
+    hdr[1] = (uint8_t)(len >> 8);
+    if (bt_gatt_notify(g_conn, &pecs_svc.attrs[PECS_SVC_TX_VAL_ATTR], hdr,
+                       2) != 0)
+        return -1;
     while (off < len) {
         size_t n = len - off < chunk ? len - off : chunk;
 

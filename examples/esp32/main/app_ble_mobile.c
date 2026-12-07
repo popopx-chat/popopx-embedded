@@ -281,7 +281,8 @@ static int gatt_access(uint16_t conn, uint16_t attr,
                     if (hdr_len == 2) {
                         need = (size_t)hdr[0] | ((size_t)hdr[1] << 8);
                         fill = 0;
-                        if (need == 0 || need > PECS_MAX_FRAME_SIZE)
+                        if (need < PECS_D2D_HEADER_SIZE ||
+                            need > PECS_MAX_FRAME_SIZE)
                             hdr_len = 0;
                     }
                 } else {
@@ -371,16 +372,28 @@ static void gatt_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
 
 static int ble_tx(void *ctx, uint8_t link, const uint8_t *frame, size_t len)
 {
+    uint8_t hdr[2];
     uint16_t mtu;
     size_t chunk;
     size_t off = 0;
 
     (void)ctx;
     (void)link;
-    if (g_ble.conn == BLE_HS_CONN_HANDLE_NONE || !g_ble.tx_val)
+    if (g_ble.conn == BLE_HS_CONN_HANDLE_NONE || !g_ble.tx_val ||
+        len > PECS_MAX_FRAME_SIZE)
         return -1;
     mtu = ble_att_mtu(g_ble.conn);
     chunk = mtu > 3 ? (size_t)mtu - 3 : 20;
+    /* Every notification carries the length-prefixed unit: the 2-byte
+     * prefix opens the first notification, frame chunks follow. */
+    hdr[0] = (uint8_t)(len & 0xff);
+    hdr[1] = (uint8_t)(len >> 8);
+    {
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(hdr, 2);
+
+        if (!om || ble_gatts_notify_custom(g_ble.conn, g_ble.tx_val, om) != 0)
+            return -1;
+    }
     while (off < len) {
         size_t n = len - off < chunk ? len - off : chunk;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(frame + off, (uint16_t)n);
