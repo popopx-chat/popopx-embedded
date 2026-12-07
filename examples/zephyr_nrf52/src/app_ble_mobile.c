@@ -200,11 +200,6 @@ static struct bt_conn *g_conn;
 static void tx_pump(void);
 static void tx_complete(struct bt_conn *conn, void *user_data);
 
-static struct bt_gatt_notify_params g_notify = {
-    .attr = &pecs_svc.attrs[PECS_SVC_TX_VAL_ATTR],
-    .func = tx_complete,
-};
-
 static size_t ble_chunk_max(void)
 {
     uint16_t mtu;
@@ -217,10 +212,19 @@ static size_t ble_chunk_max(void)
 
 static int ble_notify_chunk(void *ctx, const uint8_t *data, size_t len)
 {
+    struct bt_gatt_notify_params params = {
+        .attr = &pecs_svc.attrs[PECS_SVC_TX_VAL_ATTR],
+        .data = data,
+        .len = (uint16_t)len,
+        .func = tx_complete,
+    };
+
     (void)ctx;
     if (!pecs_ble_link_active(&g_prof, NULL) || !g_conn)
         return -1;
-    return bt_gatt_notify_cb(g_conn, &g_notify, data, len) == 0 ? 0 : -1;
+    /* Zephyr copies the value into the ATT PDU before returning; only
+     * func/user_data are retained, so a per-call params struct is safe. */
+    return bt_gatt_notify_cb(g_conn, &params) == 0 ? 0 : -1;
 }
 
 static void tx_pump(void)
