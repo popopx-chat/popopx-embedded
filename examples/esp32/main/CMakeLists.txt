@@ -1,17 +1,3 @@
-set(pecs_priv_requires
-    app_update
-    driver
-    esp_partition
-    esp_timer
-    nvs_flash
-    spi_flash
-)
-# Only the BLE Mobile Profile bridge pulls in the Bluetooth stack; the
-# default image keeps its previous component set and size budget.
-if(CONFIG_APP_BLE_MOBILE)
-    list(APPEND pecs_priv_requires bt)
-endif()
-
 idf_component_register(
     SRCS
         "main.c"
@@ -27,5 +13,21 @@ idf_component_register(
         "."
         "../../interop"
     PRIV_REQUIRES
-        ${pecs_priv_requires}
+        app_update
+        driver
+        esp_partition
+        esp_timer
+        nvs_flash
+        spi_flash
 )
+
+# The BLE Mobile Profile bridge needs the Bluetooth stack, but IDF resolves
+# REQUIRES from an early expansion pass that runs without CONFIG_* values, so
+# a conditional PRIV_REQUIRES entry is dropped before the real pass sees it.
+# Link bt here instead, where the imported configuration is available: only
+# the mobile build links the stack and the default image keeps its previous
+# component set and size budget.
+if(CONFIG_APP_BLE_MOBILE)
+    idf_component_get_property(pecs_bt_lib bt COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${pecs_bt_lib})
+endif()
