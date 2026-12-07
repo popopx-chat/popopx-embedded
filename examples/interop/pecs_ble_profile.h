@@ -80,6 +80,10 @@ extern "C" {
  * after PECS_BLE_TX_NOTIFY_TIMEOUT_MS (checked by pecs_ble_tick). */
 #define PECS_BLE_CRL_FRAG_TIMEOUT_MS 10000u
 #define PECS_BLE_TX_NOTIFY_TIMEOUT_MS 5000u
+/* One GATT attribute value is capped at 512 bytes by the ATT spec; an
+ * MTU above 515 yields write/notify payloads larger than that, which no
+ * characteristic can carry. TX chunks are clamped to this. */
+#define PECS_BLE_ATT_VALUE_MAX 512u
 
 /* TX state machine: IDLE -queue-> QUEUED -pump-> SENDING (stack call in
  * progress) -> WAIT_NOTIFY_COMPLETE -complete-> NEXT_CHUNK (same unit) or
@@ -369,6 +373,8 @@ static inline void pecs_ble_tx_pump(pecs_ble_profile *p, size_t chunk_max,
         return;
     if (chunk_max == 0)
         chunk_max = 20;
+    if (chunk_max > PECS_BLE_ATT_VALUE_MAX)
+        chunk_max = PECS_BLE_ATT_VALUE_MAX;
     pecs_ble_lock_enter(p);
     if (tx->in_flight || tx->sending || tx->count == 0) {
         pecs_ble_lock_exit(p);

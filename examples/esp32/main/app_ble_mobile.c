@@ -87,6 +87,11 @@ static struct {
     char status[48];
     uint16_t tx_val;
     int ready;
+    /* Set by gap_event on a tracked disconnect; consumed by the event task,
+     * the only thread that may deinit/reinit the popopx handle. A fresh
+     * phone session starts with a new handshake, so the device must not
+     * keep an ACTIVE or FAILED slot for it (mobile-profile.md recovery). */
+    volatile int reset_pending;
 } g_ble;
 
 static const popopx_identity *g_id;
@@ -257,6 +262,12 @@ static int cred_verify(const uint8_t *buf, size_t len)
     return POPOPX_OK;
 }
 
+static uint32_t ble_now_ms(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 static int handle_init(void)
 {
     popopx_config cfg;
@@ -268,6 +279,10 @@ static int handle_init(void)
     cfg.trust_anchor = g_anchor_ok ? g_anchor : NULL;
     cfg.policy_caps = PECS_CAP_MESSAGE;
     cfg.link = PECS_BLE_LINK;
+    /* mobile-profile.md: the 30 s handshake/bind deadline is mandatory for
+     * the phone-initiated session. */
+    cfg.session_timeout_ms = 30000;
+    cfg.time_ms = ble_now_ms;
     if (popopx_init(&g_h, &cfg) != POPOPX_OK)
         return -1;
     (void)popopx_subscribe(&g_h, "cmd");
@@ -539,6 +554,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (pecs_ble_link_disconnect(&g_prof,
                                      event->disconnect.conn.conn_handle)) {
             pecs_ble_profile_reset(&g_prof);
+            g_ble.reset_pending = 1;
             start_advertising();
         }
         return 0;
@@ -591,6 +607,17 @@ static void event_task(void *arg)
         pecs_ble_mailbox_msg pm;
 
         pecs_ble_tick(&g_prof, (uint32_t)(esp_timer_get_time() / 1000));
+        if (g_ble.reset_pending) {
+            /* A new BLE connection always starts a fresh Noise session;
+             * drop the previous session state (and any frame queued for
+             * it) so the new handshake is not answered from a stale slot. */
+            g_ble.reset_pending = 0;
+            xQueueReset(g_rx_q);
+            g_ble.ready = 0;
+            popopx_deinit(&g_h);
+            if (handle_init() != 0)
+                ESP_LOGE(TAG, "session reset init failed");
+        }
         while (g_ble.ready && xQueueReceive(g_rx_q, &m, 0) == pdTRUE)
             (void)popopx_transport_receive(&g_h, PECS_BLE_LINK, m.data,
                                            m.len);

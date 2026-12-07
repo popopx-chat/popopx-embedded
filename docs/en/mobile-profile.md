@@ -322,10 +322,15 @@ keys stay valid until the round commits; stragglers are bounded by
 Peer slots move through `POPOPX_PEER_FREE`, `HANDSHAKE`, `WAIT_CRED`,
 `ACTIVE` and `FAILED`. A `FAILED` slot can be re-armed by
 `popopx_connect()`. Note the asymmetry: inbound handshake frames do not
-revive a `FAILED` slot, so a device that hit its handshake deadline must
-be re-initialised or deliberately call `popopx_connect()` before the
-phone can reconnect. Surface that condition to the user instead of
-retrying silently.
+revive a `FAILED` slot, and against an `ACTIVE` or `FAILED` slot the
+device drops the new handshake, so a device that hit its handshake
+deadline must be re-initialised or deliberately call
+`popopx_connect()` before the phone can reconnect. Surface that
+condition to the user instead of retrying silently. The reference
+bridges re-initialise on every tracked disconnect: the BLE event clears
+the profile and schedules `popopx_deinit()` + re-init on the sole
+popopx-owner thread, so every new connection handshakes against a fresh
+handle.
 
 ## Security profile
 

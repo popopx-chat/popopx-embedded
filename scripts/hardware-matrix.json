@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "sdk_commit": "28366e4",
+  "verification_levels": {
+    "compile_verified": {
+      "en": "The firmware path compiles in the matching CI job; nothing is executed on the board.",
+      "zh": "该固件路径在对应的 CI 作业中编译通过；未在板卡上执行任何代码。"
+    },
+    "host_simulated": {
+      "en": "Both ends of the wire run deterministically on the host (tests/test_interop.c, tests/test_ble_profile.c); no radio is involved.",
+      "zh": "协议的收发两端在主机上确定性地运行（tests/test_interop.c、tests/test_ble_profile.c）；不涉及射频。"
+    },
+    "hardware_pending": {
+      "en": "Not yet verified on real hardware or blocked by a known client dialect gap; see the runbook in docs/en/hardware-bringup.md.",
+      "zh": "尚未在真实硬件上验证，或被已知客户端方言差距阻塞；流程见 docs/en/hardware-bringup.md。"
+    }
+  },
+  "combinations": [
+    {
+      "id": "esp32s3-android",
+      "device": "esp32s3",
+      "phone": "android",
+      "label": {"en": "ESP32-S3 ↔ Android", "zh": "ESP32-S3 ↔ Android"},
+      "lanes": {
+        "offer": {
+          "level": "host_simulated",
+          "note": {
+            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
+            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+          }
+        },
+        "session": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
+            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。"
+          }
+        },
+        "d2d": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
+            "zh": "加密发布与 rekey 往返经长度前缀通知流完成。"
+          }
+        },
+        "credential": {
+          "level": "host_simulated",
+          "note": {
+            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
+            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效。"
+          }
+        },
+        "crl_legacy": {
+          "level": "host_simulated",
+          "note": {
+            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
+            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效。"
+          }
+        },
+        "crl_fragments": {
+          "level": "host_simulated",
+          "note": {
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+          }
+        },
+        "receipts": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
+            "zh": "Auth 状态回读（状态字节、原因字节、文本）报告 APPLIED 或 FAILED。"
+          }
+        }
+      },
+      "evidence": [
+        "tests/test_interop.c",
+        "tests/test_ble_profile.c",
+        "examples/interop/pecs_ble_profile.h",
+        "docs/en/interop-evidence.md",
+        "docs/zh-Hans/interop-evidence.md"
+      ]
+    },
+    {
+      "id": "nrf52840-android",
+      "device": "nrf52840",
+      "phone": "android",
+      "label": {"en": "nRF52840 ↔ Android", "zh": "nRF52840 ↔ Android"},
+      "lanes": {
+        "offer": {
+          "level": "host_simulated",
+          "note": {
+            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
+            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+          }
+        },
+        "session": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
+            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。"
+          }
+        },
+        "d2d": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
+            "zh": "加密发布与 rekey 往返经长度前缀通知流完成。"
+          }
+        },
+        "credential": {
+          "level": "host_simulated",
+          "note": {
+            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
+            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效。"
+          }
+        },
+        "crl_legacy": {
+          "level": "host_simulated",
+          "note": {
+            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
+            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效。"
+          }
+        },
+        "crl_fragments": {
+          "level": "host_simulated",
+          "note": {
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+          }
+        },
+        "receipts": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
+            "zh": "Auth 状态回读（状态字节、原因字节、文本）报告 APPLIED 或 FAILED。"
+          }
+        }
+      },
+      "evidence": [
+        "tests/test_interop.c",
+        "tests/test_ble_profile.c",
+        "examples/interop/pecs_ble_profile.h",
+        "docs/en/interop-evidence.md",
+        "docs/zh-Hans/interop-evidence.md"
+      ]
+    },
+    {
+      "id": "esp32s3-ios",
+      "device": "esp32s3",
+      "phone": "ios",
+      "label": {"en": "ESP32-S3 ↔ iOS", "zh": "ESP32-S3 ↔ iOS"},
+      "lanes": {
+        "offer": {
+          "level": "host_simulated",
+          "note": {
+            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
+            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+          }
+        },
+        "session": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
+            "zh": "以目标协议方言验证；已发布的 iOS 客户端尚无 Noise 会话。"
+          }
+        },
+        "d2d": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
+            "zh": "加密发布与 rekey 往返由目标方言验证，并非由已发布的 iOS 应用验证。"
+          }
+        },
+        "credential": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
+            "zh": "当前固件拒绝 14 键 JSON Grant（解码失败，状态 FAILED）；iOS 应用需改为发送二进制 PC 凭证。"
+          }
+        },
+        "crl_legacy": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
+            "zh": "iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；二进制 CRL 经目标方言可以生效。"
+          }
+        },
+        "crl_fragments": {
+          "level": "host_simulated",
+          "note": {
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+          }
+        },
+        "receipts": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
+            "zh": "固件不发送 JSON 回执；只提供二进制 Auth 状态回读。"
+          }
+        }
+      },
+      "evidence": [
+        "tests/test_interop.c",
+        "tests/test_ble_profile.c",
+        "examples/interop/pecs_ble_profile.h",
+        "docs/en/interop-evidence.md",
+        "docs/zh-Hans/interop-evidence.md"
+      ]
+    },
+    {
+      "id": "nrf52840-ios",
+      "device": "nrf52840",
+      "phone": "ios",
+      "label": {"en": "nRF52840 ↔ iOS", "zh": "nRF52840 ↔ iOS"},
+      "lanes": {
+        "offer": {
+          "level": "host_simulated",
+          "note": {
+            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
+            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+          }
+        },
+        "session": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
+            "zh": "以目标协议方言验证；已发布的 iOS 客户端尚无 Noise 会话。"
+          }
+        },
+        "d2d": {
+          "level": "host_simulated",
+          "note": {
+            "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
+            "zh": "加密发布与 rekey 往返由目标方言验证，并非由已发布的 iOS 应用验证。"
+          }
+        },
+        "credential": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
+            "zh": "当前固件拒绝 14 键 JSON Grant（解码失败，状态 FAILED）；iOS 应用需改为发送二进制 PC 凭证。"
+          }
+        },
+        "crl_legacy": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
+            "zh": "iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；二进制 CRL 经目标方言可以生效。"
+          }
+        },
+        "crl_fragments": {
+          "level": "host_simulated",
+          "note": {
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+          }
+        },
+        "receipts": {
+          "level": "hardware_pending",
+          "note": {
+            "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
+            "zh": "固件不发送 JSON 回执；只提供二进制 Auth 状态回读。"
+          }
+        }
+      },
+      "evidence": [
+        "tests/test_interop.c",
+        "tests/test_ble_profile.c",
+        "examples/interop/pecs_ble_profile.h",
+        "docs/en/interop-evidence.md",
+        "docs/zh-Hans/interop-evidence.md"
+      ]
+    }
+  ],
+  "boards": [
+    {
+      "id": "esp32s3",
+      "label": "ESP32-S3",
+      "level": "compile_verified",
+      "on_device": "hardware_pending",
+      "ci_job": "ESP32-S3 firmware (idf.py build)",
+      "ci_step": "Mobile profile compile proof",
+      "evidence": [
+        "examples/esp32/main/app_ble_mobile.c",
+        "examples/interop/pecs_ble_profile.h"
+      ],
+      "runbook": "docs/en/hardware-bringup.md"
+    },
+    {
+      "id": "stm32f407",
+      "label": "STM32F407",
+      "level": "compile_verified",
+      "on_device": "hardware_pending",
+      "ci_job": "STM32 cross-build",
+      "ci_step": "Interop compile proof (role A)",
+      "evidence": [
+        "examples/stm32/main.c",
+        "examples/interop/pecs_interop.h"
+      ],
+      "runbook": "docs/en/hardware-bringup.md"
+    },
+    {
+      "id": "stm32h563",
+      "label": "STM32H563",
+      "level": "compile_verified",
+      "on_device": "hardware_pending",
+      "ci_job": "STM32 cross-build",
+      "ci_step": "Interop compile proof (role A)",
+      "evidence": [
+        "examples/stm32/main.c",
+        "examples/interop/pecs_interop.h"
+      ],
+      "runbook": "docs/en/hardware-bringup.md"
+    },
+    {
+      "id": "nrf52840",
+      "label": "nRF52840",
+      "level": "compile_verified",
+      "on_device": "hardware_pending",
+      "ci_job": "Nordic nRF52840 (Zephyr)",
+      "ci_step": "Mobile profile compile proof",
+      "evidence": [
+        "examples/zephyr_nrf52/src/app_ble_mobile.c",
+        "examples/interop/pecs_ble_profile.h"
+      ],
+      "runbook": "docs/en/hardware-bringup.md"
+    },
+    {
+      "id": "rp2040",
+      "label": "RP2040",
+      "level": "compile_verified",
+      "on_device": "hardware_pending",
+      "ci_job": "RP2040 (pico-sdk)",
+      "ci_step": "Configure and build",
+      "evidence": [
+        "examples/rp2040/src/main.c"
+      ],
+      "runbook": "docs/en/hardware-bringup.md"
+    }
+  ],
+  "evidence": {
+    "host_tests": [
+      {
+        "suite": "test_interop",
+        "checks": 456,
+        "failures": 0,
+        "where": "host ctest, Release and ASan/UBSan (4 combinations x MTU 23/247/517, recovery and replay suites)"
+      },
+      {
+        "suite": "test_ble_profile",
+        "checks": 265,
+        "failures": 0,
+        "where": "host ctest, Release and ASan/UBSan (shared bridge core incl. chunk clamp and reset state)"
+      }
+    ],
+    "ci_runs": [
+      {
+        "id": 47808177683,
+        "commit": "efa2aa9",
+        "proves": {
+          "en": "Six-architecture CI with both Mobile profile compile proofs green (pre-interop baseline).",
+          "zh": "六大架构 CI 与两项 Mobile profile 编译证明全绿（互操作测试之前的基线）。"
+        }
+      },
+      {
+        "id": 47800671776,
+        "commit": "bd1390c",
+        "proves": {
+          "en": "Mobile Profile hardening delivery: six jobs green including the Zephyr compile proof.",
+          "zh": "Mobile Profile 加固交付：六个作业全绿，含 Zephyr 编译证明。"
+        }
+      },
+      {
+        "id": 47721702352,
+        "commit": "28366e4",
+        "proves": {
+          "en": "v1.2.1 calibration run: six jobs green with size budgets and the coverage floor enforced.",
+          "zh": "v1.2.1 校准运行：六个作业全绿，尺寸预算与覆盖率下限生效。"
+        }
+      }
+    ],
+    "hardware_runs": []
+  }
+}

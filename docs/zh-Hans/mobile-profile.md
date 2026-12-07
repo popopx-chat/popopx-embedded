@@ -256,9 +256,12 @@ u16 LE 长度 | 完整的 PECS D2D 帧
 
 对端槽位依次经历 `POPOPX_PEER_FREE`、`HANDSHAKE`、`WAIT_CRED`、
 `ACTIVE` 与 `FAILED`。`FAILED` 槽位可通过 `popopx_connect()` 重新武装。
-注意这种不对称性：入站握手帧不会复活 `FAILED` 槽位，因此握手超时的设备
-必须先重新初始化，或有意调用 `popopx_connect()`，手机才能重连。应把该
-状态作为用户可见的失败上报，而不是静默重试。
+注意这种不对称性：入站握手帧不会复活 `FAILED` 槽位，而且设备会丢弃
+针对 `ACTIVE` 或 `FAILED` 槽位的新握手，因此握手超时的设备必须先重新
+初始化，或有意调用 `popopx_connect()`，手机才能重连。应把该状态作为
+用户可见的失败上报，而不是静默重试。参考桥接在每次受跟踪的断链时都会
+重新初始化：BLE 事件只清理 profile，并把 `popopx_deinit()` 与重新
+初始化调度到唯一的 popopx 属主线程，因此每次新连接都与全新的句柄握手。
 
 ## 安全配置
 

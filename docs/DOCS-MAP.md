@@ -26,6 +26,7 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 | `sessions.md` | `/en/sessions/` | `/zh-Hans/sessions/` |
 | `d2d.md` | `/en/d2d/` | `/zh-Hans/d2d/` |
 | `mobile-profile.md` | `/en/mobile-profile/` | `/zh-Hans/mobile-profile/` |
+| `interop-evidence.md` | `/en/interop-evidence/` | `/zh-Hans/interop-evidence/` |
 | `hardware-bringup.md` | `/en/hardware-bringup/` | `/zh-Hans/hardware-bringup/` |
 | `ota.md` | `/en/ota/` | `/zh-Hans/ota/` |
 | `provisioning.md` | `/en/provisioning/` | `/zh-Hans/provisioning/` |
@@ -48,7 +49,7 @@ bilingual pair set.
 `scripts/check-docs.sh` enforces:
 
 1. `docs/en/` and `docs/zh-Hans/` contain the identical set of `.md` files
-   (24 pages each today);
+   (25 pages each today);
 2. every page is non-empty;
 3. paired pages have the same number of Markdown headings (fenced code
    blocks excluded), so structure cannot drift silently;

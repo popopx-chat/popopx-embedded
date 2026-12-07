@@ -3,8 +3,8 @@
 
 Usage:
     python3 scripts/export_web_manifest.py            # print manifest
-    python3 scripts/export_web_manifest.py --check    # verify committed file
-    python3 scripts/export_web_manifest.py --write    # regenerate committed file
+    python3 scripts/export_web_manifest.py --check    # verify committed files
+    python3 scripts/export_web_manifest.py --write    # regenerate committed files
 
 Merges the public facts the official site consumes from committed,
 gate-checked sources only:
@@ -15,14 +15,25 @@ gate-checked sources only:
                                       contract / custom), each with the
                                       code and doc evidence it rests on
     generated/release-manifest.json - release identity and bilingual notes
+    scripts/hardware-matrix.json    - the four phone/board interop
+                                      combinations, per-lane verification
+                                      levels, board compile proofs and the
+                                      (empty) hardware-run ledger
     docs/*/mobile-profile.md        - Mobile Profile version and UUIDs,
                                       asserted verbatim in both languages
+    docs/*/interop-evidence.md      - the evidence page must quote the
+                                      host-suite check counts from the
+                                      hardware matrix, in both languages
     LICENSE                         - product license
-Every transport evidence path is asserted to exist, and the coverage floor
-and version quoted by README.md and docs/*/release.md are re-measured
-against the manifest, so moving a file or editing a quoted number fails
-the export instead of shipping a stale claim. Recalibrate the two
-structured source files together with each release.
+Every evidence path is asserted to exist, the CI job/step names the
+board rows rest on must still appear in .github/workflows/ci.yml, and the
+coverage floor and version quoted by README.md and docs/*/release.md are
+re-measured against the manifest, so moving a file or editing a quoted
+number fails the export instead of shipping a stale claim. The hardware
+matrix is exported verbatim to generated/hardware-matrix.json and
+embedded under "hardware_matrix" in the web manifest; --check compares
+both files. Recalibrate the structured source files together with each
+release.
 
 Pure Python, no third-party imports. Output is deterministic (sorted keys,
 no timestamps), so --check is a byte comparison.
@@ -37,11 +48,14 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = "generated/web-manifest.json"
+HW_OUTPUT = "generated/hardware-matrix.json"
 
 CONSTANTS = "generated/pecs_constants.json"
 BUDGETS = "scripts/size-budgets.json"
 TRANSPORT_MATRIX = "generated/transport-matrix.json"
 RELEASE_MANIFEST = "generated/release-manifest.json"
+HARDWARE_MATRIX = "scripts/hardware-matrix.json"
+CI_WORKFLOW = ".github/workflows/ci.yml"
 LICENSE = "LICENSE"
 
 # Both structured source files carry this schema number.
@@ -51,6 +65,28 @@ REPOSITORY = "https://github.com/popopx-chat/popopx-embedded"
 LICENSE_URL = REPOSITORY + "/blob/main/LICENSE"
 
 TRANSPORT_TIERS = ("reference", "contract", "custom")
+
+# Hardware matrix vocabulary. The ledger must name exactly these
+# combinations, lanes, levels and boards; the four combinations differ by
+# the phone dialect only, because both device families run the same
+# profile core.
+HW_LEVELS = ("compile_verified", "host_simulated", "hardware_pending")
+HW_LANES = ("offer", "session", "d2d", "credential", "crl_legacy",
+            "crl_fragments", "receipts")
+HW_COMBOS = {
+    "esp32s3-android": ("esp32s3", "android"),
+    "nrf52840-android": ("nrf52840", "android"),
+    "esp32s3-ios": ("esp32s3", "ios"),
+    "nrf52840-ios": ("nrf52840", "ios"),
+}
+HW_BOARDS = ("esp32s3", "stm32f407", "stm32h563", "nrf52840", "rp2040")
+
+# The evidence page must quote the host-suite check counts the hardware
+# matrix records; every match is compared, so an edited number fails.
+DOC_HW_CHECK_PATTERNS = [
+    ("docs/en/interop-evidence.md", r"(\d+) checks, 0 failures"),
+    ("docs/zh-Hans/interop-evidence.md", r"(\d+) 项检查、0 失败"),
+]
 
 # Mobile Profile facts. The UUIDs and the profile version must appear
 # verbatim in both language versions of the profile spec; the sizes come
@@ -202,6 +238,237 @@ def validate_transport(tier, entry, seen, failures):
             "status": tier, "evidence": evidence}
 
 
+def _check_path_list(where, paths, failures):
+    if (not isinstance(paths, list) or not paths
+            or not all(isinstance(p, str) and p for p in paths)):
+        failures.append("%s: evidence must be a non-empty path list" % where)
+        return False
+    ok = True
+    for rel in paths:
+        if not os.path.exists(os.path.join(ROOT, rel)):
+            failures.append("%s: evidence missing: %s" % (where, rel))
+            ok = False
+    return ok
+
+
+def validate_hardware_matrix(failures):
+    """Validate scripts/hardware-matrix.json; return its exported text."""
+    doc = load_source(HARDWARE_MATRIX, failures)
+    if not doc:
+        return None, ""
+
+    try:
+        schema = pick_int(doc, "schema_version")
+        if schema != SOURCE_SCHEMA_VERSION:
+            failures.append("%s: schema_version %d != %d"
+                            % (HARDWARE_MATRIX, schema, SOURCE_SCHEMA_VERSION))
+    except (KeyError, TypeError) as exc:
+        failures.append("%s: %s" % (HARDWARE_MATRIX, exc))
+
+    levels = doc.get("verification_levels")
+    if (not isinstance(levels, dict)
+            or sorted(levels) != sorted(HW_LEVELS)):
+        failures.append("hardware-matrix: verification_levels must be "
+                        "keyed exactly %s" % (list(HW_LEVELS),))
+    else:
+        for level in HW_LEVELS:
+            bilingual(levels[level],
+                      "hardware-matrix levels.%s" % level, failures)
+
+    combos = doc.get("combinations")
+    if not isinstance(combos, list):
+        failures.append("hardware-matrix: combinations must be a list")
+    else:
+        ids = [c.get("id") for c in combos if isinstance(c, dict)]
+        if sorted(str(i) for i in ids) != sorted(HW_COMBOS):
+            failures.append("hardware-matrix: combinations %s != expected %s"
+                            % (sorted(str(i) for i in ids),
+                               sorted(HW_COMBOS)))
+        for combo in combos:
+            if not isinstance(combo, dict):
+                failures.append("hardware-matrix: combination is not an "
+                                "object")
+                continue
+            cid = str(combo.get("id"))
+            where = "hardware-matrix combo %s" % cid
+            expected = HW_COMBOS.get(cid)
+            if expected is None:
+                continue
+            if (combo.get("device"), combo.get("phone")) != expected:
+                failures.append("%s: device/phone %r != %r"
+                                % (where,
+                                   (combo.get("device"),
+                                    combo.get("phone")), expected))
+            bilingual(combo.get("label"), where + ".label", failures)
+            lanes = combo.get("lanes")
+            if (not isinstance(lanes, dict)
+                    or sorted(lanes) != sorted(HW_LANES)):
+                failures.append("%s: lanes must be keyed exactly %s"
+                                % (where, list(HW_LANES)))
+            else:
+                for name in HW_LANES:
+                    lane = lanes[name]
+                    lwhere = "%s.lanes.%s" % (where, name)
+                    if not isinstance(lane, dict):
+                        failures.append("%s: not an object" % lwhere)
+                        continue
+                    if lane.get("level") not in HW_LEVELS:
+                        failures.append("%s: level %r not in %s"
+                                        % (lwhere, lane.get("level"),
+                                           list(HW_LEVELS)))
+                    bilingual(lane.get("note"), lwhere + ".note", failures)
+            _check_path_list(where, combo.get("evidence"), failures)
+
+    try:
+        workflow = read_text(CI_WORKFLOW)
+    except FileNotFoundError:
+        failures.append("%s missing" % CI_WORKFLOW)
+        workflow = ""
+
+    boards = doc.get("boards")
+    if not isinstance(boards, list):
+        failures.append("hardware-matrix: boards must be a list")
+    else:
+        ids = [b.get("id") for b in boards if isinstance(b, dict)]
+        if sorted(str(i) for i in ids) != sorted(HW_BOARDS):
+            failures.append("hardware-matrix: boards %s != expected %s"
+                            % (sorted(str(i) for i in ids),
+                               sorted(HW_BOARDS)))
+        for board in boards:
+            if not isinstance(board, dict):
+                failures.append("hardware-matrix: board is not an object")
+                continue
+            where = "hardware-matrix board %s" % board.get("id")
+            label = board.get("label")
+            if not isinstance(label, str) or not label:
+                failures.append("%s: label must be a non-empty string"
+                                % where)
+            for key in ("level", "on_device"):
+                if board.get(key) not in HW_LEVELS:
+                    failures.append("%s: %s %r not in %s"
+                                    % (where, key, board.get(key),
+                                       list(HW_LEVELS)))
+            for key in ("ci_job", "ci_step"):
+                value = board.get(key)
+                if not isinstance(value, str) or not value:
+                    failures.append("%s: %s must be a non-empty string"
+                                    % (where, key))
+                elif workflow and value not in workflow:
+                    failures.append("%s: %s %r does not appear in %s"
+                                    % (where, key, value, CI_WORKFLOW))
+            _check_path_list(where, board.get("evidence"), failures)
+            runbook = board.get("runbook")
+            if not isinstance(runbook, str) or not runbook:
+                failures.append("%s: runbook must be a non-empty path"
+                                % where)
+            elif not os.path.exists(os.path.join(ROOT, runbook)):
+                failures.append("%s: runbook missing: %s" % (where, runbook))
+
+    ev = doc.get("evidence")
+    host_tests = []
+    if not isinstance(ev, dict):
+        failures.append("hardware-matrix: evidence must be an object")
+    else:
+        tests = ev.get("host_tests")
+        if not isinstance(tests, list) or not tests:
+            failures.append("hardware-matrix: evidence.host_tests must be a "
+                            "non-empty list")
+        else:
+            for item in tests:
+                if not isinstance(item, dict):
+                    failures.append("hardware-matrix: host_tests entry is "
+                                    "not an object")
+                    continue
+                suite = item.get("suite")
+                if not isinstance(suite, str) or not suite:
+                    failures.append("hardware-matrix: host_tests suite "
+                                    "must be a non-empty string")
+                    continue
+                checks = item.get("checks")
+                failures_n = item.get("failures")
+                where = item.get("where")
+                if (isinstance(checks, bool) or not isinstance(checks, int)
+                        or checks <= 0):
+                    failures.append("hardware-matrix: %s checks must be a "
+                                    "positive integer" % suite)
+                if (isinstance(failures_n, bool)
+                        or not isinstance(failures_n, int)
+                        or failures_n != 0):
+                    failures.append("hardware-matrix: %s failures must be 0 "
+                                    "(only green suites are quotable)"
+                                    % suite)
+                if not isinstance(where, str) or not where:
+                    failures.append("hardware-matrix: %s where must be a "
+                                    "non-empty string" % suite)
+                host_tests.append(str(checks))
+
+        runs = ev.get("ci_runs")
+        if not isinstance(runs, list):
+            failures.append("hardware-matrix: evidence.ci_runs must be a "
+                            "list")
+        else:
+            for run in runs:
+                if not isinstance(run, dict):
+                    failures.append("hardware-matrix: ci_runs entry is not "
+                                    "an object")
+                    continue
+                rid = run.get("id")
+                if isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0:
+                    failures.append("hardware-matrix: ci_runs id must be a "
+                                    "positive integer")
+                commit = run.get("commit")
+                if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+                    failures.append("hardware-matrix: ci_runs commit %r is "
+                                    "not 7-40 lowercase hex" % (commit,))
+                bilingual(run.get("proves"),
+                          "hardware-matrix ci_runs %s.proves" % rid,
+                          failures)
+
+        hw_runs = ev.get("hardware_runs")
+        if not isinstance(hw_runs, list):
+            failures.append("hardware-matrix: evidence.hardware_runs must "
+                            "be a list")
+        else:
+            for run in hw_runs:
+                if not isinstance(run, dict):
+                    failures.append("hardware-matrix: hardware_runs entry is "
+                                    "not an object")
+                    continue
+                rid = run.get("id")
+                if isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0:
+                    failures.append("hardware-matrix: hardware_runs id must "
+                                    "be a positive integer")
+                if run.get("board") not in HW_BOARDS:
+                    failures.append("hardware-matrix: hardware_runs board %r "
+                                    "not in %s"
+                                    % (run.get("board"), list(HW_BOARDS)))
+                date = run.get("date")
+                if not isinstance(date, str) or not re.fullmatch(
+                        r"\d{4}-\d{2}-\d{2}", date):
+                    failures.append("hardware-matrix: hardware_runs date "
+                                    "must be YYYY-MM-DD")
+                bilingual(run.get("summary"),
+                          "hardware-matrix hardware_runs %s.summary" % rid,
+                          failures)
+
+    # The evidence page may only quote check counts the ledger records.
+    expected = sorted(host_tests)
+    for rel, pattern in DOC_HW_CHECK_PATTERNS:
+        try:
+            text = read_text(rel)
+        except FileNotFoundError:
+            failures.append("%s missing" % rel)
+            continue
+        found = sorted(set(re.findall(pattern, text)))
+        if not found:
+            failures.append("%s: no host-suite check counts matched" % rel)
+        elif found != expected:
+            failures.append("%s: quoted check counts %s != hardware-matrix %s"
+                            % (rel, found, expected))
+
+    return doc, json.dumps(doc, indent=2, sort_keys=True) + "\n"
+
+
 def build_manifest():
     """Return (json text, failures)."""
     failures = []
@@ -304,9 +571,11 @@ def build_manifest():
 
     transport_doc = load_source(TRANSPORT_MATRIX, failures) or {}
     release_doc = load_source(RELEASE_MANIFEST, failures) or {}
+    hardware_doc, hardware_text = validate_hardware_matrix(failures)
 
     for rel, doc in ((TRANSPORT_MATRIX, transport_doc),
-                     (RELEASE_MANIFEST, release_doc)):
+                     (RELEASE_MANIFEST, release_doc),
+                     (HARDWARE_MATRIX, hardware_doc or {})):
         if not doc:
             continue
         try:
@@ -320,7 +589,8 @@ def build_manifest():
     sdk_commit = None
     commits = {}
     for rel, doc in ((TRANSPORT_MATRIX, transport_doc),
-                     (RELEASE_MANIFEST, release_doc)):
+                     (RELEASE_MANIFEST, release_doc),
+                     (HARDWARE_MATRIX, hardware_doc or {})):
         if not doc:
             continue
         try:
@@ -526,17 +796,19 @@ def build_manifest():
         "release": release,
         "wire": wire,
         "mobile_profile": mobile_profile,
+        "hardware_matrix": hardware_doc,
         "boards": boards,
         "transports": transports,
         "transport_status_labels": status_labels,
         "transport_status_vocabulary": status_vocabulary,
     }
-    return json.dumps(doc, indent=2, sort_keys=True) + "\n", failures
+    return (json.dumps(doc, indent=2, sort_keys=True) + "\n",
+            hardware_text, failures)
 
 
 def main(argv):
     try:
-        want, failures = build_manifest()
+        want, hw_want, failures = build_manifest()
     except (FileNotFoundError, ValueError) as exc:
         print("SELF-CHECK FAILED: %s" % exc)
         return 2
@@ -545,22 +817,26 @@ def main(argv):
         return 2
 
     if "--write" in argv:
-        path = os.path.join(ROOT, OUTPUT)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(want)
-        print("%s: written" % OUTPUT)
+        for rel, text in ((OUTPUT, want), (HW_OUTPUT, hw_want)):
+            path = os.path.join(ROOT, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+            print("%s: written" % rel)
     elif "--check" in argv:
-        try:
-            with open(os.path.join(ROOT, OUTPUT)) as f:
-                have = f.read()
-        except FileNotFoundError:
-            have = ""
-        if have == want:
-            print("%s: OK" % OUTPUT)
-        else:
-            print("%s: STALE (run with --write)" % OUTPUT)
-            return 1
+        rc = 0
+        for rel, text in ((OUTPUT, want), (HW_OUTPUT, hw_want)):
+            try:
+                with open(os.path.join(ROOT, rel)) as f:
+                    have = f.read()
+            except FileNotFoundError:
+                have = ""
+            if have == text:
+                print("%s: OK" % rel)
+            else:
+                print("%s: STALE (run with --write)" % rel)
+                rc = 1
+        return rc
     else:
         sys.stdout.write(want)
     return 0

@@ -75,6 +75,11 @@ static popopx_storage *g_storage;
 static popopx g_h;
 static popopx_transport g_tx;
 static int g_ready;
+/* Set by disconnected() on the BT thread; consumed by the application
+ * thread, the only owner of the popopx handle. A fresh phone session
+ * starts a new handshake, so the device must drop the old session state
+ * (mobile-profile.md recovery). */
+static volatile int g_reset_pending;
 
 static char g_offer_uri[PECS_PAIR_URI_MAX];
 static char g_status[48] = "awaiting credential";
@@ -339,6 +344,12 @@ static void generate_offer(void)
     printk("%s\n", g_offer_uri);
 }
 
+static uint32_t ble_now_ms(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)k_uptime_get();
+}
+
 static int handle_init(void)
 {
     popopx_config cfg;
@@ -350,6 +361,10 @@ static int handle_init(void)
     cfg.trust_anchor = g_anchor_ok ? g_anchor : NULL;
     cfg.policy_caps = PECS_CAP_MESSAGE;
     cfg.link = PECS_BLE_LINK;
+    /* mobile-profile.md: the 30 s handshake/bind deadline is mandatory for
+     * the phone-initiated session. */
+    cfg.session_timeout_ms = 30000;
+    cfg.time_ms = ble_now_ms;
     if (popopx_init(&g_h, &cfg) != POPOPX_OK)
         return -1;
     (void)popopx_subscribe(&g_h, "cmd");
@@ -392,6 +407,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
     }
     (void)pecs_ble_link_disconnect(&g_prof, 1);
     pecs_ble_profile_reset(&g_prof);
+    g_reset_pending = 1;
     (void)bt_le_adv_start(BT_LE_ADV_CONN_ONE_TIME, g_ad, ARRAY_SIZE(g_ad),
                           g_sd, ARRAY_SIZE(g_sd));
 }
@@ -484,6 +500,17 @@ void app_ble_mobile_service(void)
     pecs_ble_mailbox_msg pm;
 
     pecs_ble_tick(&g_prof, (uint32_t)k_uptime_get());
+    if (g_reset_pending) {
+        /* Drop the previous session and any frame queued for it so the
+         * new phone handshake is not answered from a stale slot. */
+        g_reset_pending = 0;
+        while (k_msgq_get(&g_ble_rx_q, &msg, K_NO_WAIT) == 0) {
+        }
+        g_ready = 0;
+        popopx_deinit(&g_h);
+        if (handle_init() != 0)
+            printk("[PECS-MOBILE] session reset init failed\n");
+    }
     while (g_ready && k_msgq_get(&g_ble_rx_q, &msg, K_NO_WAIT) == 0)
         (void)popopx_transport_receive(&g_h, PECS_BLE_LINK, msg.data,
                                        msg.len);

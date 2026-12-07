@@ -1279,6 +1279,141 @@ static void test_stress_rx_mailbox(void)
     CHECK(memcmp(m.data.auth, mb_auth, sizeof(mb_auth)) == 0);
 }
 
+/* A phone at MTU 517 would hand the pump a 514-byte window, but one ATT
+ * attribute value is capped at 512: the clamp keeps every chunk legal. */
+struct clamp_capture {
+    uint8_t stream[2 + 600];
+    size_t off;
+    size_t sizes[8];
+    int calls;
+};
+
+static int clamp_notify(void *ctx, const uint8_t *data, size_t len)
+{
+    struct clamp_capture *c = (struct clamp_capture *)ctx;
+
+    if (c->calls < 8)
+        c->sizes[c->calls] = len;
+    c->calls++;
+    if (c->off + len <= sizeof(c->stream)) {
+        memcpy(c->stream + c->off, data, len);
+        c->off += len;
+    }
+    return 0;
+}
+
+static void test_tx_chunk_clamp(void)
+{
+    static pecs_ble_profile p;
+    struct clamp_capture c;
+    uint8_t frame[600];
+    size_t rest = sizeof(frame) - PECS_BLE_ATT_VALUE_MAX;
+    int i;
+
+    memset(&c, 0, sizeof(c));
+    fill_frame(frame, sizeof(frame), 0x33);
+    pecs_ble_profile_init(&p, NULL, NULL, NULL);
+
+    CHECK_INT(pecs_ble_tx_queue(&p, frame, sizeof(frame)), POPOPX_OK);
+    for (i = 0; i < 16 && (p.tx.count || p.tx.in_flight); i++) {
+        pecs_ble_tx_pump(&p, PECS_BLE_ATT_VALUE_MAX + 2, clamp_notify, &c);
+        pecs_ble_tx_complete(&p);
+    }
+    CHECK_INT(p.tx.count, 0);
+    CHECK_INT(c.calls, 3);
+    CHECK_INT(c.sizes[0], 2);
+    CHECK_INT(c.sizes[1], PECS_BLE_ATT_VALUE_MAX);
+    CHECK_INT(c.sizes[2], rest);
+    CHECK_INT(c.off, sizeof(frame) + 2);
+    CHECK(memcmp(c.stream + 2, frame, sizeof(frame)) == 0);
+}
+
+/* The disconnect reset drops every link-scoped byte queue, latches
+ * DISCONNECTED when TX work was lost, and preserves the Auth application
+ * status (mobile-profile.md recovery). */
+static void test_reset_clears_link_state(void)
+{
+    static pecs_ble_profile p;
+    struct tx_capture c;
+    pecs_ble_mailbox_msg m;
+    uint8_t frame[40];
+    uint8_t auth[PECS_CRED_MAX_SIZE];
+    uint8_t crl[PECS_CRL_MAX_SIZE];
+    uint8_t unit[10];
+    uint8_t begin[PECS_BLE_CRL_BEGIN_HDR + PECS_BLE_CRL_BEGIN_LEN];
+    uint8_t st = 0;
+    int reason = 0;
+    uint8_t tx_state = 0xff;
+    uint8_t tx_fail = 0xff;
+
+    memset(&c, 0, sizeof(c));
+    c.p = &p;
+    fill_frame(frame, sizeof(frame), 0x50);
+    memset(auth, 0x61, sizeof(auth));
+    memset(crl, 0x71, sizeof(crl));
+    pecs_ble_profile_init(&p, NULL, NULL, NULL);
+
+    /* A partial RX unit is pending: prefix says 34, 8 body bytes in. */
+    unit[0] = 34;
+    unit[1] = 0;
+    memset(unit + 2, 0x42, sizeof(unit) - 2);
+    pecs_ble_rx_feed(&p, unit, sizeof(unit), NULL, NULL);
+    CHECK_INT(p.rx.hdr_len, 2);
+    CHECK_INT(p.rx.fill, sizeof(unit) - 2);
+
+    /* One unit in flight, one queued behind it. */
+    CHECK_INT(pecs_ble_tx_queue(&p, frame, sizeof(frame)), POPOPX_OK);
+    CHECK_INT(pecs_ble_tx_queue(&p, frame, sizeof(frame)), POPOPX_OK);
+    pecs_ble_tx_pump(&p, 16, tx_notify, &c);
+    CHECK_INT(p.tx.in_flight, 1);
+    CHECK_INT(p.tx.count, 2);
+
+    /* Both provisioning slots full, a CRL reassembly under way. */
+    CHECK_INT(pecs_ble_mailbox_push(&p, PECS_BLE_MSG_AUTH, auth,
+                                    sizeof(auth)),
+              POPOPX_OK);
+    CHECK_INT(pecs_ble_mailbox_push(&p, PECS_BLE_MSG_CRL, crl,
+                                    sizeof(crl)),
+              POPOPX_OK);
+    begin[0] = PECS_BLE_CRL_OP_BEGIN;
+    begin[1] = 9;
+    begin[2] = 0;
+    memset(begin + PECS_BLE_CRL_BEGIN_HDR, 0, PECS_BLE_CRL_BEGIN_LEN);
+    begin[PECS_BLE_CRL_BEGIN_HDR + 0] = PECS_BLE_CRL_LEGACY_MIN & 0xff;
+    CHECK_INT(pecs_ble_crl_write(&p, begin, sizeof(begin), 1000), POPOPX_OK);
+    CHECK_INT(p.frag.active, 1);
+    CHECK_INT(p.mb.count, 2);
+
+    /* The phone last saw its credential applied; that read-back
+     * survives the disconnect on purpose. */
+    pecs_ble_auth_set(&p, PECS_BLE_AUTH_APPLIED, 0);
+    pecs_ble_profile_reset(&p);
+
+    CHECK_INT(p.rx.hdr_len, 0);
+    CHECK_INT(p.rx.need, 0);
+    CHECK_INT(p.rx.fill, 0);
+    CHECK_INT(p.tx.count, 0);
+    CHECK_INT(p.tx.in_flight, 0);
+    CHECK_INT(p.tx.pos, 0);
+    pecs_ble_tx_state_get(&p, &tx_state, &tx_fail);
+    CHECK_INT(tx_state, PECS_BLE_TX_IDLE);
+    CHECK_INT(tx_fail, PECS_BLE_TX_FAIL_DISCONNECTED);
+    CHECK_INT(p.mb.count, 0);
+    CHECK_INT(pecs_ble_mailbox_pop(&p, &m), POPOPX_ERR_EMPTY);
+    CHECK_INT(p.frag.active, 0);
+    CHECK_INT(p.frag.fill, 0);
+    pecs_ble_auth_get(&p, &st, &reason);
+    CHECK_INT(st, PECS_BLE_AUTH_APPLIED);
+    CHECK_INT(reason, 0);
+
+    /* A late completion from the dropped link cannot revive the queue. */
+    pecs_ble_tx_complete(&p);
+    pecs_ble_tx_state_get(&p, &tx_state, &tx_fail);
+    CHECK_INT(tx_fail, PECS_BLE_TX_FAIL_STALE_GENERATION);
+    CHECK_INT(pecs_ble_tx_queue(&p, frame, sizeof(frame)), POPOPX_OK);
+    CHECK_INT(p.tx.count, 1);
+}
+
 int main(void)
 {
     test_rx_reassembly();
@@ -1292,5 +1427,7 @@ int main(void)
     test_stress_tx();
     test_stress_reset_race();
     test_stress_rx_mailbox();
+    test_tx_chunk_clamp();
+    test_reset_clears_link_state();
     return test_report("test_ble_profile");
 }
