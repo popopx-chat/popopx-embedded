@@ -34,7 +34,7 @@
 | Android | `feat/android-parity` @ `23003e3b1`（含 `7287f9702`、`5e41d8ebe`） | 二维码/URI Offer 解码，且 `0004` 特征读取接受固件 URI 并送入 `popopxPecsOfferValidate`；单次 193 字节二进制 PC 凭证写入；与 B/K/E 逐字节一致、并有链接真实 `libpecs.a` 负向测试的 CRL 分片器；带符号 int8 Auth 原因与仅 APPLIED 成功语义；Noise XX 发起方已接入实时设备面板；凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门均由桌面测试覆盖（据 Android 轮报告） | 未发布；分支已推送至 origin，`master` 早于 Round G 修复 | 不发起 rekey；未上板 |
 | iOS | `feat/ios-dev` @ `6d97c67e2`（含 `f4cc670`、`6bd192f7f`） | Offer 解析器接受固件 `popopx://pair?v=1&d=` URI 并校验 121 字节 `0xB8` Offer（`PopopxPECSOffer.swift`；374 个单元测试、0 失败，据 iOS 轮报告，本页未重跑）；单次写入二进制 PC 凭证；`min(mtu-3,512)` 写入窗口下的整条 `'P'` 旧式 CRL 与 B/K/E 分片；带符号 int8 Auth 原因与仅 APPLIED 成功语义；96 个夹具逐字节再生成一致 | 未发布；`master` 仍使用 JSON Grant/CRL 方言，且拒绝固件 URI | 实时 UI 仍走 JSON 控制路径（Noise 会话无生产调用点）；不发起 rekey；未上板 |
 
-逐项证据——命令、结果与逐字段差异——见[跨平台对账报告](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md)。
+逐项证据——命令、结果与逐字段差异——见跨平台对账报告（`docs/reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md`，该轮的在飞产物，尚未提交到本分支）。
 
 ## MTU 矩阵
 
@@ -107,7 +107,7 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 - 互操作向量语料：`tests/interop/mobile-profile-v03/`（42 项检查、0 失败）——生成器对核心现场断言每条期望，校验器在 Release 与 ASan/UBSan 构建下经 `profile_probe` 回放全部向量。
 - 客户端证据（2026-12-07 审计）：Android `feat/android-parity` @ `7287f9702`——桌面测试 1300 个用例、0 失败、0 错误、5 忽略；嵌入式包子集 88 个用例全绿；负向 CRL 测试 56 项检查全部通过（链接真实 `libpecs.a`，普通与 ASan/UBSan 构建）；提交的互操作向量 7 向量 / 91 帧逐字节再生成一致。iOS `feat/ios-dev` @ `6bd192f7f`——96 个夹具全部校验通过并对本 SDK 逐字节再生成一致；Swift 单元套件计数（53 定向 / 346 全量 / 485 mesh）记录在 iOS 仓的审计报告中，本页未重跑。
 - 客户端基线同步（2026-12-08）：iOS `feat/ios-dev` @ `6d97c67e2` 新增固件 Offer URI 解析（源码已验证；374 个单元测试、0 失败据 iOS 轮报告，本页未重跑）；Android `feat/android-parity` @ `23003e3b1` 新增凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门，由桌面测试覆盖（据 Android 轮报告）。两个客户端均无板卡运行；所有硬件行保持不变。
-- 跨平台对账：[MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md) 载有逐项矩阵、证据词汇映射与五项最终状态。
+- 跨平台对账：`docs/reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md`（在飞、尚未提交到本分支）载有逐项矩阵、证据词汇映射与五项最终状态。
 - 结构化账本：`scripts/hardware-matrix.json`，逐字节导出到 `generated/hardware-matrix.json` 并嵌入 `generated/web-manifest.json`；导出闸门在证据路径缺失、层级未知、通道缺项或 CI 步骤名已不存在于 `.github/workflows/ci.yml` 时失败。
 - 账本引用的既往 CI 运行：`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
 - 硬件流程：[硬件联调](hardware-bringup.md) 带领两种设备家族从全新检出走到手机实时链路。

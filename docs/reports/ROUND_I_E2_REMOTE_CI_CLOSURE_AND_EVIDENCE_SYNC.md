@@ -74,7 +74,7 @@ already present; only the corpus verifier was missing and is now added.
 | `ctest --test-dir build-san` | 21/21 targets, 0 failures (ASan/UBSan) |
 | Corpus verifier (Release / ASan+UBSan) | `42 passed, 0 failed` in both trees |
 | `python3 scripts/export_web_manifest.py --check` | OK (quoted check counts remain exactly 42/265/456) |
-| `sh scripts/check-docs.sh` | OK (26 pages per language, headings and links aligned) |
+| `sh scripts/check-docs.sh` | OK — **25 page pairs** in the tracked view; the working tree reports 26 because the untracked offer-contract page pair is present (the tracked-only re-run is the authoritative count) |
 | `python3 scripts/gen_constants.py --check` | OK |
 | Corpus SHA-256 | unchanged (`1e3c4ee1…` / `bee95c61…`) |
 | Workflow YAML | parses cleanly |
@@ -106,3 +106,41 @@ already present; only the corpus verifier was missing and is now added.
   `scripts/hardware-matrix.json` and `generated/*` (hardware levels and
   `hardware_runs` deliberately unchanged), all core/include/examples code,
   and the untracked offer-contract leftovers from earlier rounds.
+
+## G. First pushed run and the docs-parity fix
+
+The first pushed commit (`73a8dca`) triggered run **47984968934**: the
+ESP32-S3 job and both STM32 cross-builds passed, and the host job failed
+at **"Documentation parity (en / zh-Hans)"** — which skips every later
+host step (Release/ASan `ctest`, the new corpus-vector gate, coverage,
+packaging) and the two `needs: host` jobs.
+
+Root cause: both evidence pages linked to
+`../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md`, an
+untracked in-flight artifact of the reconciliation round.
+`scripts/check-docs.sh` resolves links against the working tree, so the
+gate passed locally while a clean checkout cannot contain the target.
+This is the "local leftovers mask the CI view" class: a local green on
+that gate proves only that the link target exists on disk.
+
+Fix (this addendum's commit): the four link sites — two per language —
+now name the report by path in plain text with an in-flight annotation,
+`check-docs.sh` only validates markdown link syntax, and the report
+itself stays an untouched untracked leftover. Going forward the docs,
+manifest-export and generated-constants gates are exercised in a
+tracked-only export (`git archive HEAD`), the same tree CI checks out.
+
+The same masking also moved the page count: the gate prints "26 pages
+per language" in the working tree and "25" in the tracked view, because
+the untracked offer-contract page pair (`offer-contract-v0.3.md` ×2)
+counts as an extra pair on disk. The 26-page figures in the Round I-E1
+report and the reconciliation audit are therefore working-tree counts;
+the tracked tree carries 25 pairs, and the tracked-only re-run after
+this commit is the authoritative count.
+
+Superseded evidence: run 47984968934's green ESP32-S3 and STM32 jobs are
+real results for `73a8dca`, but they are superseded by the follow-up
+run's full-suite pass; the host steps it never reached and the skipped
+`needs: host` jobs are forfeited by that supersession. The final run id
+and job census are recorded in the delivery message and the project
+memory entry.
