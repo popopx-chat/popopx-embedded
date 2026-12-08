@@ -149,6 +149,7 @@
         "evidence": [
           "tests/test_interop.c",
           "tests/test_ble_profile.c",
+          "tests/interop/mobile-profile-v03/README.md",
           "examples/interop/pecs_ble_profile.h",
           "docs/en/interop-evidence.md",
           "docs/zh-Hans/interop-evidence.md"
@@ -162,50 +163,50 @@
           "credential": {
             "level": "host_simulated",
             "note": {
-              "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
-              "zh": "\u5411 0005 \u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC Grant\uff0c\u5728 MTU >= 196 \u65f6\u751f\u6548\u3002"
+              "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196; the Android feature branch writes exactly this single binary form and refuses to fragment it (code-verified).",
+              "zh": "\u5411 0005 \u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC Grant\uff0c\u5728 MTU >= 196 \u65f6\u751f\u6548\uff1bAndroid \u7279\u6027\u5206\u652f\u6309\u6b64\u5355\u6b21\u4e8c\u8fdb\u5236\u5199\u5165\u5e76\u62d2\u7edd\u5206\u7247\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_fragments": {
             "level": "host_simulated",
             "note": {
-              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\u3002"
+              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the Android fragmenter mirrors the exact layout and is exercised by negative tests linked against the real libpecs.a (code-verified).",
+              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\uff1bAndroid \u5206\u7247\u5668\u4e0e\u5e03\u5c40\u9010\u5b57\u8282\u4e00\u81f4\uff0c\u5e76\u6709\u94fe\u63a5\u771f\u5b9e libpecs.a \u7684\u8d1f\u5411\u6d4b\u8bd5\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_legacy": {
             "level": "host_simulated",
             "note": {
-              "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
-              "zh": "\u5411 0006 \u5355\u6b21\u5199\u5165\u5b8c\u6574\u4e8c\u8fdb\u5236 PR CRL\uff0c\u5728 MTU >= 123 \u65f6\u751f\u6548\u3002"
+              "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123; the Android client sends the whole 'P' form when it fits its current write capacity (code-verified).",
+              "zh": "\u5411 0006 \u5355\u6b21\u5199\u5165\u5b8c\u6574\u4e8c\u8fdb\u5236 PR CRL\uff0c\u5728 MTU >= 123 \u65f6\u751f\u6548\uff1bAndroid \u5ba2\u6237\u7aef\u5728\u5f53\u524d\u5199\u5165\u7a97\u53e3\u653e\u5f97\u4e0b\u65f6\u53d1\u9001\u6574\u6761 'P' \u5f62\u6001\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "d2d": {
             "level": "host_simulated",
             "note": {
-              "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
-              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7ecf\u957f\u5ea6\u524d\u7f00\u901a\u77e5\u6d41\u5b8c\u6210\u3002"
+              "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream; the Android client port covers publish but, like every current client, does not start rekeys.",
+              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7ecf\u957f\u5ea6\u524d\u7f00\u901a\u77e5\u6d41\u5b8c\u6210\uff1bAndroid \u5ba2\u6237\u7aef\u79fb\u690d\u8986\u76d6\u53d1\u5e03\uff0c\u4f46\u4e0e\u73b0\u6709\u5168\u90e8\u5ba2\u6237\u7aef\u4e00\u6837\u4e0d\u53d1\u8d77 rekey\u3002"
             }
           },
           "offer": {
             "level": "host_simulated",
             "note": {
-              "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-              "zh": "\u6309\u5ba2\u6237\u7aef\u65b9\u5f0f\u89e3\u7801\u5e76\u6821\u9a8c 121 \u5b57\u8282 0xB8 Offer \u7684\u7b7e\u540d\u3002"
+              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
+              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u6ce8\u610f\uff1aAndroid \u7684\u539f\u59cb\u7279\u5f81\u8bfb\u53d6\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\uff1b\u89c1\u5bf9\u8d26\u62a5\u544a\u3002"
             }
           },
           "receipts": {
             "level": "host_simulated",
             "note": {
-              "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
-              "zh": "Auth \u72b6\u6001\u56de\u8bfb\uff08\u72b6\u6001\u5b57\u8282\u3001\u539f\u56e0\u5b57\u8282\u3001\u6587\u672c\uff09\u62a5\u544a APPLIED \u6216 FAILED\u3002"
+              "en": "Auth status read-back (state byte, sign-extended int8 reason, text) reports APPLIED or FAILED; the Android client treats only APPLIED as success (code-verified).",
+              "zh": "Auth \u72b6\u6001\u56de\u8bfb\uff08\u72b6\u6001\u5b57\u8282\u3001\u7b26\u53f7\u6269\u5c55\u7684 int8 \u539f\u56e0\u3001\u6587\u672c\uff09\u62a5\u544a APPLIED \u6216 FAILED\uff1bAndroid \u5ba2\u6237\u7aef\u4ec5\u628a APPLIED \u89c6\u4e3a\u6210\u529f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "session": {
             "level": "host_simulated",
             "note": {
-              "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
-              "zh": "\u5728 MTU 247/517 \u4e0b\u5b8c\u6210 Noise XX \u4e0e BIND \u8bc1\u660e\uff1bMTU 23 \u65f6\u9996\u4e2a\u5355\u5143\u8d85\u8fc7\u5355\u6b21 ATT \u5199\u5165\u800c\u62d2\u7edd\u8fde\u63a5\u3002"
+              "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused. The Android feature branch wires the initiator into the live device sheet (code-verified, no rekey initiation).",
+              "zh": "\u5728 MTU 247/517 \u4e0b\u5b8c\u6210 Noise XX \u4e0e BIND \u8bc1\u660e\uff1bMTU 23 \u65f6\u9996\u4e2a\u5355\u5143\u8d85\u8fc7\u5355\u6b21 ATT \u5199\u5165\u800c\u62d2\u7edd\u8fde\u63a5\u3002Android \u7279\u6027\u5206\u652f\u5df2\u628a\u53d1\u8d77\u65b9\u63a5\u5165\u5b9e\u65f6\u8bbe\u5907\u9762\u677f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff1b\u4e0d\u652f\u6301\u53d1\u8d77 rekey\uff09\u3002"
             }
           }
         },
@@ -216,6 +217,7 @@
         "evidence": [
           "tests/test_interop.c",
           "tests/test_ble_profile.c",
+          "tests/interop/mobile-profile-v03/README.md",
           "examples/interop/pecs_ble_profile.h",
           "docs/en/interop-evidence.md",
           "docs/zh-Hans/interop-evidence.md"
@@ -229,50 +231,50 @@
           "credential": {
             "level": "host_simulated",
             "note": {
-              "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
-              "zh": "\u5411 0005 \u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC Grant\uff0c\u5728 MTU >= 196 \u65f6\u751f\u6548\u3002"
+              "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196; the Android feature branch writes exactly this single binary form and refuses to fragment it (code-verified).",
+              "zh": "\u5411 0005 \u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC Grant\uff0c\u5728 MTU >= 196 \u65f6\u751f\u6548\uff1bAndroid \u7279\u6027\u5206\u652f\u6309\u6b64\u5355\u6b21\u4e8c\u8fdb\u5236\u5199\u5165\u5e76\u62d2\u7edd\u5206\u7247\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_fragments": {
             "level": "host_simulated",
             "note": {
-              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\u3002"
+              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the Android fragmenter mirrors the exact layout and is exercised by negative tests linked against the real libpecs.a (code-verified).",
+              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\uff1bAndroid \u5206\u7247\u5668\u4e0e\u5e03\u5c40\u9010\u5b57\u8282\u4e00\u81f4\uff0c\u5e76\u6709\u94fe\u63a5\u771f\u5b9e libpecs.a \u7684\u8d1f\u5411\u6d4b\u8bd5\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_legacy": {
             "level": "host_simulated",
             "note": {
-              "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
-              "zh": "\u5411 0006 \u5355\u6b21\u5199\u5165\u5b8c\u6574\u4e8c\u8fdb\u5236 PR CRL\uff0c\u5728 MTU >= 123 \u65f6\u751f\u6548\u3002"
+              "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123; the Android client sends the whole 'P' form when it fits its current write capacity (code-verified).",
+              "zh": "\u5411 0006 \u5355\u6b21\u5199\u5165\u5b8c\u6574\u4e8c\u8fdb\u5236 PR CRL\uff0c\u5728 MTU >= 123 \u65f6\u751f\u6548\uff1bAndroid \u5ba2\u6237\u7aef\u5728\u5f53\u524d\u5199\u5165\u7a97\u53e3\u653e\u5f97\u4e0b\u65f6\u53d1\u9001\u6574\u6761 'P' \u5f62\u6001\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "d2d": {
             "level": "host_simulated",
             "note": {
-              "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
-              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7ecf\u957f\u5ea6\u524d\u7f00\u901a\u77e5\u6d41\u5b8c\u6210\u3002"
+              "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream; the Android client port covers publish but, like every current client, does not start rekeys.",
+              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7ecf\u957f\u5ea6\u524d\u7f00\u901a\u77e5\u6d41\u5b8c\u6210\uff1bAndroid \u5ba2\u6237\u7aef\u79fb\u690d\u8986\u76d6\u53d1\u5e03\uff0c\u4f46\u4e0e\u73b0\u6709\u5168\u90e8\u5ba2\u6237\u7aef\u4e00\u6837\u4e0d\u53d1\u8d77 rekey\u3002"
             }
           },
           "offer": {
             "level": "host_simulated",
             "note": {
-              "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-              "zh": "\u6309\u5ba2\u6237\u7aef\u65b9\u5f0f\u89e3\u7801\u5e76\u6821\u9a8c 121 \u5b57\u8282 0xB8 Offer \u7684\u7b7e\u540d\u3002"
+              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
+              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u6ce8\u610f\uff1aAndroid \u7684\u539f\u59cb\u7279\u5f81\u8bfb\u53d6\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\uff1b\u89c1\u5bf9\u8d26\u62a5\u544a\u3002"
             }
           },
           "receipts": {
             "level": "host_simulated",
             "note": {
-              "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
-              "zh": "Auth \u72b6\u6001\u56de\u8bfb\uff08\u72b6\u6001\u5b57\u8282\u3001\u539f\u56e0\u5b57\u8282\u3001\u6587\u672c\uff09\u62a5\u544a APPLIED \u6216 FAILED\u3002"
+              "en": "Auth status read-back (state byte, sign-extended int8 reason, text) reports APPLIED or FAILED; the Android client treats only APPLIED as success (code-verified).",
+              "zh": "Auth \u72b6\u6001\u56de\u8bfb\uff08\u72b6\u6001\u5b57\u8282\u3001\u7b26\u53f7\u6269\u5c55\u7684 int8 \u539f\u56e0\u3001\u6587\u672c\uff09\u62a5\u544a APPLIED \u6216 FAILED\uff1bAndroid \u5ba2\u6237\u7aef\u4ec5\u628a APPLIED \u89c6\u4e3a\u6210\u529f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "session": {
             "level": "host_simulated",
             "note": {
-              "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
-              "zh": "\u5728 MTU 247/517 \u4e0b\u5b8c\u6210 Noise XX \u4e0e BIND \u8bc1\u660e\uff1bMTU 23 \u65f6\u9996\u4e2a\u5355\u5143\u8d85\u8fc7\u5355\u6b21 ATT \u5199\u5165\u800c\u62d2\u7edd\u8fde\u63a5\u3002"
+              "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused. The Android feature branch wires the initiator into the live device sheet (code-verified, no rekey initiation).",
+              "zh": "\u5728 MTU 247/517 \u4e0b\u5b8c\u6210 Noise XX \u4e0e BIND \u8bc1\u660e\uff1bMTU 23 \u65f6\u9996\u4e2a\u5355\u5143\u8d85\u8fc7\u5355\u6b21 ATT \u5199\u5165\u800c\u62d2\u7edd\u8fde\u63a5\u3002Android \u7279\u6027\u5206\u652f\u5df2\u628a\u53d1\u8d77\u65b9\u63a5\u5165\u5b9e\u65f6\u8bbe\u5907\u9762\u677f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff1b\u4e0d\u652f\u6301\u53d1\u8d77 rekey\uff09\u3002"
             }
           }
         },
@@ -283,6 +285,7 @@
         "evidence": [
           "tests/test_interop.c",
           "tests/test_ble_profile.c",
+          "tests/interop/mobile-profile-v03/README.md",
           "examples/interop/pecs_ble_profile.h",
           "docs/en/interop-evidence.md",
           "docs/zh-Hans/interop-evidence.md"
@@ -296,50 +299,50 @@
           "credential": {
             "level": "hardware_pending",
             "note": {
-              "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
-              "zh": "\u5f53\u524d\u56fa\u4ef6\u62d2\u7edd 14 \u952e JSON Grant\uff08\u89e3\u7801\u5931\u8d25\uff0c\u72b6\u6001 FAILED\uff09\uff1biOS \u5e94\u7528\u9700\u6539\u4e3a\u53d1\u9001\u4e8c\u8fdb\u5236 PC \u51ed\u8bc1\u3002"
+              "en": "The released iOS client writes the 14-key JSON grant, which the firmware rejects (decode fails, status FAILED); the feature branch sends the 193-byte binary PC credential in one write (code-verified), with no hardware run yet.",
+              "zh": "\u5df2\u53d1\u5e03 iOS \u5ba2\u6237\u7aef\u5199 14 \u952e JSON Grant\uff0c\u88ab\u56fa\u4ef6\u62d2\u7edd\uff08\u89e3\u7801\u5931\u8d25\uff0c\u72b6\u6001 FAILED\uff09\uff1b\u7279\u6027\u5206\u652f\u6539\u4e3a\u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC \u51ed\u8bc1\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "crl_fragments": {
             "level": "host_simulated",
             "note": {
-              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\u3002"
+              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the feature branch mirrors the exact layout and its 52 B/K/E fixture sequences regenerate byte-identically against this SDK (code-verified).",
+              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\uff1b\u7279\u6027\u5206\u652f\u4e0e\u5e03\u5c40\u9010\u5b57\u8282\u4e00\u81f4\uff0c\u5176 52 \u6761 B/K/E \u5939\u5177\u5e8f\u5217\u5bf9\u672c SDK \u9010\u5b57\u8282\u518d\u751f\u6210\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_legacy": {
             "level": "hardware_pending",
             "note": {
-              "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
-              "zh": "iOS \u5ba2\u6237\u7aef\u7684 JSON CRL \u88ab 0006 \u7684\u4e8c\u8fdb\u5236\u8def\u5f84\u62d2\u7edd\uff1b\u4e8c\u8fdb\u5236 CRL \u7ecf\u76ee\u6807\u65b9\u8a00\u53ef\u4ee5\u751f\u6548\u3002"
+              "en": "The released iOS client's JSON CRL is rejected by the binary 0006 path; the feature branch sends the whole 'P' form when it fits its min(mtu-3,512) window (code-verified), with no hardware run yet.",
+              "zh": "\u5df2\u53d1\u5e03 iOS \u5ba2\u6237\u7aef\u7684 JSON CRL \u88ab 0006 \u7684\u4e8c\u8fdb\u5236\u8def\u5f84\u62d2\u7edd\uff1b\u7279\u6027\u5206\u652f\u5728\u5f53\u524d min(mtu-3,512) \u7a97\u53e3\u653e\u5f97\u4e0b\u65f6\u53d1\u9001\u6574\u6761 'P' \u5f62\u6001\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "d2d": {
             "level": "host_simulated",
             "note": {
-              "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
-              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7531\u76ee\u6807\u65b9\u8a00\u9a8c\u8bc1\uff0c\u5e76\u975e\u7531\u5df2\u53d1\u5e03\u7684 iOS \u5e94\u7528\u9a8c\u8bc1\u3002"
+              "en": "Encrypted publish and rekey round-trips proven with the target dialect; the iOS UI does not drive a D2D session and no client starts rekeys.",
+              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7531\u76ee\u6807\u65b9\u8a00\u9a8c\u8bc1\uff1biOS UI \u4e0d\u9a71\u52a8 D2D \u4f1a\u8bdd\uff0c\u4e14\u6ca1\u6709\u5ba2\u6237\u7aef\u53d1\u8d77 rekey\u3002"
             }
           },
           "offer": {
-            "level": "host_simulated",
+            "level": "hardware_pending",
             "note": {
-              "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-              "zh": "\u6309\u5ba2\u6237\u7aef\u65b9\u5f0f\u89e3\u7801\u5e76\u6821\u9a8c 121 \u5b57\u8282 0xB8 Offer \u7684\u7b7e\u540d\u3002"
+              "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
+              "zh": "\u88ab\u5ba2\u6237\u7aef\u65b9\u8a00\u5dee\u8ddd\u963b\u585e\uff1a\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u800c iOS Offer \u89e3\u6790\u5668\uff08\u7279\u6027\u5206\u652f 6bd192f7f\uff09\u53ea\u63a5\u53d7\u81ea\u5bb6\u7684 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u4e8c\u8fdb\u5236 0xB8 Offer \u4ec5\u5728\u4e3b\u673a\u4fa7\u9a8c\u8bc1\u3002"
             }
           },
           "receipts": {
             "level": "hardware_pending",
             "note": {
-              "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
-              "zh": "\u56fa\u4ef6\u4e0d\u53d1\u9001 JSON \u56de\u6267\uff1b\u53ea\u63d0\u4f9b\u4e8c\u8fdb\u5236 Auth \u72b6\u6001\u56de\u8bfb\u3002"
+              "en": "The firmware emits no JSON receipts (the released client expects them); the feature branch reads the binary Auth status with a signed int8 reason and treats only APPLIED as success (code-verified), with no hardware run yet.",
+              "zh": "\u56fa\u4ef6\u4e0d\u53d1\u9001 JSON \u56de\u6267\uff08\u5df2\u53d1\u5e03\u5ba2\u6237\u7aef\u5374\u671f\u5f85\u56de\u6267\uff09\uff1b\u7279\u6027\u5206\u652f\u6309\u4e8c\u8fdb\u5236 Auth \u72b6\u6001\u56de\u8bfb\u5e76\u4ee5\u5e26\u7b26\u53f7 int8 \u89e3\u91ca\u539f\u56e0\u3001\u4ec5\u628a APPLIED \u89c6\u4e3a\u6210\u529f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "session": {
             "level": "host_simulated",
             "note": {
-              "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
-              "zh": "\u4ee5\u76ee\u6807\u534f\u8bae\u65b9\u8a00\u9a8c\u8bc1\uff1b\u5df2\u53d1\u5e03\u7684 iOS \u5ba2\u6237\u7aef\u5c1a\u65e0 Noise \u4f1a\u8bdd\u3002"
+              "en": "Proven with the target profile dialect; the released iOS client has no Noise session, and the feature branch's implementation is code-verified with no production call site (the live UI still uses the JSON control path).",
+              "zh": "\u4ee5\u76ee\u6807\u534f\u8bae\u65b9\u8a00\u9a8c\u8bc1\uff1b\u5df2\u53d1\u5e03\u7684 iOS \u5ba2\u6237\u7aef\u6ca1\u6709 Noise \u4f1a\u8bdd\uff0c\u7279\u6027\u5206\u652f\u7684\u5b9e\u73b0\u4e3a\u4ee3\u7801\u5df2\u9a8c\u8bc1\u4f46\u65e0\u751f\u4ea7\u8c03\u7528\u70b9\uff08\u5b9e\u65f6 UI \u4ecd\u8d70 JSON \u63a7\u5236\u8def\u5f84\uff09\u3002"
             }
           }
         },
@@ -350,6 +353,7 @@
         "evidence": [
           "tests/test_interop.c",
           "tests/test_ble_profile.c",
+          "tests/interop/mobile-profile-v03/README.md",
           "examples/interop/pecs_ble_profile.h",
           "docs/en/interop-evidence.md",
           "docs/zh-Hans/interop-evidence.md"
@@ -363,50 +367,50 @@
           "credential": {
             "level": "hardware_pending",
             "note": {
-              "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
-              "zh": "\u5f53\u524d\u56fa\u4ef6\u62d2\u7edd 14 \u952e JSON Grant\uff08\u89e3\u7801\u5931\u8d25\uff0c\u72b6\u6001 FAILED\uff09\uff1biOS \u5e94\u7528\u9700\u6539\u4e3a\u53d1\u9001\u4e8c\u8fdb\u5236 PC \u51ed\u8bc1\u3002"
+              "en": "The released iOS client writes the 14-key JSON grant, which the firmware rejects (decode fails, status FAILED); the feature branch sends the 193-byte binary PC credential in one write (code-verified), with no hardware run yet.",
+              "zh": "\u5df2\u53d1\u5e03 iOS \u5ba2\u6237\u7aef\u5199 14 \u952e JSON Grant\uff0c\u88ab\u56fa\u4ef6\u62d2\u7edd\uff08\u89e3\u7801\u5931\u8d25\uff0c\u72b6\u6001 FAILED\uff09\uff1b\u7279\u6027\u5206\u652f\u6539\u4e3a\u5355\u6b21\u5199\u5165 193 \u5b57\u8282\u4e8c\u8fdb\u5236 PC \u51ed\u8bc1\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "crl_fragments": {
             "level": "host_simulated",
             "note": {
-              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\u3002"
+              "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the feature branch mirrors the exact layout and its 52 B/K/E fixture sequences regenerate byte-identically against this SDK (code-verified).",
+              "zh": "v0.3 BEGIN/CHUNK/COMPLETE \u76ee\u6807\u65b9\u8a00\u5e76\u5e26 SHA-256 \u6458\u8981\uff0c\u4efb\u610f MTU \u4e0b\u751f\u6548\uff1b\u7279\u6027\u5206\u652f\u4e0e\u5e03\u5c40\u9010\u5b57\u8282\u4e00\u81f4\uff0c\u5176 52 \u6761 B/K/E \u5939\u5177\u5e8f\u5217\u5bf9\u672c SDK \u9010\u5b57\u8282\u518d\u751f\u6210\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002"
             }
           },
           "crl_legacy": {
             "level": "hardware_pending",
             "note": {
-              "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
-              "zh": "iOS \u5ba2\u6237\u7aef\u7684 JSON CRL \u88ab 0006 \u7684\u4e8c\u8fdb\u5236\u8def\u5f84\u62d2\u7edd\uff1b\u4e8c\u8fdb\u5236 CRL \u7ecf\u76ee\u6807\u65b9\u8a00\u53ef\u4ee5\u751f\u6548\u3002"
+              "en": "The released iOS client's JSON CRL is rejected by the binary 0006 path; the feature branch sends the whole 'P' form when it fits its min(mtu-3,512) window (code-verified), with no hardware run yet.",
+              "zh": "\u5df2\u53d1\u5e03 iOS \u5ba2\u6237\u7aef\u7684 JSON CRL \u88ab 0006 \u7684\u4e8c\u8fdb\u5236\u8def\u5f84\u62d2\u7edd\uff1b\u7279\u6027\u5206\u652f\u5728\u5f53\u524d min(mtu-3,512) \u7a97\u53e3\u653e\u5f97\u4e0b\u65f6\u53d1\u9001\u6574\u6761 'P' \u5f62\u6001\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "d2d": {
             "level": "host_simulated",
             "note": {
-              "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
-              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7531\u76ee\u6807\u65b9\u8a00\u9a8c\u8bc1\uff0c\u5e76\u975e\u7531\u5df2\u53d1\u5e03\u7684 iOS \u5e94\u7528\u9a8c\u8bc1\u3002"
+              "en": "Encrypted publish and rekey round-trips proven with the target dialect; the iOS UI does not drive a D2D session and no client starts rekeys.",
+              "zh": "\u52a0\u5bc6\u53d1\u5e03\u4e0e rekey \u5f80\u8fd4\u7531\u76ee\u6807\u65b9\u8a00\u9a8c\u8bc1\uff1biOS UI \u4e0d\u9a71\u52a8 D2D \u4f1a\u8bdd\uff0c\u4e14\u6ca1\u6709\u5ba2\u6237\u7aef\u53d1\u8d77 rekey\u3002"
             }
           },
           "offer": {
-            "level": "host_simulated",
+            "level": "hardware_pending",
             "note": {
-              "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-              "zh": "\u6309\u5ba2\u6237\u7aef\u65b9\u5f0f\u89e3\u7801\u5e76\u6821\u9a8c 121 \u5b57\u8282 0xB8 Offer \u7684\u7b7e\u540d\u3002"
+              "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
+              "zh": "\u88ab\u5ba2\u6237\u7aef\u65b9\u8a00\u5dee\u8ddd\u963b\u585e\uff1a\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u800c iOS Offer \u89e3\u6790\u5668\uff08\u7279\u6027\u5206\u652f 6bd192f7f\uff09\u53ea\u63a5\u53d7\u81ea\u5bb6\u7684 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u4e8c\u8fdb\u5236 0xB8 Offer \u4ec5\u5728\u4e3b\u673a\u4fa7\u9a8c\u8bc1\u3002"
             }
           },
           "receipts": {
             "level": "hardware_pending",
             "note": {
-              "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
-              "zh": "\u56fa\u4ef6\u4e0d\u53d1\u9001 JSON \u56de\u6267\uff1b\u53ea\u63d0\u4f9b\u4e8c\u8fdb\u5236 Auth \u72b6\u6001\u56de\u8bfb\u3002"
+              "en": "The firmware emits no JSON receipts (the released client expects them); the feature branch reads the binary Auth status with a signed int8 reason and treats only APPLIED as success (code-verified), with no hardware run yet.",
+              "zh": "\u56fa\u4ef6\u4e0d\u53d1\u9001 JSON \u56de\u6267\uff08\u5df2\u53d1\u5e03\u5ba2\u6237\u7aef\u5374\u671f\u5f85\u56de\u6267\uff09\uff1b\u7279\u6027\u5206\u652f\u6309\u4e8c\u8fdb\u5236 Auth \u72b6\u6001\u56de\u8bfb\u5e76\u4ee5\u5e26\u7b26\u53f7 int8 \u89e3\u91ca\u539f\u56e0\u3001\u4ec5\u628a APPLIED \u89c6\u4e3a\u6210\u529f\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff0c\u5c1a\u672a\u4e0a\u786c\u4ef6\u3002"
             }
           },
           "session": {
             "level": "host_simulated",
             "note": {
-              "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
-              "zh": "\u4ee5\u76ee\u6807\u534f\u8bae\u65b9\u8a00\u9a8c\u8bc1\uff1b\u5df2\u53d1\u5e03\u7684 iOS \u5ba2\u6237\u7aef\u5c1a\u65e0 Noise \u4f1a\u8bdd\u3002"
+              "en": "Proven with the target profile dialect; the released iOS client has no Noise session, and the feature branch's implementation is code-verified with no production call site (the live UI still uses the JSON control path).",
+              "zh": "\u4ee5\u76ee\u6807\u534f\u8bae\u65b9\u8a00\u9a8c\u8bc1\uff1b\u5df2\u53d1\u5e03\u7684 iOS \u5ba2\u6237\u7aef\u6ca1\u6709 Noise \u4f1a\u8bdd\uff0c\u7279\u6027\u5206\u652f\u7684\u5b9e\u73b0\u4e3a\u4ee3\u7801\u5df2\u9a8c\u8bc1\u4f46\u65e0\u751f\u4ea7\u8c03\u7528\u70b9\uff08\u5b9e\u65f6 UI \u4ecd\u8d70 JSON \u63a7\u5236\u8def\u5f84\uff09\u3002"
             }
           }
         },
@@ -415,6 +419,14 @@
     ],
     "evidence": {
       "ci_runs": [
+        {
+          "commit": "d3d5c78",
+          "id": 47814835219,
+          "proves": {
+            "en": "Six-architecture CI at this ledger's own commit: six jobs green with zero failed or skipped steps, including both Mobile profile compile proofs and the STM32 interop compile proof.",
+            "zh": "\u672c\u8d26\u672c\u81ea\u8eab\u63d0\u4ea4\u4e0a\u7684\u516d\u5927\u67b6\u6784 CI\uff1a\u516d\u4e2a\u4f5c\u4e1a\u5168\u7eff\u3001\u96f6\u5931\u8d25/\u8df3\u8fc7\u6b65\u9aa4\uff0c\u542b\u4e24\u9879 Mobile profile \u7f16\u8bd1\u8bc1\u660e\u4e0e STM32 \u4e92\u64cd\u4f5c\u7f16\u8bd1\u8bc1\u660e\u3002"
+          }
+        },
         {
           "commit": "efa2aa9",
           "id": 47808177683,
@@ -453,6 +465,12 @@
           "failures": 0,
           "suite": "test_ble_profile",
           "where": "host ctest, Release and ASan/UBSan (shared bridge core incl. chunk clamp and reset state)"
+        },
+        {
+          "checks": 42,
+          "failures": 0,
+          "suite": "tests/interop/mobile-profile-v03",
+          "where": "host: verify-profile-vectors.sh replays all 42 vectors through profile_probe in Release and ASan/UBSan (credential URI, 0005 Auth, 0006 CRL legacy+fragments, MTU 512 clamp)"
         }
       ]
     },
