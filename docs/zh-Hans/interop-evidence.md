@@ -2,7 +2,7 @@
 
 本页记录四种手机/板卡互操作组合——**ESP32-S3 ↔ Android**、**nRF52840 ↔ Android**、**ESP32-S3 ↔ iOS** 与 **nRF52840 ↔ iOS**——各自已被证明到哪一层级、还有哪些未闭环。协议行为的规范定义仍在 [Mobile Profile](mobile-profile.md)；本页是证据账本。其机器可读副本为 `scripts/hardware-matrix.json`，由 `scripts/export_web_manifest.py` 导出到 `generated/hardware-matrix.json` 并嵌入 `generated/web-manifest.json`，因此官网无法引用账本中不存在的事实。
 
-> **状态说明（诚实）：** 四种组合目前都只有主机侧证明（`host_simulated`）。尚无任何组合在真实硬件上运行：SSOT 中的 `evidence.hardware_runs` 是空列表，每块板卡都是 `compile_verified` 加一行 `on_device: hardware_pending`，补齐这一缺口的流程见 [硬件联调](hardware-bringup.md)。两个客户端现已在未发布的特性分支上携带 v0.3 实现——Android `7287f9702` 与 iOS `6bd192f7f`——见[客户端实现状态](#客户端实现状态)；已发布构建仍然滞后。两个客户端侧缺口阻塞真实的 iOS 运行：已发布 iOS 应用仍写 JSON 凭证与 JSON CRL（断言的是**拒绝**，绝不伪装成通过）；iOS Offer 解析器期待自家 `device-pair` 查询参数形态而非固件的 `popopx://pair?v=1&d=` URI，因此两条 iOS Offer 通道均为 `hardware_pending`。
+> **状态说明（诚实）：** 四种组合目前都只有主机侧证明（`host_simulated`）。尚无任何组合在真实硬件上运行：SSOT 中的 `evidence.hardware_runs` 是空列表，每块板卡都是 `compile_verified` 加一行 `on_device: hardware_pending`，补齐这一缺口的流程见 [硬件联调](hardware-bringup.md)。两个客户端现已在未发布的特性分支上携带 v0.3 实现——Android `23003e3b1` 与 iOS `6d97c67e2`——见[客户端实现状态](#客户端实现状态)；已发布构建仍然滞后，拒绝通道断言的正是已发布构建的行为。仍有一个客户端侧缺口阻塞真实的 iOS 运行：已发布 iOS 应用仍写 JSON 凭证与 JSON CRL（断言的是**拒绝**，绝不伪装成通过）。Offer 方言缺口已在两个特性分支上闭合——iOS `6d97c67e2` 接受固件 `popopx://pair?v=1&d=` URI 及其内嵌 121 字节 Offer，Android `23003e3b1` 将 `0004` 特征值按该 URI 文本读取——但在板卡运行出现之前，两条 iOS Offer 通道仍为 `hardware_pending`。
 
 ## 验证层级
 
@@ -23,7 +23,7 @@
 | ESP32-S3 ↔ iOS | `hardware_pending` | `host_simulated` | `host_simulated` | `hardware_pending` | `hardware_pending` | `host_simulated` | `hardware_pending` |
 | nRF52840 ↔ iOS | `hardware_pending` | `host_simulated` | `host_simulated` | `hardware_pending` | `hardware_pending` | `host_simulated` | `hardware_pending` |
 
-两种设备家族运行完全相同的 profile 核心；组合之间的差异只在手机方言。iOS 的会话与 D2D 行由**目标协议方言**（二进制凭证、标准 Noise 会话）证明，因为已发布的客户端都还没有驱动 Noise 会话——本表记录的是固件接受什么，客户端侧工作列在「已知缺口」。Offer 通道按固件 `popopx://pair?v=1&d=` URI 内 121 字节魔数 `0xB8` Offer 的方式解码并校验自签名。Android 经由其二维码/URI 解析器消费该方言（代码已验证），但其 0004 原始特征读取期待裸 121 字节值、对 URI 文本会失败——这一客户端缺陷记录在对账报告中；iOS Offer 解析器直接拒绝该 URI 形态，因此 iOS 的 Offer 单元格是 `hardware_pending`。
+两种设备家族运行完全相同的 profile 核心；组合之间的差异只在手机方言。iOS 的会话与 D2D 行由**目标协议方言**（二进制凭证、标准 Noise 会话）证明，因为已发布的客户端都还没有驱动 Noise 会话——本表记录的是固件接受什么，客户端侧工作列在「已知缺口」。Offer 通道按固件 `popopx://pair?v=1&d=` URI 内 121 字节魔数 `0xB8` Offer 的方式解码并校验自签名。Android 特性分支 `23003e3b1` 经由其二维码/URI 解析器与 `0004` 特征读取共同消费该方言——特征值现按 URI 文本处理并送入 `popopxPecsOfferValidate`（代码已验证）；iOS `6d97c67e2` 接受同一 URI 形态（源码已验证，见 `PopopxPECSOffer.swift`）。iOS 的 Offer 单元格仍为 `hardware_pending`，因为尚无板卡运行，且已发布构建仍拒绝或根本走不到这些通道。
 
 ## 客户端实现状态
 
@@ -31,8 +31,8 @@
 
 | 客户端 | 分支与提交 | 针对本 SDK 的代码验证 | 发布状态 | 未闭环项 |
 |--------|-----------|------------------------|----------|----------|
-| Android | `feat/android-parity` @ `7287f9702`（父提交 `c0898df47`） | 二维码/URI Offer 解码；单次 193 字节二进制 PC 凭证写入；与 B/K/E 逐字节一致、并有链接真实 `libpecs.a` 负向测试的 CRL 分片器；带符号 int8 Auth 原因与仅 APPLIED 成功语义；Noise XX 发起方已接入实时设备面板 | 未发布；分支已推送至 origin，`master` 早于 Round G 修复 | 不发起 rekey；0004 原始读取期待裸 121 字节 Offer 而固件下发 URI 文本（二维码路径不受影响）；未上板 |
-| iOS | `feat/ios-dev` @ `6bd192f7f`（含 `6c506ac07`、`b909fe37d`） | 单次写入二进制 PC 凭证；`min(mtu-3,512)` 写入窗口下的整条 `'P'` 旧式 CRL 与 B/K/E 分片；带符号 int8 Auth 原因与仅 APPLIED 成功语义；96 个夹具逐字节再生成一致 | 未发布；`master` 仍使用 JSON Grant/CRL 方言 | 实时 UI 仍走 JSON 控制路径（Noise 会话无生产调用点）；Offer 解析器拒绝固件 URI；不发起 rekey；未上板 |
+| Android | `feat/android-parity` @ `23003e3b1`（含 `7287f9702`、`5e41d8ebe`） | 二维码/URI Offer 解码，且 `0004` 特征读取接受固件 URI 并送入 `popopxPecsOfferValidate`；单次 193 字节二进制 PC 凭证写入；与 B/K/E 逐字节一致、并有链接真实 `libpecs.a` 负向测试的 CRL 分片器；带符号 int8 Auth 原因与仅 APPLIED 成功语义；Noise XX 发起方已接入实时设备面板；凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门均由桌面测试覆盖（据 Android 轮报告） | 未发布；分支已推送至 origin，`master` 早于 Round G 修复 | 不发起 rekey；未上板 |
+| iOS | `feat/ios-dev` @ `6d97c67e2`（含 `f4cc670`、`6bd192f7f`） | Offer 解析器接受固件 `popopx://pair?v=1&d=` URI 并校验 121 字节 `0xB8` Offer（`PopopxPECSOffer.swift`；374 个单元测试、0 失败，据 iOS 轮报告，本页未重跑）；单次写入二进制 PC 凭证；`min(mtu-3,512)` 写入窗口下的整条 `'P'` 旧式 CRL 与 B/K/E 分片；带符号 int8 Auth 原因与仅 APPLIED 成功语义；96 个夹具逐字节再生成一致 | 未发布；`master` 仍使用 JSON Grant/CRL 方言，且拒绝固件 URI | 实时 UI 仍走 JSON 控制路径（Noise 会话无生产调用点）；不发起 rekey；未上板 |
 
 逐项证据——命令、结果与逐字段差异——见[跨平台对账报告](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md)。
 
@@ -92,8 +92,8 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 ## 已知缺口
 
 - **当前固件拒绝已发布 iOS 的配网。** 已发布应用的 JSON Grant 与 JSON CRL 无法通过二进制解码器；Auth 状态报告 `FAILED` 且不应用任何内容。特性分支 `6bd192f7f` 改发二进制形态；在该构建发布并上板之前，通道保持 `hardware_pending`。
-- **iOS Offer 解析器拒绝固件 URI。** 固件下发 `popopx://pair?v=1&d=`（内含 121 字节 `0xB8` Offer），但 iOS 解析器只接受应用自家的 `pk`/`n` 查询参数形态，读取以 `offerInvalid` 失败，因此 iOS 的 Offer 通道为 `hardware_pending`（客户端方言差距）。
-- **Android 0004 原始读取期待裸 Offer。** 固件特征携带的是 URI 文本，而 Android 的特征读取要求恰好 121 字节、否则抛错。Android 的二维码/URI 解析器能正确解码固件形态，修复方式即让特征读取走同一解析器。
+- **已发布 iOS 构建拒绝固件 URI。** 固件下发 `popopx://pair?v=1&d=`（内含 121 字节 `0xB8` Offer）；已发布应用的解析器只接受自家 `pk`/`n` 查询参数形态并以 `offerInvalid` 失败。特性分支 `6d97c67e2` 现已接受固件形态并校验内嵌 Offer（源码已验证），但没有板卡运行，iOS 的 Offer 通道仍为 `hardware_pending`。
+- **已发布 Android 构建在 `0004` 上期待裸 Offer。** 特征携带的是 URI 文本，已发布读取要求恰好 121 字节。特性分支 `23003e3b1` 将特征值按 URI 处理并经 `popopxPecsOfferValidate` 校验内嵌 Offer（代码已验证）；在板卡运行之前该通道仍属主机侧证据。
 - **iOS 实时 UI 不驱动 D2D 会话。** 特性分支的 Noise 实现没有生产调用点；UI 仍走 JSON 控制路径。会话与 D2D 通道由目标方言证明。
 - **没有客户端发起 v1.2 rekey。** 角色锁定 rekey 已在核心中实现并测试（`popopx_session_rekey_*`）；设备只应答、从不发起，而现有两个客户端都不发起。
 - **MTU 23 的手机用已发布客户端无法建立会话。** 首个握手指令装不进 ATT 写入窗口；套件断言这一拒绝。
@@ -106,6 +106,7 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 - 主机套件：`tests/test_interop.c`（456 项检查、0 失败）与 `tests/test_ble_profile.c`（265 项检查、0 失败），在 Release 与 ASan/UBSan 的 `ctest --output-on-failure` 运行中均通过。
 - 互操作向量语料：`tests/interop/mobile-profile-v03/`（42 项检查、0 失败）——生成器对核心现场断言每条期望，校验器在 Release 与 ASan/UBSan 构建下经 `profile_probe` 回放全部向量。
 - 客户端证据（2026-12-07 审计）：Android `feat/android-parity` @ `7287f9702`——桌面测试 1300 个用例、0 失败、0 错误、5 忽略；嵌入式包子集 88 个用例全绿；负向 CRL 测试 56 项检查全部通过（链接真实 `libpecs.a`，普通与 ASan/UBSan 构建）；提交的互操作向量 7 向量 / 91 帧逐字节再生成一致。iOS `feat/ios-dev` @ `6bd192f7f`——96 个夹具全部校验通过并对本 SDK 逐字节再生成一致；Swift 单元套件计数（53 定向 / 346 全量 / 485 mesh）记录在 iOS 仓的审计报告中，本页未重跑。
+- 客户端基线同步（2026-12-08）：iOS `feat/ios-dev` @ `6d97c67e2` 新增固件 Offer URI 解析（源码已验证；374 个单元测试、0 失败据 iOS 轮报告，本页未重跑）；Android `feat/android-parity` @ `23003e3b1` 新增凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门，由桌面测试覆盖（据 Android 轮报告）。两个客户端均无板卡运行；所有硬件行保持不变。
 - 跨平台对账：[MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md) 载有逐项矩阵、证据词汇映射与五项最终状态。
 - 结构化账本：`scripts/hardware-matrix.json`，逐字节导出到 `generated/hardware-matrix.json` 并嵌入 `generated/web-manifest.json`；导出闸门在证据路径缺失、层级未知、通道缺项或 CI 步骤名已不存在于 `.github/workflows/ci.yml` 时失败。
 - 账本引用的既往 CI 运行：`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
