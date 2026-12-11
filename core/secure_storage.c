@@ -81,6 +81,11 @@ int popopx_signer_sign_checked(const popopx_signer *signer, const void *msg,
     rc = signer->pubkey(signer->ctx, pub);
     if (rc != POPOPX_OK)
         return rc;
+    /* Strategy 2: never emit a signature attributed to an ineligible
+     * identity (identity point, small-order or mixed-torsion key). */
+    if (popopx_ed25519_public_key_eligible(pub, PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     rc = signer->sign(signer->ctx, msg, len, sig);
     if (rc != POPOPX_OK)
         return rc;

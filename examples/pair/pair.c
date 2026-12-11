@@ -482,6 +482,8 @@ static int cmd_selftest(void)
         memset(&cred, 0, sizeof(cred));
         cred.capabilities = PECS_CAP_MESSAGE;
         cred.not_after = 0;
+        /* Subject is a device identity and must pass eligibility. */
+        memcpy(cred.subject, subject.pub, sizeof(cred.subject));
         ST_CHECK(popopx_credential_issue(&issuer, &cred, out, sizeof(out),
                                          &out_len) == POPOPX_OK);
         ST_CHECK(b64url_encode(token, sizeof(token), out, out_len) != 0);

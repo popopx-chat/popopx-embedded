@@ -194,6 +194,7 @@ if(PECS_BUILD_TESTS)
         test_entropy
         test_ble_profile
         test_interop
+        test_identity_eligibility
         test_fuzz
     )
     foreach(suite ${PECS_TEST_SUITES})
@@ -204,6 +205,8 @@ if(PECS_BUILD_TESTS)
         target_compile_options(${suite} PRIVATE ${PECS_WARNINGS})
         add_test(NAME ${suite} COMMAND ${suite})
     endforeach()
+    target_compile_definitions(test_identity_eligibility PRIVATE
+        PECS_IDENTITY_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/interop/ed25519-identity-eligibility/vectors.tsv")
     target_include_directories(test_ble_profile PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/examples/interop)
     target_include_directories(test_interop PRIVATE

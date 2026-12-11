@@ -191,7 +191,11 @@ int popopx_ota_finish(popopx_ota_verifier *v)
     if (popopx_ct_compare(digest, v->header.image_sha256,
                           sizeof(v->header.image_sha256))) {
         ota_signed_message(msg, &v->header);
-        if (popopx_ed25519_verify(v->header.publisher_pub, msg, sizeof(msg),
+        /* Strategy 2: the publisher is a device identity. */
+        if (popopx_ed25519_public_key_eligible(v->header.publisher_pub,
+                                               PECS_ED25519_PUB_LEN,
+                                               NULL) == POPOPX_OK &&
+            popopx_ed25519_verify(v->header.publisher_pub, msg, sizeof(msg),
                                   v->header.signature) == POPOPX_OK) {
             rc = POPOPX_OK;
             if (v->progress)

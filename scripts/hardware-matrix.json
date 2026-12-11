@@ -25,56 +25,57 @@
         "offer": {
           "level": "host_simulated",
           "note": {
-            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
+            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理（代码已验证）。注意：Android 的原始特征读取期待裸 121 字节值，对该 URI 文本会失败；见对账报告。"
           }
         },
         "session": {
           "level": "host_simulated",
           "note": {
-            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
-            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。"
+            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused. The Android feature branch wires the initiator into the live device sheet (code-verified, no rekey initiation).",
+            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。Android 特性分支已把发起方接入实时设备面板（代码已验证；不支持发起 rekey）。"
           }
         },
         "d2d": {
           "level": "host_simulated",
           "note": {
-            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
-            "zh": "加密发布与 rekey 往返经长度前缀通知流完成。"
+            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream; the Android client port covers publish but, like every current client, does not start rekeys.",
+            "zh": "加密发布与 rekey 往返经长度前缀通知流完成；Android 客户端移植覆盖发布，但与现有全部客户端一样不发起 rekey。"
           }
         },
         "credential": {
           "level": "host_simulated",
           "note": {
-            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
-            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效。"
+            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196; the Android feature branch writes exactly this single binary form and refuses to fragment it (code-verified).",
+            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效；Android 特性分支按此单次二进制写入并拒绝分片（代码已验证）。"
           }
         },
         "crl_legacy": {
           "level": "host_simulated",
           "note": {
-            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
-            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效。"
+            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123; the Android client sends the whole 'P' form when it fits its current write capacity (code-verified).",
+            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效；Android 客户端在当前写入窗口放得下时发送整条 'P' 形态（代码已验证）。"
           }
         },
         "crl_fragments": {
           "level": "host_simulated",
           "note": {
-            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the Android fragmenter mirrors the exact layout and is exercised by negative tests linked against the real libpecs.a (code-verified).",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效；Android 分片器与布局逐字节一致，并有链接真实 libpecs.a 的负向测试（代码已验证）。"
           }
         },
         "receipts": {
           "level": "host_simulated",
           "note": {
-            "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
-            "zh": "Auth 状态回读（状态字节、原因字节、文本）报告 APPLIED 或 FAILED。"
+            "en": "Auth status read-back (state byte, sign-extended int8 reason, text) reports APPLIED or FAILED; the Android client treats only APPLIED as success (code-verified).",
+            "zh": "Auth 状态回读（状态字节、符号扩展的 int8 原因、文本）报告 APPLIED 或 FAILED；Android 客户端仅把 APPLIED 视为成功（代码已验证）。"
           }
         }
       },
       "evidence": [
         "tests/test_interop.c",
         "tests/test_ble_profile.c",
+        "tests/interop/mobile-profile-v03/README.md",
         "examples/interop/pecs_ble_profile.h",
         "docs/en/interop-evidence.md",
         "docs/zh-Hans/interop-evidence.md"
@@ -89,56 +90,57 @@
         "offer": {
           "level": "host_simulated",
           "note": {
-            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
+            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理（代码已验证）。注意：Android 的原始特征读取期待裸 121 字节值，对该 URI 文本会失败；见对账报告。"
           }
         },
         "session": {
           "level": "host_simulated",
           "note": {
-            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused.",
-            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。"
+            "en": "Noise XX plus the BIND proof at MTU 247 and 517; at MTU 23 the first unit exceeds one ATT write and the connect is refused. The Android feature branch wires the initiator into the live device sheet (code-verified, no rekey initiation).",
+            "zh": "在 MTU 247/517 下完成 Noise XX 与 BIND 证明；MTU 23 时首个单元超过单次 ATT 写入而拒绝连接。Android 特性分支已把发起方接入实时设备面板（代码已验证；不支持发起 rekey）。"
           }
         },
         "d2d": {
           "level": "host_simulated",
           "note": {
-            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream.",
-            "zh": "加密发布与 rekey 往返经长度前缀通知流完成。"
+            "en": "Encrypted publish and rekey round-trips through the length-prefixed notification stream; the Android client port covers publish but, like every current client, does not start rekeys.",
+            "zh": "加密发布与 rekey 往返经长度前缀通知流完成；Android 客户端移植覆盖发布，但与现有全部客户端一样不发起 rekey。"
           }
         },
         "credential": {
           "level": "host_simulated",
           "note": {
-            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196.",
-            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效。"
+            "en": "One 193-byte binary PC grant write to 0005, applied at MTU >= 196; the Android feature branch writes exactly this single binary form and refuses to fragment it (code-verified).",
+            "zh": "向 0005 单次写入 193 字节二进制 PC Grant，在 MTU >= 196 时生效；Android 特性分支按此单次二进制写入并拒绝分片（代码已验证）。"
           }
         },
         "crl_legacy": {
           "level": "host_simulated",
           "note": {
-            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123.",
-            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效。"
+            "en": "One whole binary PR CRL write to 0006, applied at MTU >= 123; the Android client sends the whole 'P' form when it fits its current write capacity (code-verified).",
+            "zh": "向 0006 单次写入完整二进制 PR CRL，在 MTU >= 123 时生效；Android 客户端在当前写入窗口放得下时发送整条 'P' 形态（代码已验证）。"
           }
         },
         "crl_fragments": {
           "level": "host_simulated",
           "note": {
-            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the Android fragmenter mirrors the exact layout and is exercised by negative tests linked against the real libpecs.a (code-verified).",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效；Android 分片器与布局逐字节一致，并有链接真实 libpecs.a 的负向测试（代码已验证）。"
           }
         },
         "receipts": {
           "level": "host_simulated",
           "note": {
-            "en": "Auth status read-back (state byte, reason byte, text) reports APPLIED or FAILED.",
-            "zh": "Auth 状态回读（状态字节、原因字节、文本）报告 APPLIED 或 FAILED。"
+            "en": "Auth status read-back (state byte, sign-extended int8 reason, text) reports APPLIED or FAILED; the Android client treats only APPLIED as success (code-verified).",
+            "zh": "Auth 状态回读（状态字节、符号扩展的 int8 原因、文本）报告 APPLIED 或 FAILED；Android 客户端仅把 APPLIED 视为成功（代码已验证）。"
           }
         }
       },
       "evidence": [
         "tests/test_interop.c",
         "tests/test_ble_profile.c",
+        "tests/interop/mobile-profile-v03/README.md",
         "examples/interop/pecs_ble_profile.h",
         "docs/en/interop-evidence.md",
         "docs/zh-Hans/interop-evidence.md"
@@ -151,58 +153,59 @@
       "label": {"en": "ESP32-S3 ↔ iOS", "zh": "ESP32-S3 ↔ iOS"},
       "lanes": {
         "offer": {
-          "level": "host_simulated",
+          "level": "hardware_pending",
           "note": {
-            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+            "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
+            "zh": "被客户端方言差距阻塞：固件下发 popopx://pair?v=1&d= URI，而 iOS Offer 解析器（特性分支 6bd192f7f）只接受自家的 pk/n 查询参数形态，对该 URI 报 offerInvalid；二进制 0xB8 Offer 仅在主机侧验证。"
           }
         },
         "session": {
           "level": "host_simulated",
           "note": {
-            "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
-            "zh": "以目标协议方言验证；已发布的 iOS 客户端尚无 Noise 会话。"
+            "en": "Proven with the target profile dialect; the released iOS client has no Noise session, and the feature branch's implementation is code-verified with no production call site (the live UI still uses the JSON control path).",
+            "zh": "以目标协议方言验证；已发布的 iOS 客户端没有 Noise 会话，特性分支的实现为代码已验证但无生产调用点（实时 UI 仍走 JSON 控制路径）。"
           }
         },
         "d2d": {
           "level": "host_simulated",
           "note": {
-            "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
-            "zh": "加密发布与 rekey 往返由目标方言验证，并非由已发布的 iOS 应用验证。"
+            "en": "Encrypted publish and rekey round-trips proven with the target dialect; the iOS UI does not drive a D2D session and no client starts rekeys.",
+            "zh": "加密发布与 rekey 往返由目标方言验证；iOS UI 不驱动 D2D 会话，且没有客户端发起 rekey。"
           }
         },
         "credential": {
           "level": "hardware_pending",
           "note": {
-            "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
-            "zh": "当前固件拒绝 14 键 JSON Grant（解码失败，状态 FAILED）；iOS 应用需改为发送二进制 PC 凭证。"
+            "en": "The released iOS client writes the 14-key JSON grant, which the firmware rejects (decode fails, status FAILED); the feature branch sends the 193-byte binary PC credential in one write (code-verified), with no hardware run yet.",
+            "zh": "已发布 iOS 客户端写 14 键 JSON Grant，被固件拒绝（解码失败，状态 FAILED）；特性分支改为单次写入 193 字节二进制 PC 凭证（代码已验证），尚未上硬件。"
           }
         },
         "crl_legacy": {
           "level": "hardware_pending",
           "note": {
-            "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
-            "zh": "iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；二进制 CRL 经目标方言可以生效。"
+            "en": "The released iOS client's JSON CRL is rejected by the binary 0006 path; the feature branch sends the whole 'P' form when it fits its min(mtu-3,512) window (code-verified), with no hardware run yet.",
+            "zh": "已发布 iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；特性分支在当前 min(mtu-3,512) 窗口放得下时发送整条 'P' 形态（代码已验证），尚未上硬件。"
           }
         },
         "crl_fragments": {
           "level": "host_simulated",
           "note": {
-            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the feature branch mirrors the exact layout and its 52 B/K/E fixture sequences regenerate byte-identically against this SDK (code-verified).",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效；特性分支与布局逐字节一致，其 52 条 B/K/E 夹具序列对本 SDK 逐字节再生成（代码已验证）。"
           }
         },
         "receipts": {
           "level": "hardware_pending",
           "note": {
-            "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
-            "zh": "固件不发送 JSON 回执；只提供二进制 Auth 状态回读。"
+            "en": "The firmware emits no JSON receipts (the released client expects them); the feature branch reads the binary Auth status with a signed int8 reason and treats only APPLIED as success (code-verified), with no hardware run yet.",
+            "zh": "固件不发送 JSON 回执（已发布客户端却期待回执）；特性分支按二进制 Auth 状态回读并以带符号 int8 解释原因、仅把 APPLIED 视为成功（代码已验证），尚未上硬件。"
           }
         }
       },
       "evidence": [
         "tests/test_interop.c",
         "tests/test_ble_profile.c",
+        "tests/interop/mobile-profile-v03/README.md",
         "examples/interop/pecs_ble_profile.h",
         "docs/en/interop-evidence.md",
         "docs/zh-Hans/interop-evidence.md"
@@ -215,58 +218,59 @@
       "label": {"en": "nRF52840 ↔ iOS", "zh": "nRF52840 ↔ iOS"},
       "lanes": {
         "offer": {
-          "level": "host_simulated",
+          "level": "hardware_pending",
           "note": {
-            "en": "The 121-byte 0xB8 offer is decoded and signature-checked as the client does.",
-            "zh": "按客户端方式解码并校验 121 字节 0xB8 Offer 的签名。"
+            "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
+            "zh": "被客户端方言差距阻塞：固件下发 popopx://pair?v=1&d= URI，而 iOS Offer 解析器（特性分支 6bd192f7f）只接受自家的 pk/n 查询参数形态，对该 URI 报 offerInvalid；二进制 0xB8 Offer 仅在主机侧验证。"
           }
         },
         "session": {
           "level": "host_simulated",
           "note": {
-            "en": "Proven with the target profile dialect; the shipped iOS client has no Noise session yet.",
-            "zh": "以目标协议方言验证；已发布的 iOS 客户端尚无 Noise 会话。"
+            "en": "Proven with the target profile dialect; the released iOS client has no Noise session, and the feature branch's implementation is code-verified with no production call site (the live UI still uses the JSON control path).",
+            "zh": "以目标协议方言验证；已发布的 iOS 客户端没有 Noise 会话，特性分支的实现为代码已验证但无生产调用点（实时 UI 仍走 JSON 控制路径）。"
           }
         },
         "d2d": {
           "level": "host_simulated",
           "note": {
-            "en": "Encrypted publish and rekey round-trips proven with the target dialect, not by a shipped iOS app.",
-            "zh": "加密发布与 rekey 往返由目标方言验证，并非由已发布的 iOS 应用验证。"
+            "en": "Encrypted publish and rekey round-trips proven with the target dialect; the iOS UI does not drive a D2D session and no client starts rekeys.",
+            "zh": "加密发布与 rekey 往返由目标方言验证；iOS UI 不驱动 D2D 会话，且没有客户端发起 rekey。"
           }
         },
         "credential": {
           "level": "hardware_pending",
           "note": {
-            "en": "Current firmware rejects the 14-key JSON grant (decode fails, status FAILED); the iOS app must send the binary PC credential.",
-            "zh": "当前固件拒绝 14 键 JSON Grant（解码失败，状态 FAILED）；iOS 应用需改为发送二进制 PC 凭证。"
+            "en": "The released iOS client writes the 14-key JSON grant, which the firmware rejects (decode fails, status FAILED); the feature branch sends the 193-byte binary PC credential in one write (code-verified), with no hardware run yet.",
+            "zh": "已发布 iOS 客户端写 14 键 JSON Grant，被固件拒绝（解码失败，状态 FAILED）；特性分支改为单次写入 193 字节二进制 PC 凭证（代码已验证），尚未上硬件。"
           }
         },
         "crl_legacy": {
           "level": "hardware_pending",
           "note": {
-            "en": "The iOS client's JSON CRL is rejected by the binary 0006 path; binary CRLs are accepted via the target dialect.",
-            "zh": "iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；二进制 CRL 经目标方言可以生效。"
+            "en": "The released iOS client's JSON CRL is rejected by the binary 0006 path; the feature branch sends the whole 'P' form when it fits its min(mtu-3,512) window (code-verified), with no hardware run yet.",
+            "zh": "已发布 iOS 客户端的 JSON CRL 被 0006 的二进制路径拒绝；特性分支在当前 min(mtu-3,512) 窗口放得下时发送整条 'P' 形态（代码已验证），尚未上硬件。"
           }
         },
         "crl_fragments": {
           "level": "host_simulated",
           "note": {
-            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU.",
-            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效。"
+            "en": "v0.3 BEGIN/CHUNK/COMPLETE target dialect with SHA-256 digest, applied at every MTU; the feature branch mirrors the exact layout and its 52 B/K/E fixture sequences regenerate byte-identically against this SDK (code-verified).",
+            "zh": "v0.3 BEGIN/CHUNK/COMPLETE 目标方言并带 SHA-256 摘要，任意 MTU 下生效；特性分支与布局逐字节一致，其 52 条 B/K/E 夹具序列对本 SDK 逐字节再生成（代码已验证）。"
           }
         },
         "receipts": {
           "level": "hardware_pending",
           "note": {
-            "en": "Firmware emits no JSON receipts; only the binary Auth status read-back exists.",
-            "zh": "固件不发送 JSON 回执；只提供二进制 Auth 状态回读。"
+            "en": "The firmware emits no JSON receipts (the released client expects them); the feature branch reads the binary Auth status with a signed int8 reason and treats only APPLIED as success (code-verified), with no hardware run yet.",
+            "zh": "固件不发送 JSON 回执（已发布客户端却期待回执）；特性分支按二进制 Auth 状态回读并以带符号 int8 解释原因、仅把 APPLIED 视为成功（代码已验证），尚未上硬件。"
           }
         }
       },
       "evidence": [
         "tests/test_interop.c",
         "tests/test_ble_profile.c",
+        "tests/interop/mobile-profile-v03/README.md",
         "examples/interop/pecs_ble_profile.h",
         "docs/en/interop-evidence.md",
         "docs/zh-Hans/interop-evidence.md"
@@ -352,9 +356,23 @@
         "checks": 265,
         "failures": 0,
         "where": "host ctest, Release and ASan/UBSan (shared bridge core incl. chunk clamp and reset state)"
+      },
+      {
+        "suite": "tests/interop/mobile-profile-v03",
+        "checks": 42,
+        "failures": 0,
+        "where": "host: verify-profile-vectors.sh replays all 42 vectors through profile_probe in Release and ASan/UBSan (credential URI, 0005 Auth, 0006 CRL legacy+fragments, MTU 512 clamp)"
       }
     ],
     "ci_runs": [
+      {
+        "id": 47814835219,
+        "commit": "d3d5c78",
+        "proves": {
+          "en": "Six-architecture CI at this ledger's own commit: six jobs green with zero failed or skipped steps, including both Mobile profile compile proofs and the STM32 interop compile proof.",
+          "zh": "本账本自身提交上的六大架构 CI：六个作业全绿、零失败/跳过步骤，含两项 Mobile profile 编译证明与 STM32 互操作编译证明。"
+        }
+      },
       {
         "id": 47808177683,
         "commit": "efa2aa9",

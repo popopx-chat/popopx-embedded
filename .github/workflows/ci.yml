@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
   workflow_dispatch:
 
@@ -22,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The Mobile Profile corpus verifier proves its pinned commit is an
+          # ancestor of HEAD and that producers have not moved since; a
+          # depth-1 clone carries no history to check.
+          fetch-depth: 0
 
       - name: Toolchain versions
         run: |
@@ -58,6 +63,13 @@ jobs:
           cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DPECS_SANITIZE=ON
           cmake --build build-sanitize -j"$(nproc)"
           ctest --test-dir build-sanitize --output-on-failure
+
+      - name: Mobile profile v0.3 golden vectors (42)
+        run: |
+          BUILD=$PWD/build-release \
+            tests/interop/mobile-profile-v03/verify-profile-vectors.sh
+          BUILD=$PWD/build-sanitize SANITIZE=1 \
+            tests/interop/mobile-profile-v03/verify-profile-vectors.sh
 
       - name: Build and test (variant limits)
         run: |

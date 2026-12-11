@@ -339,6 +339,12 @@ static int handle_advert_at(popopx_router *r, int in_link,
             r->stats.adverts_sig_rejected++;
             return POPOPX_ERR_CREDENTIAL;
         }
+        /* Strategy 2: a route origin is a device identity. */
+        if (popopx_ed25519_public_key_eligible(origin, PECS_ED25519_PUB_LEN,
+                                               NULL) != POPOPX_OK) {
+            r->stats.adverts_sig_rejected++;
+            return POPOPX_ERR_CREDENTIAL;
+        }
         msglen = advert_signed_message(msg, count, p, origin);
         if (popopx_ed25519_verify(origin, msg, msglen, sig) != POPOPX_OK) {
             r->stats.adverts_sig_rejected++;

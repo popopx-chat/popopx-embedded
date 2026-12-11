@@ -142,6 +142,11 @@ int popopx_crl_verify(popopx_crl *crl, const uint8_t *buf, size_t len,
         return rc;
     if (!popopx_ct_compare(crl->issuer, trust_anchor, PECS_ED25519_PUB_LEN))
         return POPOPX_ERR_CREDENTIAL;
+    /* Strategy 2: the CRL issuer is a device identity. */
+    if (popopx_ed25519_public_key_eligible(trust_anchor,
+                                           PECS_ED25519_PUB_LEN,
+                                           NULL) != POPOPX_OK)
+        return POPOPX_ERR_CREDENTIAL;
     prefix = crl_prefix_len(crl->count);
     rc = popopx_ed25519_verify(trust_anchor, buf, prefix, crl->signature);
     if (rc != POPOPX_OK)

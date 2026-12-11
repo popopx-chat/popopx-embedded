@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "profile": "POPOPX_MOBILE_PROFILE_V0_3",
+  "contract": "MOBILE_PROFILE_V0_3_LANES",
+  "embedded_commit": "31ed6e5b4caa82ef756908c2b6186c5bba4f91bb",
+  "generator": {"name": "embedded-mobile-profile-vector-generator", "version": "1.0.0"},
+  "digest": {
+    "algorithm": "SHA-256",
+    "vectors_file": "profile-vectors.json",
+    "vectors_sha256": "bee95c61707c1dbb79cc21b48e2ea3c324f08a6c6af6375c141be8919d71ef33"
+  },
+  "vector_count": 42,
+  "positive_count": 16,
+  "negative_count": 26,
+  "trusted_context": {
+    "device_public_key_hex": "ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c279",
+    "issuer_public_key_hex": "14c70c7e0c4c7712756ebbdfd33317be8fdf76358824e636098912ced81c1fb1"
+  },
+  "vectors": [
+    {
+      "id": "positive_cred_uri_binary_193",
+      "category": "positive",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_cred_uri_min_161",
+      "category": "positive",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "negative_cred_scheme_http",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_scheme_case",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_version_zero",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_version_two",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_nonb64url_char",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_equals_padding",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -5,
+      "expected_core_rc_name": "POPOPX_ERR_BUFFER",
+      "expected_error": "LANE_INPUT_TOO_LONG"
+    },
+    {
+      "id": "negative_cred_len_mod4_1",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_cred_truncated_60",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -12,
+      "expected_core_rc_name": "POPOPX_ERR_CREDENTIAL",
+      "expected_error": "LANE_CREDENTIAL_INVALID"
+    },
+    {
+      "id": "negative_cred_magic_wrong",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -12,
+      "expected_core_rc_name": "POPOPX_ERR_CREDENTIAL",
+      "expected_error": "LANE_CREDENTIAL_INVALID"
+    },
+    {
+      "id": "negative_cred_version_byte_two",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -12,
+      "expected_core_rc_name": "POPOPX_ERR_CREDENTIAL",
+      "expected_error": "LANE_CREDENTIAL_INVALID"
+    },
+    {
+      "id": "negative_cred_label_len_33",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -12,
+      "expected_core_rc_name": "POPOPX_ERR_CREDENTIAL",
+      "expected_error": "LANE_CREDENTIAL_INVALID"
+    },
+    {
+      "id": "negative_cred_oversize_195",
+      "category": "negative",
+      "lane": "credential_uri",
+      "executable_in_core": true,
+      "expected_core_rc": -5,
+      "expected_core_rc_name": "POPOPX_ERR_BUFFER",
+      "expected_error": "LANE_INPUT_TOO_LONG"
+    },
+    {
+      "id": "positive_auth_write_193",
+      "category": "positive",
+      "lane": "auth_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_auth_write_min_161",
+      "category": "positive",
+      "lane": "auth_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "negative_auth_write_194",
+      "category": "negative",
+      "lane": "auth_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_auth_write_zero",
+      "category": "negative",
+      "lane": "auth_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_auth_write_mailbox_full",
+      "category": "negative",
+      "lane": "auth_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -10,
+      "expected_core_rc_name": "POPOPX_ERR_FULL",
+      "expected_error": "LANE_MAILBOX_FULL"
+    },
+    {
+      "id": "positive_auth_status_applied",
+      "category": "positive",
+      "lane": "auth_status",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_auth_status_failed_reason",
+      "category": "positive",
+      "lane": "auth_status",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_crl_legacy_min_120",
+      "category": "positive",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_crl_legacy_max_760",
+      "category": "positive",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "negative_crl_legacy_119",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_crl_legacy_761",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_crl_empty",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "positive_crl_frag_single_begin_760",
+      "category": "positive",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_crl_frag_mtu23_760",
+      "category": "positive",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "negative_crl_frag_seq_gap",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_crl_frag_offset",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -2,
+      "expected_core_rc_name": "POPOPX_ERR_STATE",
+      "expected_error": "LANE_STATE_VIOLATION"
+    },
+    {
+      "id": "negative_crl_frag_digest",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -3,
+      "expected_core_rc_name": "POPOPX_ERR_AUTH",
+      "expected_error": "LANE_DIGEST_MISMATCH"
+    },
+    {
+      "id": "negative_crl_begin_total_low",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_crl_begin_total_high",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_crl_frag_dup_begin",
+      "category": "negative",
+      "lane": "crl_gatt",
+      "executable_in_core": true,
+      "expected_core_rc": -2,
+      "expected_core_rc_name": "POPOPX_ERR_STATE",
+      "expected_error": "LANE_STATE_VIOLATION"
+    },
+    {
+      "id": "positive_mtu600_window514",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_mtu1024_max_frame",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_mtu512_exact",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_mtu511_below",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_mtu34_min_window20",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "positive_mtu40_chunk_max_zero",
+      "category": "positive",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": 0,
+      "expected_core_rc_name": "POPOPX_OK",
+      "expected_error": "NONE"
+    },
+    {
+      "id": "negative_mtu_frame_33",
+      "category": "negative",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    },
+    {
+      "id": "negative_mtu_frame_1025",
+      "category": "negative",
+      "lane": "mtu_clamp",
+      "executable_in_core": true,
+      "expected_core_rc": -1,
+      "expected_core_rc_name": "POPOPX_ERR_ARG",
+      "expected_error": "LANE_INPUT_INVALID"
+    }
+  ]
+}
