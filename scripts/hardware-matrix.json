@@ -473,6 +473,14 @@
     ],
     "ci_runs": [
       {
+        "id": 49493730863,
+        "commit": "2258b42",
+        "proves": {
+          "en": "v1.2.1 release commit: six jobs green with zero failed or skipped steps; tagged v1.2.1.",
+          "zh": "v1.2.1 发布提交：六个作业全绿、零失败/跳过步骤；打标签 v1.2.1。"
+        }
+      },
+      {
         "id": 48679969081,
         "commit": "72a915d",
         "proves": {

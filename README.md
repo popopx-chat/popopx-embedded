@@ -27,7 +27,7 @@ in which relays forward ciphertext they cannot read.
   route advertisements; multi-publisher OTA; fail-closed entropy) and the
   v1.2.1 security closure (pairing replay persistence, identity-provider
   ABI 2, two-slot CRL, authorization chain gate, signed route adverts)
-- Source of truth: tag v1.2.1
+- Source of truth: tag v1.2.1 @ 2258b4206cfcee4c87001ca9aa1e1bd0538acd50
 - Verification status: Protocol & Host Verified (Compile & Host Simulated;
   Hardware Bring-up Pending)
 
@@ -286,7 +286,7 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
   与 RP2040 样例）、v1.2 加固（会话超时、毒化与换钥；路由通告；
   多发布方 OTA；失败即关闭的熵源）以及 v1.2.1 安全收敛（配对重放持久化、
   身份提供者 ABI 2、双槽 CRL、授权链闸门、签名路由通告）
-- 单一事实来源：tag v1.2.1
+- 单一事实来源：tag v1.2.1 @ 2258b4206cfcee4c87001ca9aa1e1bd0538acd50
 - 验证状态：协议与主机已验证（编译与主机模拟；真机 Bring-up 待完成）
 
 ## 特性

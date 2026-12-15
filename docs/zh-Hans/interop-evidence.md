@@ -128,5 +128,5 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 - 客户端基线同步（2026-12-08）：iOS `feat/ios-dev` @ `6d97c67e2` 新增固件 Offer URI 解析（源码已验证；374 个单元测试、0 失败据 iOS 轮报告，本页未重跑）；Android `feat/android-parity` @ `23003e3b1` 新增凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门，由桌面测试覆盖（据 Android 轮报告）。两个客户端均无板卡运行；所有硬件行保持不变。
 - 跨平台对账：`docs/reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md`（在飞、尚未提交到本分支）载有逐项矩阵、证据词汇映射与五项最终状态。
 - 结构化账本：`scripts/hardware-matrix.json`，逐字节导出到 `generated/hardware-matrix.json` 并嵌入 `generated/web-manifest.json`；导出闸门在证据路径缺失、层级未知、通道缺项或 CI 步骤名已不存在于 `.github/workflows/ci.yml` 时失败。
-- 账本引用的既往 CI 运行：`48679969081`（`72a915d`，关闭 Round I 的 main 合并——六个作业全绿、零失败/跳过步骤）、`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
+- 账本引用的既往 CI 运行：`49493730863`（`2258b42`，v1.2.1 发布提交——六个作业全绿、零失败/跳过步骤）、`48679969081`（`72a915d`，关闭 Round I 的 main 合并——六个作业全绿、零失败/跳过步骤）、`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
 - 硬件流程：[硬件联调](hardware-bringup.md) 带领两种设备家族从全新检出走到手机实时链路。

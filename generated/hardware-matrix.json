@@ -342,6 +342,14 @@
   "evidence": {
     "ci_runs": [
       {
+        "commit": "2258b42",
+        "id": 49493730863,
+        "proves": {
+          "en": "v1.2.1 release commit: six jobs green with zero failed or skipped steps; tagged v1.2.1.",
+          "zh": "v1.2.1 \u53d1\u5e03\u63d0\u4ea4\uff1a\u516d\u4e2a\u4f5c\u4e1a\u5168\u7eff\u3001\u96f6\u5931\u8d25/\u8df3\u8fc7\u6b65\u9aa4\uff1b\u6253\u6807\u7b7e v1.2.1\u3002"
+        }
+      },
+      {
         "commit": "72a915d",
         "id": 48679969081,
         "proves": {
