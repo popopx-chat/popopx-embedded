@@ -87,19 +87,25 @@ jobs:
 
       - name: Coverage floor (gcovr)
         run: |
+          set -euo pipefail
           # Pin the reporter: gcovr 8 renamed flags, apt versions vary.
           # Floor = the exception-path test round measurement (95.0%) minus
           # 2 points; recalibrated with scripts/size-budgets.json.
+          # pipefail: without it `| tee` masked a gcovr crash (exit 0).
+          # gcov bug 68080 misreports the curve25519.c loop hit count, so
+          # downgrade suspicious_hits to a warning instead of failing the parse.
           pipx install 'gcovr==8.5' || python3 -m pip install --user \
             --break-system-packages 'gcovr==8.5'
           cmake -S . -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DPECS_COVERAGE=ON
           cmake --build build-coverage -j"$(nproc)"
           ctest --test-dir build-coverage --output-on-failure
           gcovr --root . --filter 'core/' --fail-under-line 93 \
+            --gcov-ignore-parse-errors suspicious_hits.warn_once_per_file \
             --print-summary --txt | tee coverage.log
 
       - name: Package release
         run: |
+          set -euo pipefail
           sh scripts/package-release.sh | tee package.log
           ls -lh dist/
 
