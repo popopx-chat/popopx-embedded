@@ -4,11 +4,14 @@ The canonical documentation lives in this repository. This file maps every
 page in `docs/en/` and `docs/zh-Hans/` to its public route on
 `https://embedded.popopx.chat`.
 
-> **Status note (honest):** the site currently serves a stock nginx
-> placeholder. The routes below are the publication contract the docs are
-> authored against; until the site is deployed, the repository pages are
-> the authoritative copies. Each route serves exactly one Markdown page —
-> keep this table and `scripts/check-docs.sh` in sync when adding pages.
+> **Publication status:** the public site `https://embedded.popopx.chat` is
+> live and mirrors these canonical Markdown pages. Repository boundary: this
+> repository (`popopx-embedded`) owns the SDK protocol, firmware code and
+> documentation sources; the separate portal repository
+> `popopx-embedded-web` owns the website presentation and consumes the
+> generated manifest at `generated/web-manifest.json`. Each route below serves
+> exactly one Markdown page — keep this table and `scripts/check-docs.sh` in
+> sync when adding pages.
 
 ## Route table
 
@@ -18,6 +21,7 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 | `getting-started.md` | `/en/getting-started/` | `/zh-Hans/getting-started/` |
 | `quickstart.md` | `/en/quickstart/` | `/zh-Hans/quickstart/` |
 | `architecture.md` | `/en/architecture/` | `/zh-Hans/architecture/` |
+| `trust-boundary.md` | `/en/trust-boundary/` | `/zh-Hans/trust-boundary/` |
 | `identity.md` | `/en/identity/` | `/zh-Hans/identity/` |
 | `credentials.md` | `/en/credentials/` | `/zh-Hans/credentials/` |
 | `pairing.md` | `/en/pairing/` | `/zh-Hans/pairing/` |
@@ -27,6 +31,7 @@ page in `docs/en/` and `docs/zh-Hans/` to its public route on
 | `d2d.md` | `/en/d2d/` | `/zh-Hans/d2d/` |
 | `mobile-profile.md` | `/en/mobile-profile/` | `/zh-Hans/mobile-profile/` |
 | `interop-evidence.md` | `/en/interop-evidence/` | `/zh-Hans/interop-evidence/` |
+| `production-checklist.md` | `/en/production-checklist/` | `/zh-Hans/production-checklist/` |
 | `hardware-bringup.md` | `/en/hardware-bringup/` | `/zh-Hans/hardware-bringup/` |
 | `ota.md` | `/en/ota/` | `/zh-Hans/ota/` |
 | `provisioning.md` | `/en/provisioning/` | `/zh-Hans/provisioning/` |
@@ -49,7 +54,7 @@ bilingual pair set.
 `scripts/check-docs.sh` enforces:
 
 1. `docs/en/` and `docs/zh-Hans/` contain the identical set of `.md` files
-   (25 pages each today);
+   (27 pages each today);
 2. every page is non-empty;
 3. paired pages have the same number of Markdown headings (fenced code
    blocks excluded), so structure cannot drift silently;

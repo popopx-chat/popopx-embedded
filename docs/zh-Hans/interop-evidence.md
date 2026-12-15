@@ -89,6 +89,25 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 
 恢复的客户端侧尚未在硬件上演练：Android 特性分支每次连接都建立新会话（代码已验证），iOS 特性分支的会话没有生产调用点，且两个客户端都不实现 v1.2 角色锁定的 rekey 发起——设备只应答手机发起的 rekey，因此从当前客户端无法发起重密钥。
 
+## 硬件运行记录结构
+
+`scripts/hardware-matrix.json` 携带 `sdk_tag: "v1.2.1"` 与
+`verification_tier: "compile_and_host_simulated"`；其 `sdk_commit`
+（`28366e4`）保持为 `generated/` 中记录的测量基线，并与官网页所断言的
+`ci.measured_sdk_commit` 一致。发布提交由 `v1.2.1` 标签与 README 的
+单一事实来源行钉死，而不是改写测量基线。
+
+`evidence.hardware_runs` 是空列表，`hardware_run_template` 声明了第一条
+真实 ESP32-S3 ↔ Android 运行必须填写的精确记录形状：`id`、`board`
+（`esp32s3`、`stm32f407`、`stm32h563`、`nrf52840`、`rp2040`）、
+`board_rev`、`client_platform`（`android`、`ios`）、`client_build`、
+`sdk_commit`（7–40 位十六进制）、`mtu`（23、247 或 517）、
+`session_flow`、`log_digest`（64 位十六进制）、`date`（`YYYY-MM-DD`）与
+双语 `summary`。在该列表中出现已填写的记录之前，每块板卡与每条通道都
+保持 `compile_verified`、`host_simulated` 或 `hardware_pending`；
+`scripts/export_web_manifest.py` 会拒绝在 `hardware_runs` 为空时声称
+`verification_tier: "hardware_verified"` 的清单。
+
 ## 已知缺口
 
 - **当前固件拒绝已发布 iOS 的配网。** 已发布应用的 JSON Grant 与 JSON CRL 无法通过二进制解码器；Auth 状态报告 `FAILED` 且不应用任何内容。特性分支 `6bd192f7f` 改发二进制形态；在该构建发布并上板之前，通道保持 `hardware_pending`。
@@ -109,5 +128,5 @@ Offer 语料未覆盖的四条线上通道由 `tests/interop/mobile-profile-v03/
 - 客户端基线同步（2026-12-08）：iOS `feat/ios-dev` @ `6d97c67e2` 新增固件 Offer URI 解析（源码已验证；374 个单元测试、0 失败据 iOS 轮报告，本页未重跑）；Android `feat/android-parity` @ `23003e3b1` 新增凭证 URI 管线、Offer 向量闭环与 512 字节 MTU 门，由桌面测试覆盖（据 Android 轮报告）。两个客户端均无板卡运行；所有硬件行保持不变。
 - 跨平台对账：`docs/reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md`（在飞、尚未提交到本分支）载有逐项矩阵、证据词汇映射与五项最终状态。
 - 结构化账本：`scripts/hardware-matrix.json`，逐字节导出到 `generated/hardware-matrix.json` 并嵌入 `generated/web-manifest.json`；导出闸门在证据路径缺失、层级未知、通道缺项或 CI 步骤名已不存在于 `.github/workflows/ci.yml` 时失败。
-- 账本引用的既往 CI 运行：`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
+- 账本引用的既往 CI 运行：`48679969081`（`72a915d`，关闭 Round I 的 main 合并——六个作业全绿、零失败/跳过步骤）、`47814835219`（`d3d5c78`，即引入本页的提交——六个作业全绿、零失败/跳过步骤）、`47808177683`（`efa2aa9`）、`47800671776`（`bd1390c`）、`47721702352`（`28366e4`）——六大架构 CI 与 BLE 编译证明全绿。
 - 硬件流程：[硬件联调](hardware-bringup.md) 带领两种设备家族从全新检出走到手机实时链路。

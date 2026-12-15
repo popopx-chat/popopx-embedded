@@ -89,6 +89,26 @@ The mandatory 30-second deadline is configured in both reference bridges (`sessi
 
 The client side of recovery is not exercised on hardware yet: the Android feature branch opens a fresh session per connection (code-verified), the iOS feature branch's session has no production call site, and neither client implements the v1.2 role-locked rekey initiation — the device answers a rekey the phone starts, so rekeying stays unreachable from the current clients.
 
+## Hardware-run record schema
+
+`scripts/hardware-matrix.json` carries `sdk_tag: "v1.2.1"` and
+`verification_tier: "compile_and_host_simulated"`; its `sdk_commit`
+(`28366e4`) stays the measurement baseline recorded in `generated/` and
+matches the `ci.measured_sdk_commit` the web portal asserts. The release
+commit is pinned by the `v1.2.1` tag and the README source-of-truth line,
+not by rewriting the measured baseline.
+
+`evidence.hardware_runs` is an empty list, and `hardware_run_template`
+declares the exact record shape the first real ESP32-S3 ↔ Android run must
+fill: `id`, `board` (`esp32s3`, `stm32f407`, `stm32h563`, `nrf52840`,
+`rp2040`), `board_rev`, `client_platform` (`android`, `ios`), `client_build`,
+`sdk_commit` (7–40 hex), `mtu` (23, 247 or 517), `session_flow`, `log_digest`
+(64 hex), `date` (`YYYY-MM-DD`) and a bilingual `summary`. Until a filled
+record exists in that list, every board and lane stays `compile_verified`,
+`host_simulated` or `hardware_pending`; `scripts/export_web_manifest.py`
+rejects a manifest that claims `verification_tier: "hardware_verified"` while
+`hardware_runs` is empty.
+
 ## Known gaps
 
 - **Released iOS provisioning is rejected by current firmware.** The released app's JSON grant and JSON CRL fail the binary decoders; the Auth status reports `FAILED` and nothing is applied. The feature branch `6bd192f7f` sends the binary forms; the lanes stay `hardware_pending` until that build ships and runs on a board.
@@ -109,5 +129,5 @@ The client side of recovery is not exercised on hardware yet: the Android featur
 - Client baseline sync (2026-12-08): iOS `feat/ios-dev` @ `6d97c67e2` adds the firmware Offer URI parser (source-verified; 374 unit tests, 0 failures as reported by the iOS round, not re-run here); Android `feat/android-parity` @ `23003e3b1` adds the credential-URI pipeline, offer vector closure and the 512-byte MTU gate, covered by desktop tests as reported by the Android round. Neither client has a board run; every hardware row is unchanged.
 - Cross-platform reconciliation: `docs/reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md` (in-flight, not yet committed on this branch) carries the per-item matrix, the evidence vocabulary mapping and the five closing statuses.
 - Structured ledger: `scripts/hardware-matrix.json`, exported byte-for-byte to `generated/hardware-matrix.json` and embedded in `generated/web-manifest.json`; the export gate fails on a missing evidence path, an unknown level, a missing lane, or a CI step name that no longer exists in `.github/workflows/ci.yml`.
-- Prior CI runs quoted by the ledger: `47814835219` (`d3d5c78`, the commit that introduced this page — six jobs green, zero failed or skipped steps), `47808177683` (`efa2aa9`), `47800671776` (`bd1390c`), `47721702352` (`28366e4`) — six-architecture CI with the BLE compile proofs green.
+- Prior CI runs quoted by the ledger: `48679969081` (`72a915d`, the main merge that closed Round I — six jobs green, zero failed or skipped steps), `47814835219` (`d3d5c78`, the commit that introduced this page — six jobs green, zero failed or skipped steps), `47808177683` (`efa2aa9`), `47800671776` (`bd1390c`), `47721702352` (`28366e4`) — six-architecture CI with the BLE compile proofs green.
 - Hardware runbook: [Hardware bring-up](hardware-bringup.md) walks both device families from a fresh checkout to a live phone link.

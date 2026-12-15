@@ -191,8 +191,8 @@
           "offer": {
             "level": "host_simulated",
             "note": {
-              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
-              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u6ce8\u610f\uff1aAndroid \u7684\u539f\u59cb\u7279\u5f81\u8bfb\u53d6\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\uff1b\u89c1\u5bf9\u8d26\u62a5\u544a\u3002"
+              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same. Feature branch 23003e3b1 reads the characteristic as URI text and routes it through popopxPecsOfferValidate (code-verified); the released build still expects a bare 121-byte value and fails on the URI text.",
+              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\u3002\u7279\u6027\u5206\u652f 23003e3b1 \u5c06\u8be5\u7279\u5f81\u503c\u6309 URI \u6587\u672c\u8bfb\u53d6\u5e76\u9001\u5165 popopxPecsOfferValidate\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff1b\u5df2\u53d1\u5e03\u6784\u5efa\u4ecd\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\u3002"
             }
           },
           "receipts": {
@@ -259,8 +259,8 @@
           "offer": {
             "level": "host_simulated",
             "note": {
-              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
-              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u6ce8\u610f\uff1aAndroid \u7684\u539f\u59cb\u7279\u5f81\u8bfb\u53d6\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\uff1b\u89c1\u5bf9\u8d26\u62a5\u544a\u3002"
+              "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same. Feature branch 23003e3b1 reads the characteristic as URI text and routes it through popopxPecsOfferValidate (code-verified); the released build still expects a bare 121-byte value and fails on the URI text.",
+              "zh": "0004 \u7279\u5f81\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u5185\u542b 121 \u5b57\u8282 0xB8 Offer\uff1b\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\uff0cAndroid \u4e8c\u7ef4\u7801/URI \u8def\u5f84\uff08PecsPairing.parse\uff09\u540c\u6837\u5904\u7406\u3002\u7279\u6027\u5206\u652f 23003e3b1 \u5c06\u8be5\u7279\u5f81\u503c\u6309 URI \u6587\u672c\u8bfb\u53d6\u5e76\u9001\u5165 popopxPecsOfferValidate\uff08\u4ee3\u7801\u5df2\u9a8c\u8bc1\uff09\uff1b\u5df2\u53d1\u5e03\u6784\u5efa\u4ecd\u671f\u5f85\u88f8 121 \u5b57\u8282\u503c\uff0c\u5bf9\u8be5 URI \u6587\u672c\u4f1a\u5931\u8d25\u3002"
             }
           },
           "receipts": {
@@ -327,8 +327,8 @@
           "offer": {
             "level": "hardware_pending",
             "note": {
-              "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
-              "zh": "\u88ab\u5ba2\u6237\u7aef\u65b9\u8a00\u5dee\u8ddd\u963b\u585e\uff1a\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u800c iOS Offer \u89e3\u6790\u5668\uff08\u7279\u6027\u5206\u652f 6bd192f7f\uff09\u53ea\u63a5\u53d7\u81ea\u5bb6\u7684 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u4e8c\u8fdb\u5236 0xB8 Offer \u4ec5\u5728\u4e3b\u673a\u4fa7\u9a8c\u8bc1\u3002"
+              "en": "The firmware serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside, and the host suite decodes that offer and checks its self-signature. The released iOS parser accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; feature branch 6d97c67e2 accepts the firmware shape and validates the embedded offer (source-verified). The lane stays hardware_pending until a board run exists.",
+              "zh": "\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI \u5e76\u5185\u5d4c 121 \u5b57\u8282 0xB8 Offer\uff0c\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\u3002\u5df2\u53d1\u5e03 iOS \u89e3\u6790\u5668\u53ea\u63a5\u53d7\u81ea\u5bb6 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u7279\u6027\u5206\u652f 6d97c67e2 \u63a5\u53d7\u56fa\u4ef6\u5f62\u6001\u5e76\u6821\u9a8c\u5185\u5d4c Offer\uff08\u6e90\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u5728\u677f\u5361\u8fd0\u884c\u51fa\u73b0\u4e4b\u524d\uff0c\u8be5\u901a\u9053\u4fdd\u6301 hardware_pending\u3002"
             }
           },
           "receipts": {
@@ -395,8 +395,8 @@
           "offer": {
             "level": "hardware_pending",
             "note": {
-              "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
-              "zh": "\u88ab\u5ba2\u6237\u7aef\u65b9\u8a00\u5dee\u8ddd\u963b\u585e\uff1a\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI\uff0c\u800c iOS Offer \u89e3\u6790\u5668\uff08\u7279\u6027\u5206\u652f 6bd192f7f\uff09\u53ea\u63a5\u53d7\u81ea\u5bb6\u7684 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u4e8c\u8fdb\u5236 0xB8 Offer \u4ec5\u5728\u4e3b\u673a\u4fa7\u9a8c\u8bc1\u3002"
+              "en": "The firmware serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside, and the host suite decodes that offer and checks its self-signature. The released iOS parser accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; feature branch 6d97c67e2 accepts the firmware shape and validates the embedded offer (source-verified). The lane stays hardware_pending until a board run exists.",
+              "zh": "\u56fa\u4ef6\u4e0b\u53d1 popopx://pair?v=1&d= URI \u5e76\u5185\u5d4c 121 \u5b57\u8282 0xB8 Offer\uff0c\u4e3b\u673a\u5957\u4ef6\u89e3\u7801\u8be5 Offer \u5e76\u6821\u9a8c\u81ea\u7b7e\u540d\u3002\u5df2\u53d1\u5e03 iOS \u89e3\u6790\u5668\u53ea\u63a5\u53d7\u81ea\u5bb6 pk/n \u67e5\u8be2\u53c2\u6570\u5f62\u6001\uff0c\u5bf9\u8be5 URI \u62a5 offerInvalid\uff1b\u7279\u6027\u5206\u652f 6d97c67e2 \u63a5\u53d7\u56fa\u4ef6\u5f62\u6001\u5e76\u6821\u9a8c\u5185\u5d4c Offer\uff08\u6e90\u7801\u5df2\u9a8c\u8bc1\uff09\u3002\u5728\u677f\u5361\u8fd0\u884c\u51fa\u73b0\u4e4b\u524d\uff0c\u8be5\u901a\u9053\u4fdd\u6301 hardware_pending\u3002"
             }
           },
           "receipts": {
@@ -419,6 +419,14 @@
     ],
     "evidence": {
       "ci_runs": [
+        {
+          "commit": "72a915d",
+          "id": 48679969081,
+          "proves": {
+            "en": "Main push after the Round I merge: six jobs green with zero failed or skipped steps, the baseline for the v1.2.1 release.",
+            "zh": "Round I \u5408\u5e76\u540e\u7684 main \u63a8\u9001\uff1a\u516d\u4e2a\u4f5c\u4e1a\u5168\u7eff\u3001\u96f6\u5931\u8d25/\u8df3\u8fc7\u6b65\u9aa4\uff0c\u4e3a v1.2.1 \u53d1\u5e03\u7684\u57fa\u7ebf\u3002"
+          }
+        },
         {
           "commit": "d3d5c78",
           "id": 47814835219,
@@ -474,8 +482,130 @@
         }
       ]
     },
+    "hardware_run_template": {
+      "description": {
+        "en": "Schema for one real board/phone run recorded in evidence.hardware_runs. The first expected entry is the ESP32-S3 <-> Android green path; until a filled record exists, every board and lane stays compile_verified, host_simulated or hardware_pending and verification_tier stays compile_and_host_simulated.",
+        "zh": "\u5199\u5165 evidence.hardware_runs \u7684\u4e00\u6761\u771f\u5b9e\u677f\u5361/\u624b\u673a\u8fd0\u884c\u8bb0\u5f55\u7684\u7ed3\u6784\u3002\u7b2c\u4e00\u6761\u9884\u671f\u8bb0\u5f55\u662f ESP32-S3 <-> Android \u7eff\u8def\u5f84\uff1b\u5728\u51fa\u73b0\u5df2\u586b\u5199\u7684\u8bb0\u5f55\u4e4b\u524d\uff0c\u6bcf\u5757\u677f\u5361\u4e0e\u6bcf\u6761\u901a\u9053\u90fd\u4fdd\u6301 compile_verified\u3001host_simulated \u6216 hardware_pending\uff0cverification_tier \u4fdd\u6301 compile_and_host_simulated\u3002"
+      },
+      "fields": {
+        "board": {
+          "enum": [
+            "esp32s3",
+            "stm32f407",
+            "stm32h563",
+            "nrf52840",
+            "rp2040"
+          ],
+          "note": {
+            "en": "Board id from the hardware-matrix boards list.",
+            "zh": "\u53d6\u81ea hardware-matrix boards \u5217\u8868\u7684\u677f\u5361 id\u3002"
+          },
+          "type": "string"
+        },
+        "board_rev": {
+          "note": {
+            "en": "Board revision or silicon marking as printed on the board, e.g. ESP32-S3-DevKitC-1 v1.1.",
+            "zh": "\u677f\u5361\u4e0a\u5370\u5236\u7684\u7248\u672c\u6216\u82af\u7247\u4e1d\u5370\uff0c\u4f8b\u5982 ESP32-S3-DevKitC-1 v1.1\u3002"
+          },
+          "type": "string"
+        },
+        "client_build": {
+          "note": {
+            "en": "Client build string (app version plus git SHA or store build number).",
+            "zh": "\u5ba2\u6237\u7aef\u6784\u5efa\u6807\u8bc6\uff08\u5e94\u7528\u7248\u672c\u52a0 git SHA \u6216\u5546\u5e97\u6784\u5efa\u53f7\uff09\u3002"
+          },
+          "type": "string"
+        },
+        "client_platform": {
+          "enum": [
+            "android",
+            "ios"
+          ],
+          "note": {
+            "en": "Phone platform that ran the session.",
+            "zh": "\u8fd0\u884c\u8be5\u4f1a\u8bdd\u7684\u624b\u673a\u5e73\u53f0\u3002"
+          },
+          "type": "string"
+        },
+        "date": {
+          "note": {
+            "en": "Run date in UTC, YYYY-MM-DD.",
+            "zh": "\u8fd0\u884c\u65e5\u671f\uff08UTC\uff0cYYYY-MM-DD\uff09\u3002"
+          },
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "type": "string"
+        },
+        "id": {
+          "note": {
+            "en": "Positive integer unique within evidence.hardware_runs.",
+            "zh": "\u5728 evidence.hardware_runs \u5185\u552f\u4e00\u7684\u6b63\u6574\u6570\u3002"
+          },
+          "type": "integer"
+        },
+        "log_digest": {
+          "note": {
+            "en": "SHA-256 hex digest of the captured run log.",
+            "zh": "\u6240\u91c7\u96c6\u8fd0\u884c\u65e5\u5fd7\u7684 SHA-256 \u5341\u516d\u8fdb\u5236\u6458\u8981\u3002"
+          },
+          "pattern": "[0-9a-f]{64}",
+          "type": "string"
+        },
+        "mtu": {
+          "enum": [
+            23,
+            247,
+            517
+          ],
+          "note": {
+            "en": "Negotiated ATT MTU of the exercised session.",
+            "zh": "\u6240\u6f14\u7ec3\u4f1a\u8bdd\u534f\u5546\u51fa\u7684 ATT MTU\u3002"
+          },
+          "type": "integer"
+        },
+        "sdk_commit": {
+          "note": {
+            "en": "SDK commit the device firmware was built from (7-40 lowercase hex).",
+            "zh": "\u8bbe\u5907\u56fa\u4ef6\u6240\u57fa\u4e8e\u7684 SDK \u63d0\u4ea4\uff087-40 \u4f4d\u5c0f\u5199\u5341\u516d\u8fdb\u5236\uff09\u3002"
+          },
+          "pattern": "[0-9a-f]{7,40}",
+          "type": "string"
+        },
+        "session_flow": {
+          "note": {
+            "en": "Flow exercised, e.g. offer -> credential -> connect -> d2d_publish -> receipts.",
+            "zh": "\u6240\u6f14\u7ec3\u7684\u6d41\u7a0b\uff0c\u4f8b\u5982 offer -> credential -> connect -> d2d_publish -> receipts\u3002"
+          },
+          "type": "string"
+        },
+        "summary": {
+          "bilingual": [
+            "en",
+            "zh"
+          ],
+          "note": {
+            "en": "What was observed on the wire and on the board, in both languages.",
+            "zh": "\u94fe\u8def\u4e0a\u4e0e\u677f\u5361\u4e0a\u89c2\u5bdf\u5230\u7684\u4e8b\u5b9e\uff0c\u53cc\u8bed\u586b\u5199\u3002"
+          },
+          "type": "object"
+        }
+      },
+      "required_fields": [
+        "id",
+        "board",
+        "board_rev",
+        "client_platform",
+        "client_build",
+        "sdk_commit",
+        "mtu",
+        "session_flow",
+        "log_digest",
+        "date",
+        "summary"
+      ]
+    },
     "schema_version": 1,
     "sdk_commit": "28366e4",
+    "sdk_tag": "v1.2.1",
     "verification_levels": {
       "compile_verified": {
         "en": "The firmware path compiles in the matching CI job; nothing is executed on the board.",
@@ -489,7 +619,8 @@
         "en": "Both ends of the wire run deterministically on the host (tests/test_interop.c, tests/test_ble_profile.c); no radio is involved.",
         "zh": "\u534f\u8bae\u7684\u6536\u53d1\u4e24\u7aef\u5728\u4e3b\u673a\u4e0a\u786e\u5b9a\u6027\u5730\u8fd0\u884c\uff08tests/test_interop.c\u3001tests/test_ble_profile.c\uff09\uff1b\u4e0d\u6d89\u53ca\u5c04\u9891\u3002"
       }
-    }
+    },
+    "verification_tier": "compile_and_host_simulated"
   },
   "mobile_profile": {
     "characteristics": {

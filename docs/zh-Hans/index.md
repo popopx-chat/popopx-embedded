@@ -46,7 +46,8 @@ v1.2.1 是针对 v1.2.0 对抗性代码审查的安全收敛版本。它保持�
 |------|------|
 | 版本 | 1.2.1 |
 | 许可证 | MIT |
-| 主机 CI | Release + ASan/UBSan CTest（18 项）、变体限制、模糊冒烟、gcovr 覆盖率下限、常量校验、文档一致性、打包 |
+| 验证状态 | 协议与主机已验证（编译与主机模拟；真机 Bring-up 待完成） |
+| 主机 CI | Release + ASan/UBSan CTest（21 项）、变体限制、模糊冒烟、gcovr 覆盖率下限、常量校验、文档一致性、打包 |
 | ESP32 | ESP-IDF 组件（`popopx/pecs`）+ ESP32-S3 温控固件 |
 | STM32 | F407 与 H563 独立 CMSIS 交叉构建 |
 | Zephyr | nRF52840 DK UART 台架示例（Zephyr 3.7.1） |
@@ -57,6 +58,10 @@ v1.2.1 是针对 v1.2.0 对抗性代码审查的安全收敛版本。它保持�
 
 - [快速开始](quickstart.md) —— 一页看完全部五个调用的高层 API。
 - [快速上手](getting-started.md) —— 十分钟内完成构建、测试与烧录。
+- [信任边界](trust-boundary.md) —— 信任锚在哪里以及 Mobile Profile v0.3
+  对齐状态。
+- [生产检查清单](production-checklist.md) —— 交付前检查清单与 Path A/B/C
+  接入路径。
 - [配对](pairing.md) —— 二维码大小的 offer/凭证交换及其信任锚规则。
 - [撤销](revocation.md) —— 带单调 epoch 的签名 CRL。
 - [安全存储](secure-storage.md) —— 签名器 vtable 与持久化适配器。

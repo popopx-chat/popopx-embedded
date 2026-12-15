@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
+  "sdk_tag": "v1.2.1",
   "sdk_commit": "28366e4",
+  "verification_tier": "compile_and_host_simulated",
   "verification_levels": {
     "compile_verified": {
       "en": "The firmware path compiles in the matching CI job; nothing is executed on the board.",
@@ -15,6 +17,111 @@
       "zh": "尚未在真实硬件上验证，或被已知客户端方言差距阻塞；流程见 docs/en/hardware-bringup.md。"
     }
   },
+  "hardware_run_template": {
+    "description": {
+      "en": "Schema for one real board/phone run recorded in evidence.hardware_runs. The first expected entry is the ESP32-S3 <-> Android green path; until a filled record exists, every board and lane stays compile_verified, host_simulated or hardware_pending and verification_tier stays compile_and_host_simulated.",
+      "zh": "写入 evidence.hardware_runs 的一条真实板卡/手机运行记录的结构。第一条预期记录是 ESP32-S3 <-> Android 绿路径；在出现已填写的记录之前，每块板卡与每条通道都保持 compile_verified、host_simulated 或 hardware_pending，verification_tier 保持 compile_and_host_simulated。"
+    },
+    "required_fields": [
+      "id",
+      "board",
+      "board_rev",
+      "client_platform",
+      "client_build",
+      "sdk_commit",
+      "mtu",
+      "session_flow",
+      "log_digest",
+      "date",
+      "summary"
+    ],
+    "fields": {
+      "id": {
+        "type": "integer",
+        "note": {
+          "en": "Positive integer unique within evidence.hardware_runs.",
+          "zh": "在 evidence.hardware_runs 内唯一的正整数。"
+        }
+      },
+      "board": {
+        "type": "string",
+        "enum": ["esp32s3", "stm32f407", "stm32h563", "nrf52840", "rp2040"],
+        "note": {
+          "en": "Board id from the hardware-matrix boards list.",
+          "zh": "取自 hardware-matrix boards 列表的板卡 id。"
+        }
+      },
+      "board_rev": {
+        "type": "string",
+        "note": {
+          "en": "Board revision or silicon marking as printed on the board, e.g. ESP32-S3-DevKitC-1 v1.1.",
+          "zh": "板卡上印制的版本或芯片丝印，例如 ESP32-S3-DevKitC-1 v1.1。"
+        }
+      },
+      "client_platform": {
+        "type": "string",
+        "enum": ["android", "ios"],
+        "note": {
+          "en": "Phone platform that ran the session.",
+          "zh": "运行该会话的手机平台。"
+        }
+      },
+      "client_build": {
+        "type": "string",
+        "note": {
+          "en": "Client build string (app version plus git SHA or store build number).",
+          "zh": "客户端构建标识（应用版本加 git SHA 或商店构建号）。"
+        }
+      },
+      "sdk_commit": {
+        "type": "string",
+        "pattern": "[0-9a-f]{7,40}",
+        "note": {
+          "en": "SDK commit the device firmware was built from (7-40 lowercase hex).",
+          "zh": "设备固件所基于的 SDK 提交（7-40 位小写十六进制）。"
+        }
+      },
+      "mtu": {
+        "type": "integer",
+        "enum": [23, 247, 517],
+        "note": {
+          "en": "Negotiated ATT MTU of the exercised session.",
+          "zh": "所演练会话协商出的 ATT MTU。"
+        }
+      },
+      "session_flow": {
+        "type": "string",
+        "note": {
+          "en": "Flow exercised, e.g. offer -> credential -> connect -> d2d_publish -> receipts.",
+          "zh": "所演练的流程，例如 offer -> credential -> connect -> d2d_publish -> receipts。"
+        }
+      },
+      "log_digest": {
+        "type": "string",
+        "pattern": "[0-9a-f]{64}",
+        "note": {
+          "en": "SHA-256 hex digest of the captured run log.",
+          "zh": "所采集运行日志的 SHA-256 十六进制摘要。"
+        }
+      },
+      "date": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "note": {
+          "en": "Run date in UTC, YYYY-MM-DD.",
+          "zh": "运行日期（UTC，YYYY-MM-DD）。"
+        }
+      },
+      "summary": {
+        "type": "object",
+        "bilingual": ["en", "zh"],
+        "note": {
+          "en": "What was observed on the wire and on the board, in both languages.",
+          "zh": "链路上与板卡上观察到的事实，双语填写。"
+        }
+      }
+    }
+  },
   "combinations": [
     {
       "id": "esp32s3-android",
@@ -25,8 +132,8 @@
         "offer": {
           "level": "host_simulated",
           "note": {
-            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
-            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理（代码已验证）。注意：Android 的原始特征读取期待裸 121 字节值，对该 URI 文本会失败；见对账报告。"
+            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same. Feature branch 23003e3b1 reads the characteristic as URI text and routes it through popopxPecsOfferValidate (code-verified); the released build still expects a bare 121-byte value and fails on the URI text.",
+            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理。特性分支 23003e3b1 将该特征值按 URI 文本读取并送入 popopxPecsOfferValidate（代码已验证）；已发布构建仍期待裸 121 字节值，对该 URI 文本会失败。"
           }
         },
         "session": {
@@ -90,8 +197,8 @@
         "offer": {
           "level": "host_simulated",
           "note": {
-            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same (code-verified). Caveat: the Android raw-characteristic read expects a bare 121-byte value and fails on the URI text; see the reconciliation report.",
-            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理（代码已验证）。注意：Android 的原始特征读取期待裸 121 字节值，对该 URI 文本会失败；见对账报告。"
+            "en": "The 0004 characteristic serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside; the host suite decodes that offer and checks its self-signature, and the Android QR/URI path (PecsPairing.parse) does the same. Feature branch 23003e3b1 reads the characteristic as URI text and routes it through popopxPecsOfferValidate (code-verified); the released build still expects a bare 121-byte value and fails on the URI text.",
+            "zh": "0004 特征下发 popopx://pair?v=1&d= URI，内含 121 字节 0xB8 Offer；主机套件解码该 Offer 并校验自签名，Android 二维码/URI 路径（PecsPairing.parse）同样处理。特性分支 23003e3b1 将该特征值按 URI 文本读取并送入 popopxPecsOfferValidate（代码已验证）；已发布构建仍期待裸 121 字节值，对该 URI 文本会失败。"
           }
         },
         "session": {
@@ -155,8 +262,8 @@
         "offer": {
           "level": "hardware_pending",
           "note": {
-            "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
-            "zh": "被客户端方言差距阻塞：固件下发 popopx://pair?v=1&d= URI，而 iOS Offer 解析器（特性分支 6bd192f7f）只接受自家的 pk/n 查询参数形态，对该 URI 报 offerInvalid；二进制 0xB8 Offer 仅在主机侧验证。"
+            "en": "The firmware serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside, and the host suite decodes that offer and checks its self-signature. The released iOS parser accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; feature branch 6d97c67e2 accepts the firmware shape and validates the embedded offer (source-verified). The lane stays hardware_pending until a board run exists.",
+            "zh": "固件下发 popopx://pair?v=1&d= URI 并内嵌 121 字节 0xB8 Offer，主机套件解码该 Offer 并校验自签名。已发布 iOS 解析器只接受自家 pk/n 查询参数形态，对该 URI 报 offerInvalid；特性分支 6d97c67e2 接受固件形态并校验内嵌 Offer（源码已验证）。在板卡运行出现之前，该通道保持 hardware_pending。"
           }
         },
         "session": {
@@ -220,8 +327,8 @@
         "offer": {
           "level": "hardware_pending",
           "note": {
-            "en": "Blocked by a client dialect gap: the firmware serves the popopx://pair?v=1&d= URI, but the iOS offer parser (feature branch 6bd192f7f) accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; the binary 0xB8 offer is verified on the host only.",
-            "zh": "被客户端方言差距阻塞：固件下发 popopx://pair?v=1&d= URI，而 iOS Offer 解析器（特性分支 6bd192f7f）只接受自家的 pk/n 查询参数形态，对该 URI 报 offerInvalid；二进制 0xB8 Offer 仅在主机侧验证。"
+            "en": "The firmware serves the popopx://pair?v=1&d= URI with the 121-byte 0xB8 offer inside, and the host suite decodes that offer and checks its self-signature. The released iOS parser accepts only its own pk/n query schema and fails the firmware URI with offerInvalid; feature branch 6d97c67e2 accepts the firmware shape and validates the embedded offer (source-verified). The lane stays hardware_pending until a board run exists.",
+            "zh": "固件下发 popopx://pair?v=1&d= URI 并内嵌 121 字节 0xB8 Offer，主机套件解码该 Offer 并校验自签名。已发布 iOS 解析器只接受自家 pk/n 查询参数形态，对该 URI 报 offerInvalid；特性分支 6d97c67e2 接受固件形态并校验内嵌 Offer（源码已验证）。在板卡运行出现之前，该通道保持 hardware_pending。"
           }
         },
         "session": {
@@ -365,6 +472,14 @@
       }
     ],
     "ci_runs": [
+      {
+        "id": 48679969081,
+        "commit": "72a915d",
+        "proves": {
+          "en": "Main push after the Round I merge: six jobs green with zero failed or skipped steps, the baseline for the v1.2.1 release.",
+          "zh": "Round I 合并后的 main 推送：六个作业全绿、零失败/跳过步骤，为 v1.2.1 发布的基线。"
+        }
+      },
       {
         "id": 47814835219,
         "commit": "d3d5c78",

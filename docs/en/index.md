@@ -56,7 +56,8 @@ of v1.2.0. It keeps every wire format and closes six gaps:
 |------|-------|
 | Version | 1.2.1 |
 | License | MIT |
-| Host CI | Release + ASan/UBSan CTest (18 entries), variant limits, fuzz smoke, gcovr coverage floor, constants check, docs parity, packaging |
+| Verification | Protocol & Host Verified (Compile & Host Simulated; Hardware Bring-up Pending) |
+| Host CI | Release + ASan/UBSan CTest (21 entries), variant limits, fuzz smoke, gcovr coverage floor, constants check, docs parity, packaging |
 | ESP32 | ESP-IDF component (`popopx/pecs`) + ESP32-S3 thermostat firmware |
 | STM32 | F407 and H563 stand-alone CMSIS cross-builds |
 | Zephyr | nRF52840 DK UART bench example (Zephyr 3.7.1) |
@@ -67,6 +68,10 @@ of v1.2.0. It keeps every wire format and closes six gaps:
 
 - [Quickstart](quickstart.md) — the five-call high-level API in one page.
 - [Getting started](getting-started.md) — build, test, flash in ten minutes.
+- [Trust boundary](trust-boundary.md) — where the trust anchors live and the
+  Mobile Profile v0.3 alignment status.
+- [Production checklist](production-checklist.md) — pre-ship checklist and
+  Path A/B/C integration.
 - [Pairing](pairing.md) — the QR-sized offer/credential exchange and its
   trust-anchor rules.
 - [Revocation](revocation.md) — signed CRLs with monotonic epochs.

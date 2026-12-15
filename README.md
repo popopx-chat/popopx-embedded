@@ -15,6 +15,8 @@ in which relays forward ciphertext they cannot read.
   v1.2 addendum: [`docs/PECS-v1.2.md`](docs/PECS-v1.2.md)
 - Docs: [`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
   site route map: [`docs/DOCS-MAP.md`](docs/DOCS-MAP.md) ·
+  [trust boundary](docs/en/trust-boundary.md) ·
+  [production checklist](docs/en/production-checklist.md) ·
   [mobile profile](docs/en/mobile-profile.md) · [porting](docs/en/porting.md)
 - License: MIT
 - Status: v1.2.1 — Phase 0 (crypto core), Phase 1 (sessions, routing, PAL),
@@ -25,6 +27,9 @@ in which relays forward ciphertext they cannot read.
   route advertisements; multi-publisher OTA; fail-closed entropy) and the
   v1.2.1 security closure (pairing replay persistence, identity-provider
   ABI 2, two-slot CRL, authorization chain gate, signed route adverts)
+- Source of truth: tag v1.2.1
+- Verification status: Protocol & Host Verified (Compile & Host Simulated;
+  Hardware Bring-up Pending)
 
 ## Features
 
@@ -127,8 +132,8 @@ cmake --build build-san -j
 (cd build-san && ctest --output-on-failure)
 ```
 
-Requirements: a C11 compiler and CMake >= 3.16. The test matrix is 17 unit
-suites plus the `cli_tools` end-to-end script (18 ctest entries). CI runs
+Requirements: a C11 compiler and CMake >= 3.16. The test matrix is 20 unit
+suites plus the `cli_tools` end-to-end script (21 ctest entries). CI runs
 the same two trees plus a variant-limits differential build, a
 200k-mutation fuzz smoke, the gcovr coverage floor (`core/`, 93%), the
 generated-constants check, the docs parity gate and packaging.
@@ -271,6 +276,8 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
   v1.2 增补：[`docs/PECS-v1.2.md`](docs/PECS-v1.2.md)
 - 文档：[`docs/en/`](docs/en/index.md) · [`docs/zh-Hans/`](docs/zh-Hans/index.md) ·
   站点路由表：[`docs/DOCS-MAP.md`](docs/DOCS-MAP.md) ·
+  [信任边界](docs/zh-Hans/trust-boundary.md) ·
+  [生产检查清单](docs/zh-Hans/production-checklist.md) ·
   [移动端配置](docs/zh-Hans/mobile-profile.md) · [移植](docs/zh-Hans/porting.md)
 - 许可证：MIT
 - 状态：v1.2.1 —— Phase 0（密码学核心）、Phase 1（会话、路由、PAL）、
@@ -279,6 +286,8 @@ PECS 定义 Popopx 设备间（D2D）通信的线路格式与信任模型：Ed25
   与 RP2040 样例）、v1.2 加固（会话超时、毒化与换钥；路由通告；
   多发布方 OTA；失败即关闭的熵源）以及 v1.2.1 安全收敛（配对重放持久化、
   身份提供者 ABI 2、双槽 CRL、授权链闸门、签名路由通告）
+- 单一事实来源：tag v1.2.1
+- 验证状态：协议与主机已验证（编译与主机模拟；真机 Bring-up 待完成）
 
 ## 特性
 
@@ -368,8 +377,8 @@ cmake --build build-san -j
 (cd build-san && ctest --output-on-failure)
 ```
 
-要求：C11 编译器与 CMake >= 3.16。测试矩阵为 17 个单元套件加
-`cli_tools` 端到端脚本（共 18 项 ctest）。CI 运行同样两棵构建树，外加
+要求：C11 编译器与 CMake >= 3.16。测试矩阵为 20 个单元套件加
+`cli_tools` 端到端脚本（共 21 项 ctest）。CI 运行同样两棵构建树，外加
 变体限制差分构建、20 万次变异模糊冒烟、gcovr 覆盖率下限（`core/`，93%）、
 生成常量校验、文档一致性门禁与打包。
 

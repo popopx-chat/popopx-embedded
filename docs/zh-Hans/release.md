@@ -52,7 +52,7 @@ shasum -a 256 -c SHA256SUMS        # macOS
 
 每次推送到 `main` 与每个拉取请求都会运行：
 
-1. **host** —— Release CTest 与 ASan/UBSan CTest（18 项，含
+1. **host** —— Release CTest 与 ASan/UBSan CTest（21 项，含
    `cli_tools` 端到端）、变体限制差分构建
    （`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`）、
    20 万次变异模糊冒烟、gcovr 覆盖率下限（`core/` 上

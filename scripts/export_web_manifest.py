@@ -80,6 +80,24 @@ HW_COMBOS = {
     "nrf52840-ios": ("nrf52840", "ios"),
 }
 HW_BOARDS = ("esp32s3", "stm32f407", "stm32h563", "nrf52840", "rp2040")
+HW_VERIFICATION_TIERS = ("compile_and_host_simulated", "hardware_verified")
+HW_RUN_REQUIRED = ("id", "board", "board_rev", "client_platform",
+                   "client_build", "sdk_commit", "mtu", "session_flow",
+                   "log_digest", "date", "summary")
+HW_RUN_FIELDS = {
+    "id": {"type": "integer"},
+    "board": {"type": "string", "enum": list(HW_BOARDS)},
+    "board_rev": {"type": "string"},
+    "client_platform": {"type": "string", "enum": ["android", "ios"]},
+    "client_build": {"type": "string"},
+    "sdk_commit": {"type": "string", "pattern": r"[0-9a-f]{7,40}"},
+    "mtu": {"type": "integer", "enum": [23, 247, 517]},
+    "session_flow": {"type": "string"},
+    "log_digest": {"type": "string", "pattern": r"[0-9a-f]{64}"},
+    "date": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+    "summary": {"type": "object", "bilingual": ["en", "zh"]},
+}
+TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
 
 # The evidence page must quote the host-suite check counts the hardware
 # matrix records; every match is compared, so an edited number fails.
@@ -251,6 +269,82 @@ def _check_path_list(where, paths, failures):
     return ok
 
 
+def _validate_hardware_run(where, run, failures):
+    if not isinstance(run, dict):
+        failures.append("%s: entry is not an object" % where)
+        return
+    missing = sorted(set(HW_RUN_REQUIRED) - set(run))
+    extra = sorted(set(run) - set(HW_RUN_REQUIRED))
+    if missing:
+        failures.append("%s: missing fields %s" % (where, missing))
+    if extra:
+        failures.append("%s: unknown fields %s" % (where, extra))
+    rid = run.get("id")
+    if isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0:
+        failures.append("%s: id must be a positive integer" % where)
+    if run.get("board") not in HW_BOARDS:
+        failures.append("%s: board %r not in %s"
+                        % (where, run.get("board"), list(HW_BOARDS)))
+    for key in ("board_rev", "client_build", "session_flow"):
+        value = run.get(key)
+        if not isinstance(value, str) or not value:
+            failures.append("%s: %s must be a non-empty string"
+                            % (where, key))
+    if run.get("client_platform") not in ("android", "ios"):
+        failures.append("%s: client_platform %r not in ['android', 'ios']"
+                        % (where, run.get("client_platform")))
+    mtu = run.get("mtu")
+    if isinstance(mtu, bool) or mtu not in (23, 247, 517):
+        failures.append("%s: mtu %r not in [23, 247, 517]" % (where, mtu))
+    for key in ("sdk_commit", "log_digest", "date"):
+        value = run.get(key)
+        pattern = HW_RUN_FIELDS[key]["pattern"]
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            failures.append("%s: %s %r does not match %s"
+                            % (where, key, value, pattern))
+    bilingual(run.get("summary"), where + ".summary", failures)
+
+
+def _validate_hw_run_template(template, failures):
+    if not isinstance(template, dict):
+        failures.append("hardware-matrix: hardware_run_template must be an "
+                        "object")
+        return
+    bilingual(template.get("description"),
+              "hardware-matrix hardware_run_template.description", failures)
+    required = template.get("required_fields")
+    if (not isinstance(required, list)
+            or sorted(map(str, required)) != sorted(HW_RUN_REQUIRED)):
+        failures.append("hardware-matrix: hardware_run_template."
+                        "required_fields must be exactly %s"
+                        % list(HW_RUN_REQUIRED))
+    fields = template.get("fields")
+    if (not isinstance(fields, dict)
+            or sorted(fields) != sorted(HW_RUN_REQUIRED)):
+        failures.append("hardware-matrix: hardware_run_template.fields must "
+                        "be keyed exactly %s" % list(HW_RUN_REQUIRED))
+        return
+    for key in HW_RUN_REQUIRED:
+        spec = fields[key]
+        where = "hardware-matrix hardware_run_template.fields.%s" % key
+        if not isinstance(spec, dict):
+            failures.append("%s: not an object" % where)
+            continue
+        want = HW_RUN_FIELDS[key]
+        if spec.get("type") != want["type"]:
+            failures.append("%s: type %r != %r"
+                            % (where, spec.get("type"), want["type"]))
+        bilingual(spec.get("note"), where + ".note", failures)
+        for option in ("enum", "pattern", "bilingual"):
+            if option in want:
+                if spec.get(option) != want[option]:
+                    failures.append("%s: %s %r != %r"
+                                    % (where, option, spec.get(option),
+                                       want[option]))
+            elif option in spec:
+                failures.append("%s: unexpected %s" % (where, option))
+
+
 def validate_hardware_matrix(failures):
     """Validate scripts/hardware-matrix.json; return its exported text."""
     doc = load_source(HARDWARE_MATRIX, failures)
@@ -264,6 +358,16 @@ def validate_hardware_matrix(failures):
                             % (HARDWARE_MATRIX, schema, SOURCE_SCHEMA_VERSION))
     except (KeyError, TypeError) as exc:
         failures.append("%s: %s" % (HARDWARE_MATRIX, exc))
+
+    tag = doc.get("sdk_tag")
+    if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
+        failures.append("hardware-matrix: sdk_tag %r must look like vX.Y.Z"
+                        % (tag,))
+    tier = doc.get("verification_tier")
+    if tier not in HW_VERIFICATION_TIERS:
+        failures.append("hardware-matrix: verification_tier %r not in %s"
+                        % (tier, list(HW_VERIFICATION_TIERS)))
+    _validate_hw_run_template(doc.get("hardware_run_template"), failures)
 
     levels = doc.get("verification_levels")
     if (not isinstance(levels, dict)
@@ -430,26 +534,16 @@ def validate_hardware_matrix(failures):
                             "be a list")
         else:
             for run in hw_runs:
-                if not isinstance(run, dict):
-                    failures.append("hardware-matrix: hardware_runs entry is "
-                                    "not an object")
-                    continue
-                rid = run.get("id")
-                if isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0:
-                    failures.append("hardware-matrix: hardware_runs id must "
-                                    "be a positive integer")
-                if run.get("board") not in HW_BOARDS:
-                    failures.append("hardware-matrix: hardware_runs board %r "
-                                    "not in %s"
-                                    % (run.get("board"), list(HW_BOARDS)))
-                date = run.get("date")
-                if not isinstance(date, str) or not re.fullmatch(
-                        r"\d{4}-\d{2}-\d{2}", date):
-                    failures.append("hardware-matrix: hardware_runs date "
-                                    "must be YYYY-MM-DD")
-                bilingual(run.get("summary"),
-                          "hardware-matrix hardware_runs %s.summary" % rid,
-                          failures)
+                _validate_hardware_run("hardware-matrix hardware_runs",
+                                       run, failures)
+            if tier == "hardware_verified" and not hw_runs:
+                failures.append("hardware-matrix: verification_tier "
+                                "'hardware_verified' requires a recorded "
+                                "hardware_runs entry")
+            if hw_runs and tier == "compile_and_host_simulated":
+                failures.append("hardware-matrix: hardware_runs is non-empty "
+                                "but verification_tier is still "
+                                "compile_and_host_simulated")
 
     # The evidence page may only quote check counts the ledger records.
     expected = sorted(host_tests)
@@ -572,6 +666,10 @@ def build_manifest():
     transport_doc = load_source(TRANSPORT_MATRIX, failures) or {}
     release_doc = load_source(RELEASE_MANIFEST, failures) or {}
     hardware_doc, hardware_text = validate_hardware_matrix(failures)
+    if (hardware_doc and version is not None
+            and hardware_doc.get("sdk_tag") != "v" + version):
+        failures.append("hardware-matrix: sdk_tag %r != v%s"
+                        % (hardware_doc.get("sdk_tag"), version))
 
     for rel, doc in ((TRANSPORT_MATRIX, transport_doc),
                      (RELEASE_MANIFEST, release_doc),

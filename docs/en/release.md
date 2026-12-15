@@ -54,7 +54,7 @@ Then compare `release-manifest.json` `commit` with the tagged commit and
 
 Every push to `main` and every pull request runs:
 
-1. **host** — Release CTest and ASan/UBSan CTest (18 entries including the
+1. **host** — Release CTest and ASan/UBSan CTest (21 entries including the
    `cli_tools` end-to-end), a variant-limits differential build
    (`-DPECS_MAX_ROUTES=24 -DPECS_RX_QUEUE_BYTES=4096 -DPECS_MAX_TTL=8`),
    a 200k-mutation fuzz smoke, the gcovr coverage floor
