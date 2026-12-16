@@ -76,6 +76,9 @@ authority key provision a device over BLE instead of a programmer:
   and after each phone connection; it may be empty before initialisation.
   The reference adapters also print it on the serial console as the QR
   content, so the phone can scan the QR code or read this characteristic.
+  The normative grammar, the 121-byte binary layout behind the URI, the
+  validation pipeline and the cross-platform vector corpus are fixed by
+  the [Offer contract](offer-contract-v0.3.md).
 - **Auth (5ec50005, Read + Write).** The write carries one complete
   encoded credential — the `popopx_credential_encode()` output with the
   signature appended, at most `PECS_CRED_MAX_SIZE` (193) bytes, no length
@@ -384,6 +387,10 @@ cfg.time_ms_ctx = &clock;
 - Treat a poisoned or FAILED session as a user-visible failure. Never
   retry it silently in the background; recovery is an explicit new
   handshake (or a re-arm via `popopx_connect()`).
+
+## Client conformance (informative)
+
+This section is informative; the wire text above is the contract. The current state of the two phone clients is tracked in [Interop evidence](interop-evidence.md) and in the [cross-platform reconciliation report](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md): Android `feat/android-parity` @ `23003e3b1` speaks the binary credential, B/K/E fragment and signed-int8 Auth-status contract end to end and reads the `0004` value as the firmware URI text, routing it through `popopxPecsOfferValidate` (code-verified); iOS `feat/ios-dev` @ `6d97c67e2` implements the same binary contract and its Offer parser accepts the firmware `popopx://pair?v=1&d=` URI and validates the embedded 121-byte `0xB8` offer (source-verified), while its live UI still drives the JSON control path and the Noise session has no production call site. Released builds of both apps lag behind these branches, and neither client initiates the role-locked rekey. No client/board combination has been verified on hardware yet. The earlier 2026-12-07 reconciliation snapshot (`7287f9702` / `6bd192f7f`) is historical.
 
 ## Conformance checklist
 
