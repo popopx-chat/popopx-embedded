@@ -78,6 +78,56 @@ static int mock_smp_send(void *ctx, const char *recipient_fp,
     return POPOPX_HAL_OK;
 }
 
+static int mock_smp_send_public(void *ctx, const char *recipient_fp,
+                                const char *relay_address,
+                                const uint8_t recipient_key[32],
+                                const char *queue_id,
+                                const uint8_t *data, size_t len)
+{
+    mock_hal *m = (mock_hal *)ctx;
+    if (!m || !relay_address || !recipient_key || (!data && len > 0))
+        return POPOPX_HAL_ERR_ARG;
+    m->smp_public_calls++;
+    if (m->smp_public_queue_full)
+        return POPOPX_HAL_ERR_BUFFER;
+    if (m->smp_public_fail || m->smp_fail)
+        return POPOPX_HAL_ERR_IO;
+    if (len > MOCK_SMP_PUBLIC_DATA_MAX)
+        return POPOPX_HAL_ERR_BUFFER;
+    if (m->public_frame_count < MOCK_MAX_SMP_PUBLIC_FRAMES) {
+        mock_public_frame *f = &m->public_frames[m->public_frame_count];
+        memcpy(f->data, data, len);
+        f->len = len;
+        if (recipient_fp) {
+            size_t n = strlen(recipient_fp);
+            if (n > sizeof(f->recipient) - 1u)
+                n = sizeof(f->recipient) - 1u;
+            memcpy(f->recipient, recipient_fp, n);
+            f->recipient[n] = '\0';
+        }
+        {
+            size_t n = strlen(relay_address);
+            if (n > sizeof(f->relay_address) - 1u)
+                n = sizeof(f->relay_address) - 1u;
+            memcpy(f->relay_address, relay_address, n);
+            f->relay_address[n] = '\0';
+        }
+        memcpy(f->recipient_key, recipient_key, 32);
+        if (queue_id) {
+            size_t n = strlen(queue_id);
+            if (n > sizeof(f->queue_id) - 1u)
+                n = sizeof(f->queue_id) - 1u;
+            memcpy(f->queue_id, queue_id, n);
+            f->queue_id[n] = '\0';
+        } else {
+            f->queue_id[0] = '\0';
+        }
+        m->public_frame_count++;
+    }
+    m->smp_public_ok_count++;
+    return POPOPX_HAL_OK;
+}
+
 static int mock_ble_ready_fn(void *ctx)
 {
     mock_hal *m = (mock_hal *)ctx;
@@ -159,6 +209,7 @@ void mock_hal_init(mock_hal *m, popopx_hal *hal)
     m->ops.random_bytes = mock_random_bytes;
     m->ops.smp_is_online = mock_smp_is_online;
     m->ops.smp_send = mock_smp_send;
+    m->ops.smp_send_public = mock_smp_send_public;
     m->ops.ble_ready = mock_ble_ready_fn;
     m->ops.ble_send = mock_ble_send;
     m->ops.storage_read = mock_storage_read;
@@ -178,6 +229,9 @@ void mock_hal_clear_transmissions(mock_hal *m)
     m->ble_ok_count = 0;
     m->smp_frame_count = 0;
     m->ble_frame_count = 0;
+    m->smp_public_calls = 0;
+    m->smp_public_ok_count = 0;
+    m->public_frame_count = 0;
 }
 
 void mock_hal_advance(mock_hal *m, uint64_t delta_ms)

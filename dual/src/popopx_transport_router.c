@@ -144,6 +144,119 @@ static void normalize_config(const popopx_transport_router_config *in,
         memcpy(out->sender_id, default_sender, 8);
 }
 
+/* ---- Route helpers ----------------------------------------------------- */
+
+static int router_bounded_strlen(const char *s, size_t max_len,
+                                 size_t *out_len)
+{
+    const char *nul;
+
+    if (!s || !out_len)
+        return POPOPX_ROUTER_ERR_ARG;
+    nul = (const char *)memchr(s, '\0', max_len + 1u);
+    if (!nul)
+        return POPOPX_ROUTER_ERR_ARG;
+    *out_len = (size_t)(nul - s);
+    return POPOPX_ROUTER_OK;
+}
+
+static int router_key_is_zero(const uint8_t *key)
+{
+    uint8_t acc = 0u;
+    size_t i;
+
+    for (i = 0; i < POPOPX_SMP_BRIDGE_KEY_LEN; i++)
+        acc |= key[i];
+    return acc == 0u;
+}
+
+static int normalize_smp_route(const popopx_router_smp_route *in,
+                               popopx_contact_route *out)
+{
+    size_t len = 0;
+    int rc;
+
+    if (!out)
+        return POPOPX_ROUTER_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    if (!in) {
+        out->smp_mode = POPOPX_ROUTER_SMP_MODE_GATEWAY_V1;
+        return POPOPX_ROUTER_OK;
+    }
+    if (in->mode != POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 &&
+        in->mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+        return POPOPX_ROUTER_ERR_ARG;
+    if (in->mode == POPOPX_ROUTER_SMP_MODE_GATEWAY_V1) {
+        out->smp_mode = POPOPX_ROUTER_SMP_MODE_GATEWAY_V1;
+        return POPOPX_ROUTER_OK;
+    }
+    if (!in->relay_address)
+        return POPOPX_ROUTER_ERR_ARG;
+    rc = router_bounded_strlen(in->relay_address,
+                               POPOPX_ROUTER_MAX_RELAY_ADDRESS, &len);
+    if (rc != POPOPX_ROUTER_OK || len == 0u)
+        return POPOPX_ROUTER_ERR_ARG;
+    if (router_key_is_zero(in->recipient_key))
+        return POPOPX_ROUTER_ERR_ARG;
+    out->smp_mode = POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2;
+    out->relay_address_len = len;
+    memcpy(out->relay_address, in->relay_address, len);
+    out->relay_address[len] = '\0';
+    memcpy(out->recipient_key, in->recipient_key,
+           POPOPX_SMP_BRIDGE_KEY_LEN);
+    if (in->queue_id) {
+        rc = router_bounded_strlen(in->queue_id,
+                                   POPOPX_ROUTER_MAX_QUEUE_ID, &len);
+        if (rc != POPOPX_ROUTER_OK)
+            return POPOPX_ROUTER_ERR_ARG;
+        out->queue_id_len = len;
+        if (len > 0u)
+            memcpy(out->queue_id, in->queue_id, len);
+        out->queue_id[len] = '\0';
+    }
+    return POPOPX_ROUTER_OK;
+}
+
+static void record_apply_route(popopx_outbox_record *rec,
+                               const popopx_contact_route *route)
+{
+    rec->smp_mode = route->smp_mode;
+    rec->has_public_route = 0;
+    rec->relay_address_len = 0;
+    rec->relay_address[0] = '\0';
+    memset(rec->recipient_key, 0, sizeof(rec->recipient_key));
+    rec->queue_id_len = 0;
+    rec->queue_id[0] = '\0';
+    if (route->smp_mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+        return;
+    rec->has_public_route = 1;
+    rec->relay_address_len = route->relay_address_len;
+    memcpy(rec->relay_address, route->relay_address,
+           route->relay_address_len);
+    rec->relay_address[route->relay_address_len] = '\0';
+    memcpy(rec->recipient_key, route->recipient_key,
+           POPOPX_SMP_BRIDGE_KEY_LEN);
+    rec->queue_id_len = route->queue_id_len;
+    if (route->queue_id_len > 0u)
+        memcpy(rec->queue_id, route->queue_id, route->queue_id_len);
+    rec->queue_id[route->queue_id_len] = '\0';
+    rec->flags |= POPOPX_OUTBOX_FLAG_SMP_ROUTE;
+}
+
+static size_t find_contact_route_index(const popopx_transport_router *r,
+                                       const char *fp, size_t fp_len)
+{
+    size_t i;
+
+    for (i = 0; i < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++) {
+        const popopx_contact_route *route = &r->contact_routes[i];
+        if (route->used && route->recipient_fp_len == fp_len &&
+            memcmp(route->recipient_fp, fp, fp_len) == 0)
+            return i;
+    }
+    return POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY;
+}
+
 /* ---- Persistence ------------------------------------------------------- */
 
 static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
@@ -151,6 +264,7 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
 {
     size_t pos = 0;
     uint8_t count = 0;
+    uint8_t route_count = 0;
     size_t i;
     uint32_t crc;
 
@@ -163,25 +277,47 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
         if (r->outbox[i].used)
             count++;
     }
+    for (i = 0; i < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++) {
+        if (r->contact_routes[i].used)
+            route_count++;
+    }
     out[pos++] = count;
-    out[pos++] = 0;
+    out[pos++] = route_count;
     out[pos++] = 0;
     for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
         const popopx_outbox_record *rec = &r->outbox[i];
         size_t fp_len;
+        size_t payload_len;
+        size_t route_ext_len = 0;
+        uint8_t rec_flags;
         if (!rec->used)
             continue;
         fp_len = rec->recipient_fp_len;
+        payload_len = rec->payload_len;
         if (fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
-            rec->payload_len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
+            payload_len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
             return 0;
-        if (pos + 37u + fp_len + rec->payload_len + 4u > cap)
+        rec_flags = (uint8_t)(rec->flags & 0x03u);
+        if (rec->has_public_route) {
+            if (rec->smp_mode !=
+                    POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 ||
+                rec->relay_address_len == 0u ||
+                rec->relay_address_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
+                rec->queue_id_len > POPOPX_ROUTER_MAX_QUEUE_ID ||
+                router_key_is_zero(rec->recipient_key))
+                return 0;
+            rec_flags |= POPOPX_OUTBOX_FLAG_SMP_ROUTE;
+            route_ext_len = 1u + 2u + rec->relay_address_len +
+                            POPOPX_SMP_BRIDGE_KEY_LEN + 2u +
+                            rec->queue_id_len;
+        }
+        if (pos + 37u + fp_len + payload_len + route_ext_len + 4u > cap)
             return 0;
         out[pos++] = rec->status;
-        out[pos++] = (uint8_t)(rec->flags & 0x03u);
+        out[pos++] = rec_flags;
         out[pos++] = (uint8_t)fp_len;
-        out[pos++] = (uint8_t)(rec->payload_len >> 8);
-        out[pos++] = (uint8_t)(rec->payload_len & 0xFFu);
+        out[pos++] = (uint8_t)(payload_len >> 8);
+        out[pos++] = (uint8_t)(payload_len & 0xFFu);
         memcpy(out + pos, rec->id, 16);
         pos += 16u;
         memcpy(out + pos, rec->recipient_id, 8);
@@ -192,9 +328,77 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
             memcpy(out + pos, rec->recipient_fp, fp_len);
             pos += fp_len;
         }
-        if (rec->payload_len > 0) {
-            memcpy(out + pos, rec->payload, rec->payload_len);
-            pos += rec->payload_len;
+        if (payload_len > 0) {
+            memcpy(out + pos, rec->payload, payload_len);
+            pos += payload_len;
+        }
+        if (rec->has_public_route) {
+            size_t relay_len = rec->relay_address_len;
+            size_t queue_len = rec->queue_id_len;
+            out[pos++] = rec->smp_mode;
+            out[pos++] = (uint8_t)(relay_len >> 8);
+            out[pos++] = (uint8_t)(relay_len & 0xFFu);
+            memcpy(out + pos, rec->relay_address, relay_len);
+            pos += relay_len;
+            memcpy(out + pos, rec->recipient_key,
+                   POPOPX_SMP_BRIDGE_KEY_LEN);
+            pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+            out[pos++] = (uint8_t)(queue_len >> 8);
+            out[pos++] = (uint8_t)(queue_len & 0xFFu);
+            if (queue_len > 0u) {
+                memcpy(out + pos, rec->queue_id, queue_len);
+                pos += queue_len;
+            }
+        }
+    }
+    for (i = 0; i < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++) {
+        const popopx_contact_route *route = &r->contact_routes[i];
+        size_t fp_len;
+        size_t relay_len;
+        size_t queue_len;
+        size_t needed;
+        if (!route->used)
+            continue;
+        fp_len = route->recipient_fp_len;
+        relay_len = route->relay_address_len;
+        queue_len = route->queue_id_len;
+        if (fp_len == 0u || fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
+            relay_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
+            queue_len > POPOPX_ROUTER_MAX_QUEUE_ID)
+            return 0;
+        if (route->smp_mode ==
+            POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2) {
+            if (relay_len == 0u ||
+                router_key_is_zero(route->recipient_key))
+                return 0;
+        } else if (route->smp_mode ==
+                   POPOPX_ROUTER_SMP_MODE_GATEWAY_V1) {
+            if (relay_len != 0u || queue_len != 0u)
+                return 0;
+        } else {
+            return 0;
+        }
+        needed = 6u + fp_len + relay_len + POPOPX_SMP_BRIDGE_KEY_LEN +
+                 queue_len;
+        if (pos + needed + 4u > cap)
+            return 0;
+        out[pos++] = (uint8_t)fp_len;
+        out[pos++] = route->smp_mode;
+        out[pos++] = (uint8_t)(relay_len >> 8);
+        out[pos++] = (uint8_t)(relay_len & 0xFFu);
+        out[pos++] = (uint8_t)(queue_len >> 8);
+        out[pos++] = (uint8_t)(queue_len & 0xFFu);
+        memcpy(out + pos, route->recipient_fp, fp_len);
+        pos += fp_len;
+        if (relay_len > 0u) {
+            memcpy(out + pos, route->relay_address, relay_len);
+            pos += relay_len;
+        }
+        memcpy(out + pos, route->recipient_key, POPOPX_SMP_BRIDGE_KEY_LEN);
+        pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+        if (queue_len > 0u) {
+            memcpy(out + pos, route->queue_id, queue_len);
+            pos += queue_len;
         }
     }
     crc = px_crc32(out, pos);
@@ -231,7 +435,9 @@ static int load_outbox(popopx_transport_router *r)
     size_t len = 0;
     int rc;
     size_t pos;
+    size_t body_end;
     uint8_t count;
+    uint8_t route_count;
     size_t i;
     uint32_t stored_crc;
     uint32_t calc_crc;
@@ -248,33 +454,40 @@ static int load_outbox(popopx_transport_router *r)
     if (memcmp(r->io_scratch, k_magic, 4) != 0 || r->io_scratch[4] != 1)
         return POPOPX_ROUTER_ERR_FORMAT;
     count = r->io_scratch[5];
-    if (count > POPOPX_ROUTER_OUTBOX_CAPACITY)
+    route_count = r->io_scratch[6];
+    if (count > POPOPX_ROUTER_OUTBOX_CAPACITY ||
+        route_count > POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY ||
+        r->io_scratch[7] != 0u)
         return POPOPX_ROUTER_ERR_FORMAT;
     stored_crc = px_ld32be(r->io_scratch + len - 4u);
     calc_crc = px_crc32(r->io_scratch, len - 4u);
     if (stored_crc != calc_crc)
         return POPOPX_ROUTER_ERR_FORMAT;
     pos = 8u;
+    body_end = len - 4u;
     for (i = 0; i < (size_t)count; i++) {
         popopx_outbox_record *rec = &r->outbox[i];
         size_t rec_end;
         uint8_t fp_len;
+        uint8_t flags;
         size_t payload_len;
-        if (pos + 37u > len - 4u)
+        if (pos + 37u > body_end)
             return POPOPX_ROUTER_ERR_FORMAT;
         memset(rec, 0, sizeof(*rec));
         rec->used = 1;
         rec->status = r->io_scratch[pos++];
-        rec->flags = r->io_scratch[pos++];
+        flags = r->io_scratch[pos++];
         fp_len = r->io_scratch[pos++];
         payload_len = ((size_t)r->io_scratch[pos] << 8) |
                       (size_t)r->io_scratch[pos + 1u];
         pos += 2u;
         if (rec->status > POPOPX_OUTBOX_DELIVERED ||
-            (rec->flags & (uint8_t)~0x03u) != 0 ||
+            (flags & (uint8_t)~0x07u) != 0 ||
             fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
             payload_len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
             return POPOPX_ROUTER_ERR_FORMAT;
+        rec->flags = flags;
+        rec->smp_mode = POPOPX_ROUTER_SMP_MODE_GATEWAY_V1;
         memcpy(rec->id, r->io_scratch + pos, 16);
         pos += 16u;
         memcpy(rec->recipient_id, r->io_scratch + pos, 8);
@@ -282,7 +495,7 @@ static int load_outbox(popopx_transport_router *r)
         rec->sent_at_wall_ms = px_ld64be(r->io_scratch + pos);
         pos += 8u;
         rec_end = pos + (size_t)fp_len + payload_len;
-        if (rec_end > len - 4u)
+        if (rec_end > body_end)
             return POPOPX_ROUTER_ERR_FORMAT;
         if (fp_len > 0) {
             memcpy(rec->recipient_fp, r->io_scratch + pos, fp_len);
@@ -296,13 +509,129 @@ static int load_outbox(popopx_transport_router *r)
             pos += payload_len;
         }
         rec->payload_len = payload_len;
+        if ((flags & POPOPX_OUTBOX_FLAG_SMP_ROUTE) != 0) {
+            uint8_t mode;
+            size_t relay_len;
+            size_t queue_len;
+            if (body_end - pos < 1u)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            mode = r->io_scratch[pos++];
+            if (mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            if (body_end - pos < 2u)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            relay_len = ((size_t)r->io_scratch[pos] << 8) |
+                        (size_t)r->io_scratch[pos + 1u];
+            pos += 2u;
+            if (relay_len == 0u ||
+                relay_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
+                body_end - pos < relay_len)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            if (memchr(r->io_scratch + pos, '\0', relay_len) != NULL)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            memcpy(rec->relay_address, r->io_scratch + pos, relay_len);
+            rec->relay_address[relay_len] = '\0';
+            rec->relay_address_len = relay_len;
+            pos += relay_len;
+            if (body_end - pos < POPOPX_SMP_BRIDGE_KEY_LEN)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            memcpy(rec->recipient_key, r->io_scratch + pos,
+                   POPOPX_SMP_BRIDGE_KEY_LEN);
+            if (router_key_is_zero(rec->recipient_key))
+                return POPOPX_ROUTER_ERR_FORMAT;
+            pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+            if (body_end - pos < 2u)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            queue_len = ((size_t)r->io_scratch[pos] << 8) |
+                        (size_t)r->io_scratch[pos + 1u];
+            pos += 2u;
+            if (queue_len > POPOPX_ROUTER_MAX_QUEUE_ID ||
+                body_end - pos < queue_len)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            if (queue_len > 0u &&
+                memchr(r->io_scratch + pos, '\0', queue_len) != NULL)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            if (queue_len > 0u) {
+                memcpy(rec->queue_id, r->io_scratch + pos, queue_len);
+                pos += queue_len;
+            }
+            rec->queue_id[queue_len] = '\0';
+            rec->queue_id_len = queue_len;
+            rec->has_public_route = 1;
+            rec->smp_mode = mode;
+        }
         bytes_to_hex(rec->id, 16, rec->id_hex);
         if (rec->status == POPOPX_OUTBOX_BLE_SENT)
             rec->flags |= POPOPX_OUTBOX_FLAG_BLE_SENT;
         if (rec->status == POPOPX_OUTBOX_BRIDGED)
             rec->flags |= POPOPX_OUTBOX_FLAG_SMP_SENT;
     }
-    if (pos != len - 4u)
+    for (i = 0; i < (size_t)route_count; i++) {
+        popopx_contact_route *route = &r->contact_routes[i];
+        size_t fp_len;
+        size_t relay_len;
+        size_t queue_len;
+        size_t needed;
+        uint8_t mode;
+        if (body_end - pos < 6u)
+            return POPOPX_ROUTER_ERR_FORMAT;
+        fp_len = r->io_scratch[pos++];
+        mode = r->io_scratch[pos++];
+        relay_len = ((size_t)r->io_scratch[pos] << 8) |
+                    (size_t)r->io_scratch[pos + 1u];
+        pos += 2u;
+        queue_len = ((size_t)r->io_scratch[pos] << 8) |
+                    (size_t)r->io_scratch[pos + 1u];
+        pos += 2u;
+        if (fp_len == 0u || fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
+            (mode != POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 &&
+             mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2) ||
+            relay_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
+            queue_len > POPOPX_ROUTER_MAX_QUEUE_ID)
+            return POPOPX_ROUTER_ERR_FORMAT;
+        if (mode == POPOPX_ROUTER_SMP_MODE_GATEWAY_V1) {
+            if (relay_len != 0u || queue_len != 0u)
+                return POPOPX_ROUTER_ERR_FORMAT;
+        } else if (relay_len == 0u) {
+            return POPOPX_ROUTER_ERR_FORMAT;
+        }
+        needed = fp_len + relay_len + POPOPX_SMP_BRIDGE_KEY_LEN +
+                 queue_len;
+        if (body_end - pos < needed)
+            return POPOPX_ROUTER_ERR_FORMAT;
+        memset(route, 0, sizeof(*route));
+        route->used = 1;
+        route->smp_mode = mode;
+        if (memchr(r->io_scratch + pos, '\0', fp_len) != NULL)
+            return POPOPX_ROUTER_ERR_FORMAT;
+        memcpy(route->recipient_fp, r->io_scratch + pos, fp_len);
+        route->recipient_fp[fp_len] = '\0';
+        route->recipient_fp_len = fp_len;
+        pos += fp_len;
+        if (relay_len > 0u) {
+            if (memchr(r->io_scratch + pos, '\0', relay_len) != NULL)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            memcpy(route->relay_address, r->io_scratch + pos, relay_len);
+            route->relay_address[relay_len] = '\0';
+            route->relay_address_len = relay_len;
+            pos += relay_len;
+        }
+        memcpy(route->recipient_key, r->io_scratch + pos,
+               POPOPX_SMP_BRIDGE_KEY_LEN);
+        if (mode == POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 &&
+            router_key_is_zero(route->recipient_key))
+            return POPOPX_ROUTER_ERR_FORMAT;
+        pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+        if (queue_len > 0u) {
+            if (memchr(r->io_scratch + pos, '\0', queue_len) != NULL)
+                return POPOPX_ROUTER_ERR_FORMAT;
+            memcpy(route->queue_id, r->io_scratch + pos, queue_len);
+            route->queue_id[queue_len] = '\0';
+            route->queue_id_len = queue_len;
+            pos += queue_len;
+        }
+    }
+    if (pos != body_end)
         return POPOPX_ROUTER_ERR_FORMAT;
     return POPOPX_ROUTER_OK;
 }
@@ -328,6 +657,7 @@ int popopx_transport_router_init(popopx_transport_router *router, const popopx_h
     rc = load_outbox(router);
     if (rc != POPOPX_ROUTER_OK) {
         memset(router->outbox, 0, sizeof(router->outbox));
+        memset(router->contact_routes, 0, sizeof(router->contact_routes));
         return rc;
     }
     router->last_persist_error = POPOPX_HAL_OK;
@@ -340,6 +670,7 @@ void popopx_transport_router_deinit(popopx_transport_router *router)
         return;
     popopx_mesh_assembler_destroy(&router->assembler);
     memset(router->outbox, 0, sizeof(router->outbox));
+    memset(router->contact_routes, 0, sizeof(router->contact_routes));
     memset(&router->dedup, 0, sizeof(router->dedup));
 }
 
@@ -542,14 +873,27 @@ static int route_try_smp(popopx_transport_router *r, popopx_outbox_record *rec,
 
     rec->has_smp_attempt = 1;
     rec->last_smp_attempt_ms = now_mono;
-    if (rec->recipient_fp_len == 0)
-        return 0;
-    rc = build_envelope(r, rec, r->env_scratch, sizeof(r->env_scratch),
-                        &json_len);
-    if (rc != POPOPX_ROUTER_OK)
-        return 0;
-    rc = popopx_hal_smp_send(&r->hal, rec->recipient_fp, r->env_scratch,
-                             json_len);
+    if (rec->has_public_route) {
+        const char *queue_id =
+            rec->queue_id_len > 0u ? rec->queue_id : NULL;
+        rc = build_envelope(r, rec, r->env_scratch, sizeof(r->env_scratch),
+                            &json_len);
+        if (rc != POPOPX_ROUTER_OK)
+            return 0;
+        rc = popopx_hal_smp_send_public(
+            &r->hal, rec->recipient_fp_len > 0u ? rec->recipient_fp : "",
+            rec->relay_address, rec->recipient_key, queue_id,
+            r->env_scratch, json_len);
+    } else {
+        if (rec->recipient_fp_len == 0u)
+            return 0;
+        rc = build_envelope(r, rec, r->env_scratch, sizeof(r->env_scratch),
+                            &json_len);
+        if (rc != POPOPX_ROUTER_OK)
+            return 0;
+        rc = popopx_hal_smp_send(&r->hal, rec->recipient_fp,
+                                 r->env_scratch, json_len);
+    }
     if (rc != POPOPX_HAL_OK)
         return 0;
     old_status = rec->status;
@@ -733,24 +1077,43 @@ static int dispatch_packet(popopx_transport_router *r, const popopx_mesh_packet 
 
 /* ---- Public API -------------------------------------------------------- */
 
-int popopx_send_message(popopx_transport_router *router, const char *recipient_fp,
-                        const uint8_t *payload, size_t len,
-                        uint8_t out_shared_msg_id[16])
+static int send_message_internal(popopx_transport_router *router,
+                                 const char *recipient_fp,
+                                 const popopx_router_smp_route *route,
+                                 const uint8_t *payload, size_t len,
+                                 uint8_t out_shared_msg_id[16])
 {
     popopx_outbox_record *rec;
+    popopx_contact_route effective;
     size_t fp_len = 0;
     uint64_t now_mono;
     uint64_t now_wall;
     uint32_t old_fallback;
     int online;
+    int rc;
 
     if (!router || (len > 0 && !payload) ||
         len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
         return POPOPX_ROUTER_ERR_ARG;
     if (recipient_fp) {
-        fp_len = strlen(recipient_fp);
-        if (fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP)
+        rc = router_bounded_strlen(recipient_fp,
+                                   POPOPX_ROUTER_MAX_RECIPIENT_FP, &fp_len);
+        if (rc != POPOPX_ROUTER_OK)
             return POPOPX_ROUTER_ERR_ARG;
+    }
+    if (route) {
+        rc = normalize_smp_route(route, &effective);
+        if (rc != POPOPX_ROUTER_OK)
+            return rc;
+    } else {
+        memset(&effective, 0, sizeof(effective));
+        effective.smp_mode = POPOPX_ROUTER_SMP_MODE_GATEWAY_V1;
+        if (fp_len > 0u) {
+            size_t idx =
+                find_contact_route_index(router, recipient_fp, fp_len);
+            if (idx < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY)
+                effective = router->contact_routes[idx];
+        }
     }
     rec = find_free_or_delivered(router);
     if (!rec)
@@ -789,19 +1152,119 @@ int popopx_send_message(popopx_transport_router *router, const char *recipient_f
     if (len > 0)
         memcpy(rec->payload, payload, len);
     rec->sent_at_wall_ms = now_wall;
+    record_apply_route(rec, &effective);
     if (out_shared_msg_id)
         memcpy(out_shared_msg_id, rec->id, 16);
     /* Persist the PENDING enqueue before attempting any radio I/O so a
      * reset between enqueue and transmission still retains the message. */
     (void)persist_outbox(router);
     online = popopx_hal_smp_online(&router->hal);
-    if (online && rec->has_recipient) {
+    if (online && (rec->has_recipient || rec->has_public_route)) {
         if (!route_try_smp(router, rec, now_mono))
             (void)route_try_ble(router, rec, now_mono);
     } else {
         (void)route_try_ble(router, rec, now_mono);
     }
     return POPOPX_ROUTER_OK;
+}
+
+int popopx_send_message(popopx_transport_router *router, const char *recipient_fp,
+                        const uint8_t *payload, size_t len,
+                        uint8_t out_shared_msg_id[16])
+{
+    return send_message_internal(router, recipient_fp, NULL, payload, len,
+                                 out_shared_msg_id);
+}
+
+int popopx_send_message_with_route(popopx_transport_router *router,
+                                   const char *recipient_fp,
+                                   const popopx_router_smp_route *route,
+                                   const uint8_t *payload, size_t len,
+                                   uint8_t out_shared_msg_id[16])
+{
+    return send_message_internal(router, recipient_fp, route, payload, len,
+                                 out_shared_msg_id);
+}
+
+int popopx_transport_router_set_route(popopx_transport_router *router,
+                                      const char *recipient_fp,
+                                      const popopx_router_smp_route *route)
+{
+    popopx_contact_route merged;
+    size_t fp_len = 0;
+    size_t idx;
+    int rc;
+
+    if (!router || !recipient_fp || !route)
+        return POPOPX_ROUTER_ERR_ARG;
+    rc = router_bounded_strlen(recipient_fp,
+                               POPOPX_ROUTER_MAX_RECIPIENT_FP, &fp_len);
+    if (rc != POPOPX_ROUTER_OK || fp_len == 0u)
+        return POPOPX_ROUTER_ERR_ARG;
+    memset(&merged, 0, sizeof(merged));
+    rc = normalize_smp_route(route, &merged);
+    if (rc != POPOPX_ROUTER_OK)
+        return rc;
+    merged.used = 1;
+    merged.recipient_fp_len = fp_len;
+    memcpy(merged.recipient_fp, recipient_fp, fp_len);
+    merged.recipient_fp[fp_len] = '\0';
+    idx = find_contact_route_index(router, recipient_fp, fp_len);
+    if (idx == POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY) {
+        for (idx = 0; idx < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; idx++) {
+            if (!router->contact_routes[idx].used)
+                break;
+        }
+        if (idx == POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY)
+            return POPOPX_ROUTER_ERR_FULL;
+    }
+    router->contact_routes[idx] = merged;
+    (void)persist_outbox(router);
+    return POPOPX_ROUTER_OK;
+}
+
+int popopx_transport_router_clear_route(popopx_transport_router *router,
+                                        const char *recipient_fp)
+{
+    size_t fp_len = 0;
+    size_t idx;
+    size_t i;
+    int rc;
+
+    if (!router || !recipient_fp)
+        return POPOPX_ROUTER_ERR_ARG;
+    rc = router_bounded_strlen(recipient_fp,
+                               POPOPX_ROUTER_MAX_RECIPIENT_FP, &fp_len);
+    if (rc != POPOPX_ROUTER_OK || fp_len == 0u)
+        return POPOPX_ROUTER_ERR_ARG;
+    idx = find_contact_route_index(router, recipient_fp, fp_len);
+    if (idx == POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY)
+        return POPOPX_ROUTER_ERR_NOT_FOUND;
+    for (i = idx; i + 1u < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++)
+        router->contact_routes[i] = router->contact_routes[i + 1u];
+    memset(&router->contact_routes[POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY - 1u],
+           0, sizeof(router->contact_routes[0]));
+    (void)persist_outbox(router);
+    return POPOPX_ROUTER_OK;
+}
+
+const popopx_contact_route *popopx_transport_router_find_route(
+    const popopx_transport_router *router, const char *recipient_fp)
+{
+    size_t fp_len = 0;
+    size_t idx;
+    int rc;
+
+    if (!router || !recipient_fp)
+        return NULL;
+    rc = router_bounded_strlen(recipient_fp,
+                               POPOPX_ROUTER_MAX_RECIPIENT_FP, &fp_len);
+    if (rc != POPOPX_ROUTER_OK || fp_len == 0u)
+        return NULL;
+    idx = find_contact_route_index(router, recipient_fp, fp_len);
+    if (idx == POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY)
+        return NULL;
+    return &router->contact_routes[idx];
 }
 
 int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const uint8_t *frame,
@@ -888,7 +1351,7 @@ void popopx_transport_router_tick(popopx_transport_router *router)
 
         if (!rec->used || rec->status == POPOPX_OUTBOX_DELIVERED)
             continue;
-        if (online && rec->has_recipient) {
+        if (online && (rec->has_recipient || rec->has_public_route)) {
             int smp_timed_out =
                 (rec->flags & POPOPX_OUTBOX_FLAG_SMP_SENT) != 0 &&
                 rec->has_smp_sent &&

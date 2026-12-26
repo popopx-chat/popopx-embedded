@@ -57,6 +57,14 @@ typedef struct popopx_hal_ops {
                          size_t len);
     /* Optional diagnostic sink; may be NULL. */
     void (*log)(void *ctx, int level, const char *msg);
+    /* Optional direct public SMP relay send (MsgType 0x02): seals the
+     * serialized envelope JSON to recipient_key and sends it to
+     * relay_address. Appended last so positional initializers keep working. */
+    int (*smp_send_public)(void *ctx, const char *recipient_fp,
+                           const char *relay_address,
+                           const uint8_t recipient_key[32],
+                           const char *queue_id,
+                           const uint8_t *data, size_t len);
 } popopx_hal_ops;
 
 typedef struct popopx_hal {
@@ -140,6 +148,17 @@ static inline void popopx_hal_log(const popopx_hal *hal, int level,
 {
     if (hal && hal->ops && hal->ops->log && msg)
         hal->ops->log(hal->ctx, level, msg);
+}
+
+static inline int popopx_hal_smp_send_public(
+    const popopx_hal *hal, const char *recipient_fp,
+    const char *relay_address, const uint8_t recipient_key[32],
+    const char *queue_id, const uint8_t *data, size_t len)
+{
+    if (!hal || !hal->ops || !hal->ops->smp_send_public)
+        return POPOPX_HAL_ERR_UNSUPPORTED;
+    return hal->ops->smp_send_public(hal->ctx, recipient_fp, relay_address,
+                                     recipient_key, queue_id, data, len);
 }
 
 #ifdef __cplusplus

@@ -302,6 +302,7 @@ static const popopx_hal_ops g_bind_ops = {
     bind_storage_read,
     bind_storage_write,
     NULL,
+    NULL,
 };
 
 void popopx_hal_stm32_init(popopx_hal_stm32_binding *binding,

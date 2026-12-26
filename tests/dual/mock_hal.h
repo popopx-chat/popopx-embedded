@@ -19,7 +19,9 @@ extern "C" {
 #define MOCK_MAX_BLE_FRAMES 64u
 #define MOCK_SMP_FRAME_MAX 8192u
 #define MOCK_BLE_FRAME_MAX 2048u
-#define MOCK_STORAGE_MAX 5120u
+#define MOCK_STORAGE_MAX 22528u
+#define MOCK_MAX_SMP_PUBLIC_FRAMES 8u
+#define MOCK_SMP_PUBLIC_DATA_MAX 2048u
 
 typedef struct mock_frame {
     uint8_t data[MOCK_SMP_FRAME_MAX];
@@ -31,6 +33,15 @@ typedef struct mock_ble_frame {
     uint8_t data[MOCK_BLE_FRAME_MAX];
     size_t len;
 } mock_ble_frame;
+
+typedef struct mock_public_frame {
+    uint8_t data[MOCK_SMP_PUBLIC_DATA_MAX];
+    size_t len;
+    char recipient[65];
+    char relay_address[513];
+    uint8_t recipient_key[32];
+    char queue_id[513];
+} mock_public_frame;
 
 typedef struct mock_hal {
     popopx_hal hal;
@@ -45,6 +56,12 @@ typedef struct mock_hal {
     int ble_calls;
     int smp_ok_count;
     int ble_ok_count;
+    int smp_public_fail;
+    int smp_public_queue_full;
+    int smp_public_calls;
+    int smp_public_ok_count;
+    mock_public_frame public_frames[MOCK_MAX_SMP_PUBLIC_FRAMES];
+    size_t public_frame_count;
     mock_frame smp_frames[MOCK_MAX_SMP_FRAMES];
     size_t smp_frame_count;
     mock_ble_frame ble_frames[MOCK_MAX_BLE_FRAMES];

@@ -1135,6 +1135,531 @@ static void test_config_normalization(void)
     popopx_transport_router_deinit(&r);
 }
 
+static void init_public_route(popopx_router_smp_route *route,
+                              const uint8_t key[32], const char *relay,
+                              const char *queue)
+{
+    memset(route, 0, sizeof(*route));
+    route->mode = POPOPX_SMP_ROUTE_PUBLIC_BRIDGE_V2;
+    route->relay_address = relay;
+    route->queue_id = queue;
+    memcpy(route->recipient_key, key, 32);
+}
+
+static void test_public_bridge_routes(void)
+{
+    uint8_t key[32];
+    uint8_t id[16];
+    uint8_t saved_id[16];
+    char saved_hex[33];
+    const uint8_t body[] = "hello direct public smp relay";
+    popopx_router_smp_route route;
+    popopx_transport_router_config cfg;
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r, r2, r3;
+    test_ctx ctx;
+    const popopx_outbox_record *rec;
+    const popopx_contact_route *cr;
+    uint64_t before;
+    size_t i;
+
+    for (i = 0; i < 32; i++)
+        key[i] = (uint8_t)(0x31u + i);
+    init_public_route(&route, key, "smp://relay.example:5223", "queue-42");
+
+    /* Contact route: persisted, used by send_message, public success -> ACK. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "peer-public", &route),
+                 POPOPX_ROUTER_OK);
+    cr = popopx_transport_router_find_route(&r, "peer-public");
+    CHECK_TRUE(cr != NULL);
+    if (!cr) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(cr->smp_mode, POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2);
+    CHECK_EQ_U64(cr->relay_address_len, strlen(route.relay_address));
+    CHECK_TRUE(strcmp(cr->relay_address, route.relay_address) == 0);
+    CHECK_BYTES(cr->recipient_key, key, 32);
+    CHECK_EQ_U64(cr->queue_id_len, strlen(route.queue_id));
+    CHECK_TRUE(strcmp(cr->queue_id, route.queue_id) == 0);
+
+    CHECK_EQ_INT(popopx_send_message(&r, "peer-public", body,
+                                     sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(rec->flags,
+                 POPOPX_OUTBOX_FLAG_SMP_SENT | POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+    CHECK_EQ_INT(rec->smp_mode, POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2);
+    CHECK_EQ_INT(rec->has_public_route, 1);
+    CHECK_EQ_U64(rec->relay_address_len, strlen(route.relay_address));
+    CHECK_TRUE(strcmp(rec->relay_address, route.relay_address) == 0);
+    CHECK_BYTES(rec->recipient_key, key, 32);
+    CHECK_EQ_U64(rec->queue_id_len, strlen(route.queue_id));
+    CHECK_TRUE(strcmp(rec->queue_id, route.queue_id) == 0);
+    CHECK_EQ_U64(rec->smp_tx_count, 1);
+    CHECK_EQ_U64(rec->ble_tx_count, 0);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_INT(m.smp_public_ok_count, 1);
+    CHECK_EQ_U64(m.public_frame_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 0);
+    CHECK_TRUE(m.public_frame_count == 1);
+    if (m.public_frame_count == 1) {
+        CHECK_TRUE(strcmp(m.public_frames[0].recipient,
+                          "peer-public") == 0);
+        CHECK_TRUE(strcmp(m.public_frames[0].relay_address,
+                          route.relay_address) == 0);
+        CHECK_BYTES(m.public_frames[0].recipient_key, key, 32);
+        CHECK_TRUE(strcmp(m.public_frames[0].queue_id,
+                          route.queue_id) == 0);
+        check_envelope_matches(m.public_frames[0].data,
+                               m.public_frames[0].len, rec->id_hex, body,
+                               sizeof(body) - 1, rec->sent_at_wall_ms,
+                               "public smp envelope");
+    }
+    CHECK_EQ_INT(ctx.status_events, 1);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_PENDING);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_BRIDGED);
+    memcpy(saved_id, id, 16);
+    memcpy(saved_hex, rec->id_hex, 33);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, saved_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    CHECK_EQ_INT(ctx.status_events, 2);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_DELIVERED);
+    popopx_transport_router_deinit(&r);
+
+    /* Contact route and delivered record survive a reboot. */
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r2, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    cr = popopx_transport_router_find_route(&r2, "peer-public");
+    CHECK_TRUE(cr != NULL);
+    if (cr) {
+        CHECK_TRUE(strcmp(cr->relay_address, route.relay_address) == 0);
+        CHECK_BYTES(cr->recipient_key, key, 32);
+        CHECK_TRUE(strcmp(cr->queue_id, route.queue_id) == 0);
+    }
+    rec = popopx_transport_router_find_id(&r2, saved_id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+        CHECK_EQ_INT(rec->has_public_route, 1);
+        CHECK_TRUE(strcmp(rec->relay_address, route.relay_address) == 0);
+        CHECK_BYTES(rec->recipient_key, key, 32);
+        CHECK_TRUE(strcmp(rec->queue_id, route.queue_id) == 0);
+    }
+    CHECK_EQ_INT(popopx_transport_router_clear_route(&r2, "peer-public"),
+                 POPOPX_ROUTER_OK);
+    CHECK_TRUE(popopx_transport_router_find_route(&r2, "peer-public") ==
+               NULL);
+    CHECK_EQ_INT(popopx_transport_router_clear_route(&r2, "peer-public"),
+                 POPOPX_ROUTER_ERR_NOT_FOUND);
+    popopx_transport_router_deinit(&r2);
+    CHECK_EQ_INT(popopx_transport_router_init(&r3, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_TRUE(popopx_transport_router_find_route(&r3, "peer-public") ==
+               NULL);
+    rec = popopx_transport_router_find_id(&r3, saved_id);
+    CHECK_TRUE(rec != NULL);
+    if (rec)
+        CHECK_EQ_INT(rec->has_public_route, 1);
+    popopx_transport_router_deinit(&r3);
+
+    /* Explicit route captured in the outbox survives offline restart. */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    before = m.mono_ms;
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-offline", &route, body, sizeof(body) - 1,
+                     id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(m.mono_ms, before);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(rec->flags,
+                 POPOPX_OUTBOX_FLAG_BLE_SENT | POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+    CHECK_EQ_INT(rec->smp_mode, POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2);
+    CHECK_EQ_INT(rec->has_public_route, 1);
+    CHECK_TRUE(strcmp(rec->relay_address, route.relay_address) == 0);
+    CHECK_BYTES(rec->recipient_key, key, 32);
+    CHECK_TRUE(strcmp(rec->queue_id, route.queue_id) == 0);
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    memcpy(saved_id, id, 16);
+    memcpy(saved_hex, rec->id_hex, 33);
+    popopx_transport_router_deinit(&r);
+
+    mock_hal_clear_transmissions(&m);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r2, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r2, saved_id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r2);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(rec->has_public_route, 1);
+    CHECK_TRUE(strcmp(rec->relay_address, route.relay_address) == 0);
+    CHECK_BYTES(rec->recipient_key, key, 32);
+    CHECK_TRUE(strcmp(rec->queue_id, route.queue_id) == 0);
+    popopx_transport_router_tick(&r2);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_TRUE((rec->flags & POPOPX_OUTBOX_FLAG_SMP_SENT) != 0);
+    CHECK_TRUE((rec->flags & POPOPX_OUTBOX_FLAG_SMP_ROUTE) != 0);
+    CHECK_EQ_U64(rec->smp_tx_count, 1);
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_U64(m.public_frame_count, 1);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 0);
+    if (m.public_frame_count == 1) {
+        CHECK_TRUE(strcmp(m.public_frames[0].relay_address,
+                          route.relay_address) == 0);
+        CHECK_BYTES(m.public_frames[0].recipient_key, key, 32);
+        CHECK_TRUE(strcmp(m.public_frames[0].queue_id,
+                          route.queue_id) == 0);
+        check_envelope_matches(m.public_frames[0].data,
+                               m.public_frames[0].len, saved_hex, body,
+                               sizeof(body) - 1, rec->sent_at_wall_ms,
+                               "replayed public smp envelope");
+    }
+    CHECK_EQ_INT(ctx.status_events, 1);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r2, saved_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    popopx_transport_router_deinit(&r2);
+
+    /* Unreachable relay: immediate zero-delay BLE fallback. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.smp_public_fail = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    before = m.mono_ms;
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-public", &route, body, sizeof(body) - 1,
+                     id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(m.mono_ms, before);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(rec->flags,
+                 POPOPX_OUTBOX_FLAG_BLE_SENT | POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+    CHECK_EQ_U64(rec->smp_tx_count, 0);
+    CHECK_EQ_U64(rec->ble_tx_count, 1);
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_INT(m.smp_public_ok_count, 0);
+    CHECK_EQ_U64(m.public_frame_count, 0);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    CHECK_EQ_INT(ctx.status_events, 1);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_PENDING);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_BLE_SENT);
+    popopx_transport_router_deinit(&r);
+
+    /* Queue full: immediate zero-delay BLE fallback, no retry tick needed. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.smp_public_queue_full = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    before = m.mono_ms;
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-public", &route, body, sizeof(body) - 1,
+                     id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(m.mono_ms, before);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+        CHECK_EQ_U64(rec->smp_tx_count, 0);
+        CHECK_EQ_U64(rec->ble_tx_count, 1);
+    }
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_INT(m.smp_public_ok_count, 0);
+    CHECK_EQ_U64(m.public_frame_count, 0);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    popopx_transport_router_deinit(&r);
+
+    /* Offline with a valid public route never calls public SMP. */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-public", &route, body, sizeof(body) - 1,
+                     id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+        CHECK_EQ_INT(rec->flags, POPOPX_OUTBOX_FLAG_BLE_SENT |
+                                     POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+    }
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_INT(m.smp_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    popopx_transport_router_deinit(&r);
+
+    /* Public ACK timeout (3000 ms) triggers BLE fallback. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    mock_hal_clear_storage(&m);
+    popopx_transport_router_config_default(&cfg);
+    cfg.smp_retry_interval_ms = 10000;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, &cfg, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-public", &route, body, sizeof(body) - 1,
+                     id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_INT(m.ble_calls, 0);
+    mock_hal_advance(&m, 2999);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(m.ble_calls, 0);
+    mock_hal_advance(&m, 1);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_U64(rec->ble_tx_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    CHECK_EQ_INT(ctx.status_events, 2);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, rec->id_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    popopx_transport_router_deinit(&r);
+}
+
+static void test_public_route_validation(void)
+{
+    uint8_t key[32];
+    uint8_t id[16];
+    char long_str[514];
+    char fp[66];
+    popopx_router_smp_route route;
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r;
+    test_ctx ctx;
+    const uint8_t body[] = "route validation";
+    const popopx_outbox_record *rec;
+    size_t i;
+
+    for (i = 0; i < 32; i++)
+        key[i] = (uint8_t)(0x71u + i);
+    init_public_route(&route, key, "smp://relay.example:5223", "q");
+
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+
+    /* Invalid explicit routes are rejected before touching the outbox. */
+    route.mode = 0;
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    route.mode = 3;
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 0);
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 0);
+
+    init_public_route(&route, key, "smp://relay.example:5223", "q");
+    route.relay_address = NULL;
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    route.relay_address = "";
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    memset(long_str, 'r', sizeof(long_str));
+    long_str[513] = '\0';
+    route.relay_address = long_str;
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    long_str[512] = '\0';
+    route.relay_address = long_str;
+    route.queue_id = "q";
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 1);
+    init_public_route(&route, key, "smp://relay.example:5223", "q");
+    memset(long_str, 'q', sizeof(long_str));
+    long_str[513] = '\0';
+    route.queue_id = long_str;
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 1);
+    init_public_route(&route, key, "smp://relay.example:5223", "q");
+    memset(route.recipient_key, 0, 32);
+    CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
+                                                sizeof(body) - 1, id),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 1);
+    init_public_route(&route, key, "smp://relay.example:5223", "q");
+
+    /* set_route / clear_route / find_route argument and capacity bounds. */
+    CHECK_EQ_INT(popopx_transport_router_set_route(NULL, "peer", &route),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, NULL, &route),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "peer", NULL),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "", &route),
+                 POPOPX_ROUTER_ERR_ARG);
+    memset(fp, 'f', 65);
+    fp[65] = '\0';
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, fp, &route),
+                 POPOPX_ROUTER_ERR_ARG);
+    route.mode = 0;
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "peer", &route),
+                 POPOPX_ROUTER_ERR_ARG);
+    init_public_route(&route, key, "smp://r", NULL);
+    for (i = 0; i < POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++) {
+        snprintf(fp, sizeof(fp), "contact-%u", (unsigned)i);
+        CHECK_EQ_INT(popopx_transport_router_set_route(&r, fp, &route),
+                     POPOPX_ROUTER_OK);
+        CHECK_TRUE(popopx_transport_router_find_route(&r, fp) != NULL);
+    }
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "contact-8", &route),
+                 POPOPX_ROUTER_ERR_FULL);
+    CHECK_EQ_INT(popopx_transport_router_clear_route(&r, "contact-0"),
+                 POPOPX_ROUTER_OK);
+    CHECK_TRUE(popopx_transport_router_find_route(&r, "contact-0") == NULL);
+    CHECK_EQ_INT(popopx_transport_router_clear_route(&r, "contact-0"),
+                 POPOPX_ROUTER_ERR_NOT_FOUND);
+    CHECK_EQ_INT(popopx_transport_router_clear_route(&r, NULL),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_INT(popopx_transport_router_clear_route(NULL, "x"),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_TRUE(popopx_transport_router_find_route(NULL, "x") == NULL);
+    CHECK_TRUE(popopx_transport_router_find_route(&r, NULL) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_route(&r, "nope") == NULL);
+    popopx_transport_router_deinit(&r);
+
+    /* Explicit GATEWAY_V1 ignores route fields and calls gateway SMP. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    memset(&route, 0, sizeof(route));
+    route.mode = POPOPX_SMP_ROUTE_GATEWAY_V1;
+    route.relay_address = "ignored-relay";
+    route.queue_id = "ignored-queue";
+    memcpy(route.recipient_key, key, 32);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-gw", &route, body, sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+        CHECK_EQ_INT(rec->flags, POPOPX_OUTBOX_FLAG_SMP_SENT);
+        CHECK_EQ_INT(rec->smp_mode, POPOPX_ROUTER_SMP_MODE_GATEWAY_V1);
+        CHECK_EQ_INT(rec->has_public_route, 0);
+        CHECK_EQ_U64(rec->relay_address_len, 0);
+        CHECK_EQ_U64(rec->queue_id_len, 0);
+        CHECK_TRUE(rec->recipient_key[0] == 0);
+    }
+    CHECK_EQ_INT(m.smp_calls, 1);
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_U64(m.smp_frame_count, 1);
+    popopx_transport_router_deinit(&r);
+
+    /* Public route works without recipient_fp (key is the only target). */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    init_public_route(&route, key, "smp://relay-null.example:5223", NULL);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, NULL, &route, body, sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+        CHECK_EQ_INT(rec->has_recipient, 0);
+        CHECK_EQ_INT(rec->has_public_route, 1);
+        CHECK_EQ_U64(rec->recipient_fp_len, 0);
+        CHECK_EQ_U64(rec->queue_id_len, 0);
+        CHECK_EQ_INT(rec->flags,
+                     POPOPX_OUTBOX_FLAG_SMP_SENT |
+                         POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+        CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, rec->id_hex),
+                     POPOPX_ROUTER_OK);
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    }
+    CHECK_EQ_INT(m.smp_public_calls, 1);
+    CHECK_EQ_U64(m.public_frame_count, 1);
+    if (m.public_frame_count == 1) {
+        CHECK_TRUE(m.public_frames[0].recipient[0] == '\0');
+        CHECK_TRUE(m.public_frames[0].queue_id[0] == '\0');
+        CHECK_TRUE(strcmp(m.public_frames[0].relay_address,
+                          "smp://relay-null.example:5223") == 0);
+    }
+    popopx_transport_router_deinit(&r);
+}
+
 static void test_outbound_fragmentation(void)
 {
     static uint8_t payload[POPOPX_ROUTER_MAX_PAYLOAD_BYTES];
@@ -1480,6 +2005,8 @@ int main(void)
     test_smp_timeout_and_storage_errors();
     test_outbox_full_and_eviction();
     test_config_normalization();
+    test_public_bridge_routes();
+    test_public_route_validation();
     test_outbound_fragmentation();
     test_inbound_fragmentation();
     test_inbound_fragment_edges();

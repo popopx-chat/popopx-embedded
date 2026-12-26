@@ -15,6 +15,7 @@
 #include "popopx/hal.h"
 #include "popopx/popopx_deduplicator.h"
 #include "popopx/popopx_mesh_wire.h"
+#include "popopx/smp_bridge_crypto.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,9 +26,14 @@ extern "C" {
 #define POPOPX_ROUTER_MAX_RECIPIENT_FP 64u
 #define POPOPX_ROUTER_MAX_MTU 1024u
 #define POPOPX_ROUTER_REASSEMBLY_MAX 2048u
+#define POPOPX_ROUTER_MAX_RELAY_ADDRESS 512u
+#define POPOPX_ROUTER_MAX_QUEUE_ID 512u
+#define POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY 8u
 #define POPOPX_ROUTER_STORAGE_KEY "popopx.outbox"
-/* 8 fixed records (max 37+64+512 bytes each) + header + CRC32 = 4916. */
-#define POPOPX_ROUTER_STORAGE_MAX 5120u
+/* Worst case: 8 records (37 + 64 + 512 + 1061 route bytes each = 1674) +
+ * 8 contact routes (6 + 64 + 512 + 32 + 512 = 1126 each) + 12 header/CRC =
+ * 22412; rounded up. */
+#define POPOPX_ROUTER_STORAGE_MAX 22528u
 
 #define POPOPX_ROUTER_OK 0
 #define POPOPX_ROUTER_ERR_ARG (-1)
@@ -49,6 +55,37 @@ typedef enum popopx_outbox_status {
 
 #define POPOPX_OUTBOX_FLAG_BLE_SENT 0x01u
 #define POPOPX_OUTBOX_FLAG_SMP_SENT 0x02u
+#define POPOPX_OUTBOX_FLAG_SMP_ROUTE 0x04u
+
+typedef enum popopx_smp_route_mode {
+    POPOPX_SMP_MODE_GATEWAY_V1 = 0x01,
+    POPOPX_SMP_MODE_PUBLIC_BRIDGE_V2 = 0x02
+} popopx_smp_route_mode;
+
+#define POPOPX_SMP_ROUTE_GATEWAY_V1 POPOPX_SMP_MODE_GATEWAY_V1
+#define POPOPX_SMP_ROUTE_PUBLIC_BRIDGE_V2 POPOPX_SMP_MODE_PUBLIC_BRIDGE_V2
+#define POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 0x01u
+#define POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 0x02u
+
+typedef struct popopx_router_smp_route {
+    uint8_t mode; /* popopx_smp_route_mode; PUBLIC_BRIDGE_V2 uses direct relay */
+    const char *relay_address;
+    uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    const char *queue_id; /* optional */
+} popopx_router_smp_route;
+typedef popopx_router_smp_route popopx_router_smp_route_t;
+
+typedef struct popopx_contact_route {
+    uint8_t used;
+    uint8_t smp_mode;
+    char recipient_fp[POPOPX_ROUTER_MAX_RECIPIENT_FP + 1];
+    size_t recipient_fp_len;
+    char relay_address[POPOPX_ROUTER_MAX_RELAY_ADDRESS + 1];
+    size_t relay_address_len;
+    uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    char queue_id[POPOPX_ROUTER_MAX_QUEUE_ID + 1];
+    size_t queue_id_len;
+} popopx_contact_route;
 
 typedef struct popopx_outbox_record {
     uint8_t used;
@@ -57,6 +94,13 @@ typedef struct popopx_outbox_record {
     uint8_t id[16];
     char id_hex[33];
     uint8_t has_recipient;
+    uint8_t smp_mode; /* popopx_smp_route_mode captured for this record */
+    uint8_t has_public_route;
+    char relay_address[POPOPX_ROUTER_MAX_RELAY_ADDRESS + 1];
+    size_t relay_address_len;
+    uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    char queue_id[POPOPX_ROUTER_MAX_QUEUE_ID + 1];
+    size_t queue_id_len;
     uint8_t recipient_id[8];
     char recipient_fp[POPOPX_ROUTER_MAX_RECIPIENT_FP + 1];
     size_t recipient_fp_len;
@@ -125,6 +169,7 @@ typedef struct popopx_transport_router {
     void *cb_ctx;
     popopx_dedup dedup;
     popopx_outbox_record outbox[POPOPX_ROUTER_OUTBOX_CAPACITY];
+    popopx_contact_route contact_routes[POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY];
     popopx_mesh_assembler assembler;
     uint32_t fallback_counter;
     int last_persist_error;
@@ -150,7 +195,9 @@ void popopx_transport_router_deinit(popopx_transport_router *router);
 /*
  * Unified send entry point. Generates a globally unique 128-bit shared_msg_id,
  * appends a PENDING record to the persistent outbox and immediately routes:
- *   online + recipient -> SMP (BRIDGED); on failure -> BLE fallback
+ *   online + recipient or valid public route -> SMP (BRIDGED), preferring
+ *       MsgType 0x02 when PUBLIC_BRIDGE_V2 is configured; on failure ->
+ *       BLE fallback with no delay
  *   offline / broadcast -> BLE Mesh frame(s) (BLE_SENT)
  * Returns POPOPX_ROUTER_OK when queued (even if immediate transmission failed
  * and popopx_transport_router_tick() must retry), or a negative error.
@@ -158,6 +205,28 @@ void popopx_transport_router_deinit(popopx_transport_router *router);
 int popopx_send_message(popopx_transport_router *router, const char *recipient_fp,
                         const uint8_t *payload, size_t len,
                         uint8_t out_shared_msg_id[16]);
+
+/*
+ * Same as popopx_send_message() but with an explicit route for this send.
+ * When route is NULL the contact route registered with set_route() (if any)
+ * is used; otherwise GATEWAY_V1 is used. A PUBLIC_BRIDGE_V2 route is captured
+ * into the outbox record and persisted, so restarts/retries keep the target
+ * relay address, recipient key and optional queue id.
+ */
+int popopx_send_message_with_route(popopx_transport_router *router,
+                                   const char *recipient_fp,
+                                   const popopx_router_smp_route *route,
+                                   const uint8_t *payload, size_t len,
+                                   uint8_t out_shared_msg_id[16]);
+
+/* Registers/updates or removes a persistent per-contact SMP route. */
+int popopx_transport_router_set_route(popopx_transport_router *router,
+                                      const char *recipient_fp,
+                                      const popopx_router_smp_route *route);
+int popopx_transport_router_clear_route(popopx_transport_router *router,
+                                        const char *recipient_fp);
+const popopx_contact_route *popopx_transport_router_find_route(
+    const popopx_transport_router *router, const char *recipient_fp);
 
 /* Ingest one BLE Mesh wire frame (unpadded or padded, raw or fragment). */
 int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const uint8_t *frame,
