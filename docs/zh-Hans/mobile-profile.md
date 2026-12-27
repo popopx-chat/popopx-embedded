@@ -65,6 +65,8 @@ Service   5ec50001-706f-4f70-8a2b-706f706f7821
   `popopx_pair_offer_uri()` 的输出一致。URI 由设备身份签名，在启动后
   与每次手机连接后重新生成；初始化完成前可能为空。参考适配器还会把它
   打印到串口控制台作为二维码内容，手机可以扫码或直接读该特征。
+  URI 语法、其背后的 121 字节二进制布局、验证流水线与跨平台向量语料
+  由 [Offer 合同](offer-contract-v0.3.md) 钉死。
 - **Auth（5ec50005，Read + Write）。** 写入内容是一个完整的编码凭证
   —— `popopx_credential_encode()` 的输出加尾部签名，最长
   `PECS_CRED_MAX_SIZE`（193）字节，无长度前缀。设备仅在以下条件全部
@@ -307,6 +309,10 @@ cfg.time_ms_ctx = &clock;
   凭证之间的唯一屏障，应视作预置机密管理。
 - 把被毒化或 FAILED 的会话视为用户可见的失败。绝不要在后台静默重试；
   恢复方式是显式发起新的握手（或通过 `popopx_connect()` 重新武装）。
+
+## 客户端一致性（参考）
+
+本节为参考信息；上文的 wire 文本才是契约。两个手机客户端的现状记录在[互操作证据](interop-evidence.md)与[跨平台对账报告](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md)：Android `feat/android-parity` @ `23003e3b1` 端到端支持二进制凭证、B/K/E 分片与带符号 int8 的 Auth 状态契约，并将 `0004` 特征值按固件 URI 文本读取后送入 `popopxPecsOfferValidate`（代码已验证）；iOS `feat/ios-dev` @ `6d97c67e2` 实现同一二进制契约，其 Offer 解析器接受固件 `popopx://pair?v=1&d=` URI 并校验内嵌 121 字节 `0xB8` Offer（源码已验证），但其实时 UI 仍走 JSON 控制路径、Noise 会话无生产调用点。两个应用的已发布构建都落后于这些分支，且两个客户端都不发起角色锁定 rekey。尚无任何客户端/板卡组合在硬件上验证。较早的 2026-12-07 对账快照（`7287f9702` / `6bd192f7f`）属历史快照。
 
 ## 一致性检查清单
 

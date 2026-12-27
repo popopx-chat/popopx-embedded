@@ -107,7 +107,18 @@ Zephyr 在进入主循环前打印
 ## 手机配对与 BLE 控制
 
 手机侧是按 [移动端配置](mobile-profile.md) 构建的应用；本仓库提供
-设备端适配器。用随附片段构建即可启用，它同时打开蓝牙协议栈并把互通
+设备端适配器。客户端侧状态（基线同步 2026-12-16）：Android
+`feat/android-parity` @ `23003e3b1` 已端到端支持二进制凭证、CRL 与
+Auth 状态契约，并将 0004 特征值按 URI 文本读取后送入
+`popopxPecsOfferValidate`（代码已验证）；iOS `feat/ios-dev` @
+`6d97c67e2` 实现同一二进制契约，其 Offer 解析器接受固件
+`popopx://pair?v=1&d=` URI 并校验内嵌 121 字节 Offer（源码已验证），
+但其实时 UI 仍走 JSON 控制路径。两个特性分支均未发布，且尚无任何客户端
+/板卡组合在硬件上运行过——见[互操作证据](interop-evidence.md)与
+[跨平台对账报告](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md)
+（较早的对账快照 `7287f9702` / `6bd192f7f` 测得于 2026-12-07，属历史
+快照）。
+用随附片段构建即可启用，它同时打开蓝牙协议栈并把互通
 角色设为 1：
 
 ```

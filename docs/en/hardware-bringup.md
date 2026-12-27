@@ -120,7 +120,20 @@ between the readable lines.
 
 The phone side is an application built against the
 [Mobile profile](mobile-profile.md); this repository ships the device
-adapters. Enable one by building with the bundled fragment, which also
+adapters. Client-side status (baseline sync 2026-12-16): Android
+`feat/android-parity` @ `23003e3b1` speaks the binary credential, CRL
+and Auth-status contract end to end and reads the 0004 value as URI text,
+routing it through `popopxPecsOfferValidate` (code-verified); iOS
+`feat/ios-dev` @ `6d97c67e2` implements the same binary contract and its
+Offer parser accepts the firmware `popopx://pair?v=1&d=` URI and validates
+the embedded 121-byte offer (source-verified), though its live UI still
+uses the JSON control path. Neither feature branch is released and no
+client/board combination has run on hardware yet — see
+[Interop evidence](interop-evidence.md) and the
+[cross-platform reconciliation report](../reports/MOBILE_PROFILE_V03_CROSS_PLATFORM_RECONCILIATION.md)
+(the earlier reconciliation snapshot `7287f9702` / `6bd192f7f`, measured
+2026-12-07, is historical).
+Enable one by building with the bundled fragment, which also
 enables the Bluetooth stack and sets interop role 1:
 
 ```

@@ -1,0 +1,86 @@
+/*
+ * ESP32 (ESP-IDF) HAL implementation:
+ *   - Wi-Fi / Ethernet netif online state (esp_netif)
+ *   - NimBLE GATT peripheral carrying PopopxMeshKit wire frames
+ *   - mbedTLS SMP envelope uplink
+ *   - NVS persistent outbox storage
+ *
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 POPOPX
+ */
+#ifndef POPOPX_HAL_ESP32_H
+#define POPOPX_HAL_ESP32_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "popopx/hal.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define POPOPX_HAL_ESP32_NVS_NAMESPACE_MAX 16u
+#define POPOPX_HAL_ESP32_SMP_HOST_MAX 128u
+#define POPOPX_HAL_ESP32_MAX_BLE_FRAME 2048u
+#define POPOPX_HAL_ESP32_CA_PEM_MAX 16384u
+
+#define POPOPX_HAL_ESP32_DEFAULT_SMP_CONNECT_TIMEOUT_MS 1000u
+#define POPOPX_HAL_ESP32_DEFAULT_SMP_READ_TIMEOUT_MS 500u
+#define POPOPX_HAL_ESP32_DEFAULT_SMP_WRITE_TIMEOUT_MS 1000u
+
+#define POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH 4u
+#define POPOPX_HAL_ESP32_SMP_WORKER_STACK 8192u
+
+typedef struct popopx_hal_esp32_config {
+    char nvs_namespace[POPOPX_HAL_ESP32_NVS_NAMESPACE_MAX];
+    char smp_host[POPOPX_HAL_ESP32_SMP_HOST_MAX];
+    uint16_t smp_port; /* 0 -> 443 */
+    /* NUL-terminated PEM roots for the SMP TLS relay; required unless
+     * smp_allow_insecure is set. The HAL copies the string on creation. */
+    const char *smp_ca_pem;
+    uint8_t smp_allow_insecure;
+    uint8_t enable_ble;
+    /* Non-blocking SMP connect/read/write timeouts. 0 selects the defaults
+     * (1000 / 500 / 1000 ms). The default single attempt is bounded to
+     * 2500 ms, inside the router's 3000 ms BLE fallback window. */
+    uint32_t smp_connect_timeout_ms;
+    uint32_t smp_read_timeout_ms;
+    uint32_t smp_write_timeout_ms;
+} popopx_hal_esp32_config;
+
+typedef struct popopx_hal_esp32 popopx_hal_esp32;
+
+typedef void (*popopx_hal_esp32_rx_cb)(void *ctx, const uint8_t *frame,
+                                       size_t len);
+typedef void (*popopx_hal_esp32_smp_ack_cb)(void *ctx, uint16_t status,
+                                            const char *shared_msg_id);
+
+void popopx_hal_esp32_config_default(popopx_hal_esp32_config *cfg);
+popopx_hal_esp32 *popopx_hal_esp32_new(const popopx_hal_esp32_config *cfg);
+void popopx_hal_esp32_delete(popopx_hal_esp32 *handle);
+
+/* Starts the NimBLE peripheral (when enable_ble is set). */
+int popopx_hal_esp32_start(popopx_hal_esp32 *handle);
+int popopx_hal_esp32_start_ble(popopx_hal_esp32 *handle);
+int popopx_hal_esp32_bind(popopx_hal *hal, popopx_hal_esp32 *handle);
+
+/* Optional station-mode bring-up helper; applications with their own Wi-Fi
+ * manager can skip this and simply bring up the default STA netif. */
+int popopx_hal_esp32_wifi_connect(popopx_hal_esp32 *handle, const char *ssid,
+                                  const char *password);
+void popopx_hal_esp32_set_rx_callback(popopx_hal_esp32 *handle,
+                                      popopx_hal_esp32_rx_cb cb, void *ctx);
+/* Registers the SMP ACK/downlink callback invoked by the background TLS
+ * worker after a response frame's header and CRC32 have been validated.
+ * Applications typically forward status == 0 ACKs to
+ * popopx_transport_router_on_smp_ack() for BRIDGED -> DELIVERED. */
+void popopx_hal_esp32_set_smp_ack_cb(popopx_hal_esp32 *handle,
+                                     popopx_hal_esp32_smp_ack_cb cb,
+                                     void *ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* POPOPX_HAL_ESP32_H */
