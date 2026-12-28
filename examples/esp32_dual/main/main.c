@@ -394,9 +394,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id,
                                void *data)
 {
     (void)arg;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        (void)esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
         g.wifi_got_ip = 0;
         ESP_LOGW(TAG, "WIFI disconnected reason=%d rssi=%d reconnecting",
@@ -551,8 +549,9 @@ static void setup_wifi(void)
         ESP_LOGW(TAG, "WIFI skipped: POPOPX_TEST_WIFI_SSID empty");
         return;
     }
-    if (esp_netif_init() != ESP_OK) {
-        ESP_LOGE(TAG, "WIFI esp_netif_init failed");
+    err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "WIFI esp_netif_init failed: %d", (int)err);
         return;
     }
     err = esp_event_loop_create_default();
@@ -560,10 +559,8 @@ static void setup_wifi(void)
         ESP_LOGE(TAG, "WIFI event loop create failed: %d", (int)err);
         return;
     }
-    if (esp_netif_create_default_wifi_sta() == NULL) {
-        ESP_LOGE(TAG, "WIFI netif create failed");
-        return;
-    }
+    /* popopx_hal_esp32_wifi_connect() creates the default STA netif itself;
+     * creating it here too aborts on a duplicate if_key. */
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                         wifi_event_handler, NULL, NULL);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,

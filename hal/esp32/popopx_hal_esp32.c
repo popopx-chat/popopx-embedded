@@ -1735,7 +1735,8 @@ int popopx_hal_esp32_wifi_connect(popopx_hal_esp32 *handle, const char *ssid,
     if (err != ESP_OK && err != ESP_ERR_WIFI_STATE)
         return POPOPX_HAL_ERR_IO;
     err = esp_wifi_connect();
-    if (err != ESP_OK && err != ESP_ERR_WIFI_STATE)
+    if (err != ESP_OK && err != ESP_ERR_WIFI_STATE &&
+        err != ESP_ERR_WIFI_CONN)
         return POPOPX_HAL_ERR_IO;
     return POPOPX_HAL_OK;
 #else
