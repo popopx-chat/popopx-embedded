@@ -243,8 +243,8 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
   - 新消息构造 `popopx_transport_router_message`（含 `id_bytes`、`has_128bit_id`、sender/recipient、source、body、sent_at）调 `on_message`；
   - 若来源为 BLE，再发送单帧 `BRIDGED_ACK` 包（type **0x33**，sender 本端 ID，recipient 入站 sender，payload `BRIDGED_ACK:<id>`，TTL 为配置值），对齐手机 `consumeBridgedAck` 对裸 0x33 帧的处理；旧 `DELIVERY_ACK`(0x32)/`BLE_ACK:` 仍作为入站兼容接受但不主动发送。
 - `on_smp_data`：解 Envelope 后走同一 `handle_envelope(source=SMP)`，共享同一去重器；坏 JSON 返回 `ERR_FORMAT`。
-- `on_smp_ack`：32 位 hex 匹配 outbox，推进 `DELIVERED`；未找到返回 `ERR_NOT_FOUND`；已送达幂等 OK。
-- `ack_by_argument`：仅接受 32 字节 hex 参数且大小写不敏感匹配；已 `DELIVERED` 重复 ACK 幂等且不重复触发状态回调。
+- `on_smp_ack`：32 位 hex 匹配 outbox，推进 `DELIVERED`；已送达或已确认后被 `clear_delivered`/槽位回收的迟到重复 ACK 幂等返回 OK（不改变状态、不重复回调）；未知或非法 ID 返回 `ERR_NOT_FOUND`。
+- `ack_by_argument`：仅接受 32 字节 hex 参数且大小写不敏感匹配；已 `DELIVERED` 重复 ACK 幂等且不重复触发状态回调；维护最近 32 条已送达 ID 的运行时历史，清除/回收后到达的迟到重复 ACK 仍幂等返回成功。
 
 ### 4.6 Outbox 与联系人路由持久化格式
 

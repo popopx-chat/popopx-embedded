@@ -2345,6 +2345,117 @@ static void test_ble_ack_resend_stop(void)
     popopx_transport_router_deinit(&r);
 }
 
+static void test_late_smp_ack_idempotent(void)
+{
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r;
+    test_ctx ctx;
+    uint8_t first_id[16];
+    uint8_t extra_id[16];
+    char delivered_hex[33];
+    char upper_hex[33];
+    char payload[32];
+    const popopx_outbox_record *rec;
+    int events_before;
+    uint8_t status_before;
+    size_t i;
+
+    /* Clear-delivered: late status=0 ACK for a reclaimed record is OK. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.ble_ready = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011",
+                                     (const uint8_t *)"deliver-me", 10,
+                                     first_id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, first_id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    memcpy(delivered_hex, rec->id_hex, 33);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    CHECK_EQ_INT(popopx_transport_router_clear_delivered(&r), 1);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 0);
+    CHECK_TRUE(popopx_transport_router_find_hex(&r, delivered_hex) == NULL);
+
+    events_before = ctx.status_events;
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(ctx.status_events, events_before);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 0);
+    for (i = 0; i < 32u; i++) {
+        char c = delivered_hex[i];
+        upper_hex[i] = (c >= 'a' && c <= 'f') ? (char)(c - 'a' + 'A') : c;
+    }
+    upper_hex[32] = '\0';
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, upper_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(ctx.status_events, events_before);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(
+                     &r, "ffffffffffffffffffffffffffffffff"),
+                 POPOPX_ROUTER_ERR_NOT_FOUND);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, "short"),
+                 POPOPX_ROUTER_ERR_NOT_FOUND);
+
+    /* Slot-reuse: late ACK for an evicted DELIVERED record is OK and must
+     * not touch the new record occupying that slot. */
+    popopx_transport_router_deinit(&r);
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.ble_ready = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011",
+                                     (const uint8_t *)"reclaim-me", 10,
+                                     first_id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, first_id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    memcpy(delivered_hex, rec->id_hex, 33);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    for (i = 1; i < (size_t)POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
+        uint8_t id[16];
+        snprintf(payload, sizeof(payload), "fill-%u", (unsigned)i);
+        CHECK_EQ_INT(popopx_send_message(
+                         &r, "aabbccddeeff0011", (const uint8_t *)payload,
+                         strlen(payload), id),
+                     POPOPX_ROUTER_OK);
+    }
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011",
+                                     (const uint8_t *)"new-slot", 8,
+                                     extra_id),
+                 POPOPX_ROUTER_OK);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, first_id) == NULL);
+    rec = popopx_transport_router_find_id(&r, extra_id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        status_before = rec->status;
+        events_before = ctx.status_events;
+        CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                     POPOPX_ROUTER_OK);
+        CHECK_EQ_INT(rec->status, status_before);
+        CHECK_EQ_INT(ctx.status_events, events_before);
+    }
+    popopx_transport_router_deinit(&r);
+}
+
 int main(void)
 {
     test_online_smp();
@@ -2361,5 +2472,6 @@ int main(void)
     test_inbound_fragment_edges();
     test_native_public_route();
     test_ble_ack_resend_stop();
+    test_late_smp_ack_idempotent();
     DUAL_TEST_SUMMARY();
 }

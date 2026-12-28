@@ -22,6 +22,7 @@ extern "C" {
 #endif
 
 #define POPOPX_ROUTER_OUTBOX_CAPACITY 8u
+#define POPOPX_ROUTER_ACK_HISTORY_CAPACITY 32u
 #define POPOPX_ROUTER_MAX_PAYLOAD_BYTES 512u
 #define POPOPX_ROUTER_MAX_RECIPIENT_FP 64u
 #define POPOPX_ROUTER_MAX_MTU 1024u
@@ -174,6 +175,11 @@ typedef struct popopx_transport_router {
     void *cb_ctx;
     popopx_dedup dedup;
     popopx_outbox_record outbox[POPOPX_ROUTER_OUTBOX_CAPACITY];
+    /* Runtime-only IDs of records already delivered; keeps late duplicate
+     * SMP ACKs idempotent after clear_delivered() or slot reuse. */
+    uint8_t delivered_history[POPOPX_ROUTER_ACK_HISTORY_CAPACITY][16];
+    uint8_t delivered_history_count;
+    uint8_t delivered_history_next;
     popopx_contact_route contact_routes[POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY];
     popopx_mesh_assembler assembler;
     uint32_t fallback_counter;
@@ -250,7 +256,9 @@ int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const 
 /* Ingest one decrypted SMP envelope JSON payload. */
 int popopx_transport_router_on_smp_data(popopx_transport_router *router, const uint8_t *data,
                               size_t len);
-/* SMP acknowledgement for a queued shared_msg_id (hex string). */
+/* SMP acknowledgement for a queued shared_msg_id (hex string). A late
+ * duplicate ACK for an already delivered id (including one whose outbox
+ * record was cleared or reclaimed) is idempotent and returns OK. */
 int popopx_transport_router_on_smp_ack(popopx_transport_router *router, const char *shared_msg_id);
 /* Periodic pump: SMP replay of the backlog, BLE downgrade/retransmission. */
 void popopx_transport_router_tick(popopx_transport_router *router);

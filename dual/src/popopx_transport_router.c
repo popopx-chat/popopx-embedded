@@ -728,6 +728,35 @@ static int generate_shared_id(popopx_transport_router *r, uint8_t out[16])
     return 0;
 }
 
+static void remember_delivered_id(popopx_transport_router *r,
+                                  const uint8_t id[16])
+{
+    size_t i;
+
+    for (i = 0; i < (size_t)r->delivered_history_count; i++) {
+        if (memcmp(r->delivered_history[i], id, 16u) == 0)
+            return;
+    }
+    memcpy(r->delivered_history[r->delivered_history_next], id, 16u);
+    r->delivered_history_next = (uint8_t)(
+        ((size_t)r->delivered_history_next + 1u) %
+        (size_t)POPOPX_ROUTER_ACK_HISTORY_CAPACITY);
+    if (r->delivered_history_count < POPOPX_ROUTER_ACK_HISTORY_CAPACITY)
+        r->delivered_history_count++;
+}
+
+static int delivered_id_is_recent(const popopx_transport_router *r,
+                                  const uint8_t id[16])
+{
+    size_t i;
+
+    for (i = 0; i < (size_t)r->delivered_history_count; i++) {
+        if (memcmp(r->delivered_history[i], id, 16u) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static popopx_outbox_record *find_free_or_delivered(popopx_transport_router *r)
 {
     size_t i;
@@ -737,6 +766,7 @@ static popopx_outbox_record *find_free_or_delivered(popopx_transport_router *r)
     }
     for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
         if (r->outbox[i].status == POPOPX_OUTBOX_DELIVERED) {
+            remember_delivered_id(r, r->outbox[i].id);
             memset(&r->outbox[i], 0, sizeof(r->outbox[i]));
             return &r->outbox[i];
         }
@@ -949,22 +979,27 @@ static int route_try_ble(popopx_transport_router *r, popopx_outbox_record *rec,
 
 static int ack_by_argument(popopx_transport_router *r, const char *arg, size_t arg_len)
 {
+    uint8_t ack_id[16];
     size_t i;
+    if (!arg || arg_len != 32u || !parse_hex_16(arg, arg_len, ack_id))
+        return 0;
     for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
         popopx_outbox_record *rec = &r->outbox[i];
         uint8_t old_status;
-        if (!rec->used || arg_len != 32u)
-            continue;
-        if (!hex_equal_ci(rec->id_hex, arg, 32u))
+        if (!rec->used || memcmp(rec->id, ack_id, 16u) != 0)
             continue;
         if (rec->status == POPOPX_OUTBOX_DELIVERED)
             return 1;
         old_status = rec->status;
         rec->status = POPOPX_OUTBOX_DELIVERED;
+        remember_delivered_id(r, rec->id);
         persist_outbox(r);
         notify_status(r, rec, old_status);
         return 1;
     }
+    /* Late duplicate ACK after the delivered record was cleared/reclaimed. */
+    if (delivered_id_is_recent(r, ack_id))
+        return 1;
     return 0;
 }
 
@@ -1486,6 +1521,7 @@ int popopx_transport_router_clear_delivered(popopx_transport_router *router)
     for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
         if (router->outbox[i].used &&
             router->outbox[i].status == POPOPX_OUTBOX_DELIVERED) {
+            remember_delivered_id(router, router->outbox[i].id);
             memset(&router->outbox[i], 0, sizeof(router->outbox[i]));
             cleared = 1;
         }
