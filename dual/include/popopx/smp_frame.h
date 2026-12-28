@@ -33,6 +33,11 @@ extern "C" {
 #define POPOPX_SMP_MAX_SHARED_MSG_ID_LEN 256u
 #define POPOPX_SMP_MAX_RELAY_ADDRESS_LEN 512u
 #define POPOPX_SMP_MAX_QUEUE_ID_LEN 512u
+#define POPOPX_SMP_FLAG_NATIVE_BRIDGE 0x0001u
+#define POPOPX_SMP_MAX_PUBLIC_BRIDGE_NATIVE_BLOB_LEN \
+    POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT
+#define POPOPX_SMP_MAX_PUBLIC_BRIDGE_NATIVE_MESSAGE_ID \
+    POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID
 
 #define POPOPX_SMP_HEADER_LEN 16u
 #define POPOPX_SMP_CRC_LEN 4u
@@ -77,23 +82,32 @@ extern "C" {
  *   0..3   magic "PXSM"
  *   4      version (0x01)
  *   5      msg_type (0x01 SEND_ENVELOPE, 0x02 SEND_PUBLIC_BRIDGE, 0x81 ACK)
- *   6..7   flags (u16 BE; must be 0)
+ *   6..7   flags (u16 BE; 0, or 0x0001 on SEND_PUBLIC_BRIDGE for the
+ *          phone-native 61-byte carrier extension)
  *   8..11  payload_len (u32 BE; body length, excludes header and trailer)
  *   12..15 header_crc32 (u32 BE over header bytes 0..11)
  *
  * Bodies:
  *   SEND_ENVELOPE (0x01):
  *     recipient_len (u16 BE, 1..256) || recipient_fp || envelope_json
- *   SEND_PUBLIC_BRIDGE (0x02):
+ *   SEND_PUBLIC_BRIDGE (0x02), flags = 0 (legacy carrier):
  *     relay_len (u16 BE, 1..512) || relay_address ||
  *     recipient_key[32] || queue_len (u16 BE, 0..512) || queue_id ||
  *     encrypted_blob[payload_len - fields]
+ *   SEND_PUBLIC_BRIDGE (0x02), flags = 0x0001 (phone-native carrier):
+ *     relay_len (u16 BE, 1..512) || relay_address ||
+ *     recipient_key[32] || queue_len (u16 BE, 0..512) || queue_id ||
+ *     message_id_len (u16 BE, 1..128) || message_id ||
+ *     encrypted_blob[61..2048]
  *   ACK (0x81):
  *     status (u16 BE) || shared_msg_id (1..256)
  *
- * encrypted_blob is the 60-byte-overhead carrier produced by
+ * Legacy encrypted_blob is the 60-byte-overhead carrier produced by
  * popopx_smp_bridge_seal():
  *   ephemeral_pk[32] || nonce[12] || ciphertext[N] || tag[16]
+ * Native encrypted_blob is the 61-byte-overhead phone-compatible carrier
+ * produced by popopx_smp_bridge_native_seal():
+ *   version(0x01) || sender_pub[32] || nonce[12] || ciphertext[N] || tag[16]
  *
  * Trailer:
  *   frame_crc32 (u32 BE over header + body)
@@ -112,10 +126,21 @@ typedef struct popopx_smp_ack_frame {
     char shared_msg_id[POPOPX_SMP_MAX_SHARED_MSG_ID_LEN + 1u];
 } popopx_smp_ack_frame;
 
+typedef enum popopx_smp_public_bridge_carrier {
+    POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_LEGACY = 0,
+    POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1 = 1
+} popopx_smp_public_bridge_carrier;
+
 typedef struct popopx_smp_public_bridge_target {
     const char *relay_address;
     uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN];
     const char *queue_id;
+    /* Zero/default selects the legacy 60-byte carrier; NATIVE_V1 selects the
+     * phone-compatible 61-byte carrier and requires sender_private_key plus
+     * message_id (trimmed 1..128 bytes). */
+    uint8_t carrier;
+    const uint8_t *sender_private_key;
+    const char *message_id;
 } popopx_smp_public_bridge_target_t;
 
 typedef struct popopx_smp_public_bridge_frame {
@@ -124,6 +149,9 @@ typedef struct popopx_smp_public_bridge_frame {
     uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN];
     size_t queue_id_len;
     char queue_id[POPOPX_SMP_MAX_QUEUE_ID_LEN + 1u];
+    uint8_t carrier;
+    size_t message_id_len;
+    char message_id[POPOPX_SMP_MAX_PUBLIC_BRIDGE_NATIVE_MESSAGE_ID + 1u];
     const uint8_t *encrypted_blob;
     size_t encrypted_blob_len;
 } popopx_smp_public_bridge_frame;
@@ -169,12 +197,17 @@ int popopx_smp_decode_ack_frame(const uint8_t *frame, size_t frame_len,
 
 /*
  * Encodes a SEND_PUBLIC_BRIDGE frame: seals envelope_json with
- * popopx_smp_bridge_seal() to target->recipient_key, then writes the target
- * fields and sealed blob into a single MsgType 0x02 frame.
+ * popopx_smp_bridge_seal() (legacy carrier, default) or
+ * popopx_smp_bridge_native_seal() (phone-native carrier when
+ * target->carrier == POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1), then writes
+ * the target fields and sealed blob into a single MsgType 0x02 frame.
  *
  * target->relay_address is required (1..512 bytes). target->recipient_key is
  * required and must be non-zero. target->queue_id is optional (NULL or empty
- * means length 0; max 512 bytes). envelope_json must be 1..16384 bytes.
+ * means length 0; max 512 bytes). envelope_json must be 1..16384 bytes for
+ * the legacy carrier and 1..1987 bytes for the native carrier. Native mode
+ * also requires target->sender_private_key (non-zero) and target->message_id
+ * (non-empty after trimming whitespace, max 128 bytes).
  */
 int popopx_smp_encode_public_bridge_frame(
     const popopx_smp_public_bridge_target_t *target,
@@ -182,9 +215,9 @@ int popopx_smp_encode_public_bridge_frame(
     uint8_t *out, size_t out_cap, size_t *out_len);
 
 /*
- * Validates a SEND_PUBLIC_BRIDGE frame (header, lengths, CRC32) and returns
- * views of its target fields and sealed blob. The encrypted_blob pointer
- * aliases frame.
+ * Validates a SEND_PUBLIC_BRIDGE frame (header, flags, lengths, CRC32) and
+ * returns views of its target fields, optional native message_id, carrier
+ * mode and sealed blob. The encrypted_blob pointer aliases frame.
  */
 int popopx_smp_decode_public_bridge_frame(const uint8_t *frame,
                                           size_t frame_len,

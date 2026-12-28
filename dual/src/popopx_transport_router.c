@@ -170,6 +170,12 @@ static int router_key_is_zero(const uint8_t *key)
     return acc == 0u;
 }
 
+static int is_public_bridge_mode(uint8_t mode)
+{
+    return mode == POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 ||
+           mode == POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1;
+}
+
 static int normalize_smp_route(const popopx_router_smp_route *in,
                                popopx_contact_route *out)
 {
@@ -184,7 +190,7 @@ static int normalize_smp_route(const popopx_router_smp_route *in,
         return POPOPX_ROUTER_OK;
     }
     if (in->mode != POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 &&
-        in->mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+        !is_public_bridge_mode(in->mode))
         return POPOPX_ROUTER_ERR_ARG;
     if (in->mode == POPOPX_ROUTER_SMP_MODE_GATEWAY_V1) {
         out->smp_mode = POPOPX_ROUTER_SMP_MODE_GATEWAY_V1;
@@ -198,7 +204,7 @@ static int normalize_smp_route(const popopx_router_smp_route *in,
         return POPOPX_ROUTER_ERR_ARG;
     if (router_key_is_zero(in->recipient_key))
         return POPOPX_ROUTER_ERR_ARG;
-    out->smp_mode = POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2;
+    out->smp_mode = in->mode;
     out->relay_address_len = len;
     memcpy(out->relay_address, in->relay_address, len);
     out->relay_address[len] = '\0';
@@ -227,7 +233,7 @@ static void record_apply_route(popopx_outbox_record *rec,
     memset(rec->recipient_key, 0, sizeof(rec->recipient_key));
     rec->queue_id_len = 0;
     rec->queue_id[0] = '\0';
-    if (route->smp_mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+    if (!is_public_bridge_mode(route->smp_mode))
         return;
     rec->has_public_route = 1;
     rec->relay_address_len = route->relay_address_len;
@@ -299,8 +305,7 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
             return 0;
         rec_flags = (uint8_t)(rec->flags & 0x03u);
         if (rec->has_public_route) {
-            if (rec->smp_mode !=
-                    POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 ||
+            if (!is_public_bridge_mode(rec->smp_mode) ||
                 rec->relay_address_len == 0u ||
                 rec->relay_address_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
                 rec->queue_id_len > POPOPX_ROUTER_MAX_QUEUE_ID ||
@@ -366,8 +371,7 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
             relay_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
             queue_len > POPOPX_ROUTER_MAX_QUEUE_ID)
             return 0;
-        if (route->smp_mode ==
-            POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2) {
+        if (is_public_bridge_mode(route->smp_mode)) {
             if (relay_len == 0u ||
                 router_key_is_zero(route->recipient_key))
                 return 0;
@@ -516,7 +520,7 @@ static int load_outbox(popopx_transport_router *r)
             if (body_end - pos < 1u)
                 return POPOPX_ROUTER_ERR_FORMAT;
             mode = r->io_scratch[pos++];
-            if (mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2)
+            if (!is_public_bridge_mode(mode))
                 return POPOPX_ROUTER_ERR_FORMAT;
             if (body_end - pos < 2u)
                 return POPOPX_ROUTER_ERR_FORMAT;
@@ -585,7 +589,7 @@ static int load_outbox(popopx_transport_router *r)
         pos += 2u;
         if (fp_len == 0u || fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
             (mode != POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 &&
-             mode != POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2) ||
+             !is_public_bridge_mode(mode)) ||
             relay_len > POPOPX_ROUTER_MAX_RELAY_ADDRESS ||
             queue_len > POPOPX_ROUTER_MAX_QUEUE_ID)
             return POPOPX_ROUTER_ERR_FORMAT;
@@ -618,7 +622,7 @@ static int load_outbox(popopx_transport_router *r)
         }
         memcpy(route->recipient_key, r->io_scratch + pos,
                POPOPX_SMP_BRIDGE_KEY_LEN);
-        if (mode == POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 &&
+        if (is_public_bridge_mode(mode) &&
             router_key_is_zero(route->recipient_key))
             return POPOPX_ROUTER_ERR_FORMAT;
         pos += POPOPX_SMP_BRIDGE_KEY_LEN;
@@ -750,22 +754,22 @@ static void notify_status(popopx_transport_router *r, const popopx_outbox_record
 static int build_envelope(popopx_transport_router *r, const popopx_outbox_record *rec,
                           uint8_t *out, size_t cap, size_t *out_len)
 {
-    popopx_mesh_envelope env;
+    popopx_mesh_envelope *env = &r->env_work_out;
     int rc;
 
-    popopx_mesh_envelope_init(&env);
-    memcpy(env.id, rec->id_hex, 33);
-    env.id_len = 32u;
-    env.sent_at = rec->sent_at_wall_ms;
-    env.kind = POPOPX_MESH_ENVELOPE_TEXT;
-    if (rec->payload_len > sizeof(env.body))
+    popopx_mesh_envelope_init(env);
+    memcpy(env->id, rec->id_hex, 33);
+    env->id_len = 32u;
+    env->sent_at = rec->sent_at_wall_ms;
+    env->kind = POPOPX_MESH_ENVELOPE_TEXT;
+    if (rec->payload_len > sizeof(env->body))
         return POPOPX_ROUTER_ERR_ARG;
-    memcpy(env.body, rec->payload, rec->payload_len);
-    env.body_len = rec->payload_len;
-    env.hop_ttl = (int32_t)r->cfg.hop_ttl;
-    env.local_mesh_only = 0;
-    env.has_smp_bridge = 0;
-    rc = popopx_mesh_envelope_encode(&env, out, cap, out_len);
+    memcpy(env->body, rec->payload, rec->payload_len);
+    env->body_len = rec->payload_len;
+    env->hop_ttl = (int32_t)r->cfg.hop_ttl;
+    env->local_mesh_only = 0;
+    env->has_smp_bridge = 0;
+    rc = popopx_mesh_envelope_encode(env, out, cap, out_len);
     if (rc != POPOPX_MESH_OK)
         return POPOPX_ROUTER_ERR_FORMAT;
     return POPOPX_ROUTER_OK;
@@ -784,7 +788,7 @@ static int send_envelope_over_ble(popopx_transport_router *r,
                                   const popopx_outbox_record *rec,
                                   uint64_t now_mono)
 {
-    popopx_mesh_packet pkt;
+    popopx_mesh_packet *pkt = &r->packet_work;
     size_t json_len = 0;
     size_t raw_len = 0;
     int rc;
@@ -797,20 +801,20 @@ static int send_envelope_over_ble(popopx_transport_router *r,
                         &json_len);
     if (rc != POPOPX_ROUTER_OK)
         return 0;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.version = POPOPX_MESH_PACKET_VERSION;
-    pkt.type = POPOPX_MESH_TYPE_MESSAGE;
-    pkt.ttl = r->cfg.hop_ttl;
-    pkt.timestamp = rec->sent_at_wall_ms;
-    memcpy(pkt.sender_id, r->cfg.sender_id, 8);
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->version = POPOPX_MESH_PACKET_VERSION;
+    pkt->type = POPOPX_MESH_TYPE_MESSAGE;
+    pkt->ttl = r->cfg.hop_ttl;
+    pkt->timestamp = rec->sent_at_wall_ms;
+    memcpy(pkt->sender_id, r->cfg.sender_id, 8);
     if (rec->has_recipient) {
-        pkt.flags |= POPOPX_MESH_FLAG_RECIPIENT;
-        pkt.has_recipient = 1;
-        memcpy(pkt.recipient_id, rec->recipient_id, 8);
+        pkt->flags |= POPOPX_MESH_FLAG_RECIPIENT;
+        pkt->has_recipient = 1;
+        memcpy(pkt->recipient_id, rec->recipient_id, 8);
     }
-    pkt.payload = r->env_scratch;
-    pkt.payload_length = json_len;
-    rc = popopx_mesh_packet_encode(&pkt, 0, r->frame_scratch,
+    pkt->payload = r->env_scratch;
+    pkt->payload_length = json_len;
+    rc = popopx_mesh_packet_encode(pkt, 0, r->frame_scratch,
                                    sizeof(r->frame_scratch), &raw_len);
     if (rc != POPOPX_MESH_OK)
         return 0;
@@ -824,7 +828,7 @@ static int send_envelope_over_ble(popopx_transport_router *r,
         uint16_t budget = r->cfg.fragment_payload_bytes;
         if (budget <= POPOPX_MESH_FRAGMENT_HEADER_BYTES)
             return 0;
-        if (popopx_mesh_fragmenter_count(&pkt, budget, &count) !=
+        if (popopx_mesh_fragmenter_count(pkt, budget, &count) !=
                 POPOPX_MESH_OK ||
             count == 0)
             return 0;
@@ -839,17 +843,16 @@ static int send_envelope_over_ble(popopx_transport_router *r,
             memcpy(fragment_id, hash, 8);
         }
         for (i = 0; i < count; i++) {
-            uint8_t frag_payload[POPOPX_ROUTER_MAX_MTU + 4u];
-            popopx_mesh_packet frag;
+            popopx_mesh_packet *frag = &r->fragment_work;
             size_t frag_payload_len = 0;
             size_t frag_encoded_len = 0;
             rc = popopx_mesh_fragmenter_make(
-                &pkt, fragment_id, budget, i, frag_payload,
-                sizeof(frag_payload), &frag, &frag_payload_len);
+                pkt, fragment_id, budget, i, r->fragment_payload,
+                sizeof(r->fragment_payload), frag, &frag_payload_len);
             if (rc != POPOPX_MESH_OK)
                 return 0;
             (void)frag_payload_len;
-            rc = popopx_mesh_packet_encode(&frag, 0, r->frame_scratch,
+            rc = popopx_mesh_packet_encode(frag, 0, r->frame_scratch,
                                            sizeof(r->frame_scratch),
                                            &frag_encoded_len);
             if (rc != POPOPX_MESH_OK || frag_encoded_len > r->cfg.mtu)
@@ -880,10 +883,18 @@ static int route_try_smp(popopx_transport_router *r, popopx_outbox_record *rec,
                             &json_len);
         if (rc != POPOPX_ROUTER_OK)
             return 0;
-        rc = popopx_hal_smp_send_public(
-            &r->hal, rec->recipient_fp_len > 0u ? rec->recipient_fp : "",
-            rec->relay_address, rec->recipient_key, queue_id,
-            r->env_scratch, json_len);
+        if (rec->smp_mode ==
+            POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1) {
+            rc = popopx_hal_smp_send_public_native(
+                &r->hal, rec->recipient_fp_len > 0u ? rec->recipient_fp : "",
+                rec->relay_address, rec->recipient_key, queue_id, rec->id_hex,
+                r->env_scratch, json_len);
+        } else {
+            rc = popopx_hal_smp_send_public(
+                &r->hal, rec->recipient_fp_len > 0u ? rec->recipient_fp : "",
+                rec->relay_address, rec->recipient_key, queue_id,
+                r->env_scratch, json_len);
+        }
     } else {
         if (rec->recipient_fp_len == 0u)
             return 0;
@@ -961,31 +972,31 @@ static int send_ble_ack(popopx_transport_router *r, const uint8_t sender_id[8],
                         const char *id, size_t id_len, uint64_t now_wall)
 {
     char ack[POPOPX_MESH_CONTROL_MAX_ACK_ARG + 16u];
-    size_t prefix_len = 8u; /* "BLE_ACK:" */
+    size_t prefix_len = 12u; /* "BRIDGED_ACK:" */
     size_t ack_len;
-    popopx_mesh_packet pkt;
+    popopx_mesh_packet *pkt = &r->packet_work;
     size_t out_len = 0;
     int rc;
 
     if (id_len == 0 || id_len > POPOPX_MESH_CONTROL_MAX_ACK_ARG)
         return 0;
-    memcpy(ack, "BLE_ACK:", prefix_len);
+    memcpy(ack, "BRIDGED_ACK:", prefix_len);
     memcpy(ack + prefix_len, id, id_len);
     ack_len = prefix_len + id_len;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.version = POPOPX_MESH_PACKET_VERSION;
-    pkt.type = POPOPX_MESH_TYPE_DELIVERY_ACK;
-    pkt.ttl = r->cfg.hop_ttl;
-    pkt.timestamp = now_wall;
-    pkt.flags = POPOPX_MESH_FLAG_RECIPIENT;
-    pkt.has_recipient = 1;
-    memcpy(pkt.sender_id, r->cfg.sender_id, 8);
-    memcpy(pkt.recipient_id, sender_id, 8);
-    pkt.payload = (const uint8_t *)ack;
-    pkt.payload_length = ack_len;
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->version = POPOPX_MESH_PACKET_VERSION;
+    pkt->type = POPOPX_MESH_TYPE_BRIDGED_ACK;
+    pkt->ttl = r->cfg.hop_ttl;
+    pkt->timestamp = now_wall;
+    pkt->flags = POPOPX_MESH_FLAG_RECIPIENT;
+    pkt->has_recipient = 1;
+    memcpy(pkt->sender_id, r->cfg.sender_id, 8);
+    memcpy(pkt->recipient_id, sender_id, 8);
+    pkt->payload = (const uint8_t *)ack;
+    pkt->payload_length = ack_len;
     if (!router_ble_available(r))
         return 0;
-    rc = popopx_mesh_packet_encode(&pkt, 0, r->frame_scratch,
+    rc = popopx_mesh_packet_encode(pkt, 0, r->frame_scratch,
                                    sizeof(r->frame_scratch), &out_len);
     if (rc != POPOPX_MESH_OK)
         return 0;
@@ -999,8 +1010,18 @@ static int handle_envelope(popopx_transport_router *r, const popopx_mesh_envelop
                            popopx_transport_router_source source, uint64_t now_mono)
 {
     uint64_t now_wall = popopx_hal_wall_time_ms(&r->hal);
+    uint8_t sender_copy[8];
+    char id_copy[POPOPX_MESH_ENVELOPE_ID_MAX + 1u];
+    size_t id_copy_len = 0;
+
     if (now_wall == 0)
         now_wall = now_mono;
+    memcpy(sender_copy, sender_id, 8);
+    if (env->id_len <= POPOPX_MESH_ENVELOPE_ID_MAX) {
+        id_copy_len = env->id_len;
+        memcpy(id_copy, env->id, id_copy_len);
+        id_copy[id_copy_len] = '\0';
+    }
 
     if (env->kind == POPOPX_MESH_ENVELOPE_CONTROL) {
         popopx_mesh_control_frame cf;
@@ -1030,7 +1051,7 @@ static int handle_envelope(popopx_transport_router *r, const popopx_mesh_envelop
         }
         if (parse_hex_16(env->id, env->id_len, msg.id_bytes))
             msg.has_128bit_id = 1;
-        memcpy(msg.sender_id, sender_id, 8);
+        memcpy(msg.sender_id, sender_copy, 8);
         msg.has_recipient = has_recipient ? 1u : 0u;
         if (has_recipient)
             memcpy(msg.recipient_id, recipient_id, 8);
@@ -1041,22 +1062,22 @@ static int handle_envelope(popopx_transport_router *r, const popopx_mesh_envelop
         r->cb.on_message(r->cb_ctx, &msg);
     }
     if (source == POPOPX_ROUTER_SOURCE_BLE)
-        (void)send_ble_ack(r, sender_id, env->id, env->id_len, now_wall);
+        (void)send_ble_ack(r, sender_copy, id_copy, id_copy_len, now_wall);
     return POPOPX_ROUTER_OK;
 }
 
 static int dispatch_packet(popopx_transport_router *r, const popopx_mesh_packet *pkt,
                            uint64_t now_mono)
 {
-    popopx_mesh_envelope env;
+    popopx_mesh_envelope *env = &r->env_work_in;
 
     if (memcmp(pkt->sender_id, r->cfg.sender_id, 8) == 0)
         return POPOPX_ROUTER_OK;
     if (pkt->type == POPOPX_MESH_TYPE_MESSAGE) {
         if (popopx_mesh_envelope_decode(pkt->payload, pkt->payload_length,
-                                        &env) != POPOPX_MESH_OK)
+                                        env) != POPOPX_MESH_OK)
             return POPOPX_ROUTER_ERR_FORMAT;
-        return handle_envelope(r, &env, pkt->sender_id, pkt->has_recipient,
+        return handle_envelope(r, env, pkt->sender_id, pkt->has_recipient,
                                pkt->recipient_id,
                                POPOPX_ROUTER_SOURCE_BLE, now_mono);
     }
@@ -1270,28 +1291,28 @@ const popopx_contact_route *popopx_transport_router_find_route(
 int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const uint8_t *frame,
                                size_t len)
 {
-    popopx_mesh_packet pkt;
+    popopx_mesh_packet *pkt = &router->packet_work;
     uint64_t now_mono;
     int rc;
 
     if (!router || !frame || len == 0)
         return POPOPX_ROUTER_ERR_ARG;
-    rc = popopx_mesh_packet_decode(frame, len, &pkt);
+    rc = popopx_mesh_packet_decode(frame, len, pkt);
     if (rc != POPOPX_MESH_OK)
         return POPOPX_ROUTER_ERR_FORMAT;
     now_mono = popopx_hal_time_ms(&router->hal);
-    if (memcmp(pkt.sender_id, router->cfg.sender_id, 8) == 0)
+    if (memcmp(pkt->sender_id, router->cfg.sender_id, 8) == 0)
         return POPOPX_ROUTER_OK;
-    if (pkt.type == POPOPX_MESH_TYPE_FRAGMENT) {
+    if (pkt->type == POPOPX_MESH_TYPE_FRAGMENT) {
         popopx_mesh_assembler_outcome outcome;
         size_t complete_len = 0;
         memset(&outcome, 0, sizeof(outcome));
         rc = popopx_mesh_assembler_append(
-            &router->assembler, &pkt, now_mono, router->reassembly_buf,
+            &router->assembler, pkt, now_mono, router->reassembly_buf,
             sizeof(router->reassembly_buf), &complete_len, &outcome);
         if (rc == POPOPX_MESH_OK &&
             outcome.kind == POPOPX_MESH_APPEND_COMPLETE) {
-            popopx_mesh_packet assembled = pkt;
+            popopx_mesh_packet assembled = *pkt;
             if (outcome.original_type == POPOPX_MESH_TYPE_FRAGMENT)
                 return POPOPX_ROUTER_OK;
             assembled.type = outcome.original_type;
@@ -1303,22 +1324,22 @@ int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const 
             return POPOPX_ROUTER_ERR_FORMAT;
         return POPOPX_ROUTER_OK;
     }
-    return dispatch_packet(router, &pkt, now_mono);
+    return dispatch_packet(router, pkt, now_mono);
 }
 
 int popopx_transport_router_on_smp_data(popopx_transport_router *router, const uint8_t *data,
                               size_t len)
 {
-    popopx_mesh_envelope env;
+    popopx_mesh_envelope *env = &router->env_work_in;
     uint64_t now_mono;
     uint8_t zero_id[8] = {0};
 
     if (!router || !data || len == 0)
         return POPOPX_ROUTER_ERR_ARG;
-    if (popopx_mesh_envelope_decode(data, len, &env) != POPOPX_MESH_OK)
+    if (popopx_mesh_envelope_decode(data, len, env) != POPOPX_MESH_OK)
         return POPOPX_ROUTER_ERR_FORMAT;
     now_mono = popopx_hal_time_ms(&router->hal);
-    return handle_envelope(router, &env, zero_id, 0, zero_id,
+    return handle_envelope(router, env, zero_id, 0, zero_id,
                            POPOPX_ROUTER_SOURCE_SMP, now_mono);
 }
 

@@ -2,15 +2,22 @@
  * Pure C X25519 + HKDF-SHA256 + ChaCha20-Poly1305 sealing for public SMP
  * bridge frames (MsgType 0x02).
  *
- * Wire carrier layout (all fields concatenated, no padding):
+ * Legacy carrier (popopx_smp_bridge_seal/open):
  *   ephemeral_pk[32] || nonce[12] || ciphertext[N] || tag[16]
+ * It uses an ephemeral sender key, an all-zero HKDF salt, the domain string
+ * as HKDF info and ChaCha20-Poly1305 AAD, and omits the version byte
+ * (fixed overhead 60 bytes).
  *
- * Key derivation matches the mobile bridge domain string
- * "popopx.mesh.bridge.v1": HKDF-SHA256 with an all-zero salt, the X25519
- * shared secret as IKM, the domain string as info, and ChaCha20-Poly1305 AAD
- * equal to the same domain bytes. Unlike the mobile v1 carrier, this carrier
- * uses an ephemeral sender key and omits the leading version byte, so its
- * fixed overhead is 60 bytes instead of 61.
+ * Phone-native v1 carrier adapter (popopx_smp_bridge_native_seal/open):
+ *   version(0x01) || sender_static_pub[32] || nonce[12] ||
+ *   ciphertext[N] || tag[16]
+ * This is byte-compatible with PopopxMeshBridgeCrypto.seal/open:
+ *   X25519(static sender key, recipient key); HKDF-SHA256 with empty salt
+ *   (32 zero bytes) over IKM = shared secret and info = AAD;
+ *   AAD = "popopx.mesh.bridge.v1" || 0x00 || trimmed message_id ||
+ *         0x00 || sender_pub[32] || recipient_pub[32];
+ *   ChaCha20-Poly1305 with that AAD; fixed overhead 61 bytes and a
+ *   2048-byte total carrier cap (plaintext max 1987 bytes).
  *
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 POPOPX
@@ -34,6 +41,13 @@ extern "C" {
      POPOPX_SMP_BRIDGE_TAG_LEN) /* 60 */
 #define POPOPX_SMP_BRIDGE_MAX_PLAINTEXT 16384u
 #define POPOPX_SMP_BRIDGE_DOMAIN "popopx.mesh.bridge.v1"
+
+#define POPOPX_SMP_BRIDGE_NATIVE_VERSION 0x01u
+#define POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD 61u
+#define POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT 2048u
+#define POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT                              \
+    (POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT - POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD)
+#define POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID 128u
 
 #define POPOPX_SMP_BRIDGE_OK 0
 #define POPOPX_SMP_BRIDGE_ERR_ARG (-1)
@@ -61,6 +75,44 @@ int popopx_smp_bridge_seal(const uint8_t recipient_key[POPOPX_SMP_BRIDGE_KEY_LEN
 int popopx_smp_bridge_open(const uint8_t recipient_private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
                            const uint8_t *blob, size_t blob_len,
                            uint8_t *out, size_t out_cap, size_t *out_len);
+
+/*
+ * Normalizes a phone bridge message id: trims leading/trailing ASCII
+ * whitespace (space, \t, \n, \r, \v, \f), rejects empty or >128 bytes.
+ * out must hold 129 bytes; *out_len receives the trimmed byte count.
+ */
+int popopx_smp_bridge_native_normalize_message_id(
+    const char *message_id, char out[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u],
+    size_t *out_len);
+
+/*
+ * Seals plaintext with the phone-native 61-byte carrier using the sender's
+ * static X25519 private key and the recipient's static public key.
+ * message_id is trimmed/validated as above and bound into the AAD.
+ * plaintext_len may be 0..POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT.
+ * out must hold POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + plaintext_len bytes.
+ */
+int popopx_smp_bridge_native_seal(
+    const uint8_t sender_private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const uint8_t recipient_public_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const char *message_id,
+    const uint8_t *plaintext, size_t plaintext_len,
+    uint8_t *out, size_t out_cap, size_t *out_len);
+
+/*
+ * Opens a phone-native 61-byte carrier with the recipient's static private
+ * key. Rejects >2048 bytes, <61 bytes, wrong version, zero/invalid keys,
+ * wrong message id, or any ciphertext/nonce/header/tag/AAD tampering.
+ * If sender_public_key_out is non-NULL it receives the authenticated sender
+ * key from the carrier header. Concatenated plaintext bytes are returned
+ * (UTF-8 validation, if desired, is the caller's responsibility).
+ */
+int popopx_smp_bridge_native_open(
+    const uint8_t recipient_private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const uint8_t *blob, size_t blob_len,
+    const char *message_id,
+    uint8_t sender_public_key_out[POPOPX_SMP_BRIDGE_KEY_LEN],
+    uint8_t *out, size_t out_cap, size_t *out_len);
 
 /* Derives the RFC 7748 X25519 public key from a 32-byte private key. */
 int popopx_smp_bridge_public_from_private(const uint8_t private_key[POPOPX_SMP_BRIDGE_KEY_LEN],

@@ -118,8 +118,13 @@ int popopx_smp_header_decode(const uint8_t *header, size_t header_len,
         header[5] != POPOPX_SMP_MSG_TYPE_SEND_PUBLIC_BRIDGE &&
         header[5] != POPOPX_SMP_MSG_TYPE_ACK)
         return POPOPX_SMP_ERR_FORMAT;
-    if (header[6] != 0u || header[7] != 0u)
-        return POPOPX_SMP_ERR_FORMAT;
+    {
+        uint16_t flags = smp_ld16be(header + 6);
+        if (flags != 0u &&
+            !(header[5] == POPOPX_SMP_MSG_TYPE_SEND_PUBLIC_BRIDGE &&
+              flags == POPOPX_SMP_FLAG_NATIVE_BRIDGE))
+            return POPOPX_SMP_ERR_FORMAT;
+    }
     stored_crc = smp_ld32be(header + 12);
     if (stored_crc != popopx_smp_crc32(header, 12u))
         return POPOPX_SMP_ERR_CRC;
@@ -127,7 +132,7 @@ int popopx_smp_header_decode(const uint8_t *header, size_t header_len,
     memset(&h, 0, sizeof(h));
     h.version = header[4];
     h.msg_type = header[5];
-    h.flags = 0u;
+    h.flags = smp_ld16be(header + 6);
     h.payload_len = smp_ld32be(header + 8);
     h.header_crc32 = stored_crc;
     if (!smp_payload_len_valid(h.msg_type, h.payload_len))
@@ -294,12 +299,21 @@ int popopx_smp_encode_public_bridge_frame(
     size_t blob_offset;
     uint8_t *p;
     int rc;
+    int native_mode = 0;
+    char message_id[POPOPX_SMP_MAX_PUBLIC_BRIDGE_NATIVE_MESSAGE_ID + 1u];
+    size_t message_id_len = 0;
+    uint16_t flags = 0u;
 
     if (!out_len)
         return POPOPX_SMP_ERR_ARG;
     *out_len = 0;
     if (!target || !envelope_json || !out)
         return POPOPX_SMP_ERR_ARG;
+    if (target->carrier != POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_LEGACY &&
+        target->carrier != POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1)
+        return POPOPX_SMP_ERR_ARG;
+    native_mode =
+        target->carrier == POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1;
     rc = smp_bounded_strlen(target->relay_address,
                             POPOPX_SMP_MAX_RELAY_ADDRESS_LEN, &relay_len);
     if (rc != POPOPX_SMP_OK)
@@ -318,19 +332,40 @@ int popopx_smp_encode_public_bridge_frame(
     }
     if (envelope_json_len == 0)
         return POPOPX_SMP_ERR_ARG;
-    if (envelope_json_len > POPOPX_SMP_MAX_PAYLOAD_LEN)
-        return POPOPX_SMP_ERR_TOO_LARGE;
-
-    expected_blob_len =
-        (size_t)POPOPX_SMP_BRIDGE_OVERHEAD + envelope_json_len;
-    body_len = 2u + relay_len + (size_t)POPOPX_SMP_BRIDGE_KEY_LEN + 2u +
-               queue_len + expected_blob_len;
+    if (native_mode) {
+        if (!target->sender_private_key || !target->message_id ||
+            smp_is_zero_key(target->sender_private_key,
+                            POPOPX_SMP_BRIDGE_KEY_LEN))
+            return POPOPX_SMP_ERR_ARG;
+        rc = popopx_smp_bridge_native_normalize_message_id(
+            target->message_id, message_id, &message_id_len);
+        if (rc != POPOPX_SMP_BRIDGE_OK)
+            return POPOPX_SMP_ERR_ARG;
+        if (envelope_json_len >
+            POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT)
+            return POPOPX_SMP_ERR_TOO_LARGE;
+        expected_blob_len =
+            POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + envelope_json_len;
+        body_len = 2u + relay_len + (size_t)POPOPX_SMP_BRIDGE_KEY_LEN +
+                   2u + queue_len + 2u + message_id_len +
+                   expected_blob_len;
+        flags = (uint16_t)POPOPX_SMP_FLAG_NATIVE_BRIDGE;
+    } else {
+        if (envelope_json_len > POPOPX_SMP_MAX_PAYLOAD_LEN)
+            return POPOPX_SMP_ERR_TOO_LARGE;
+        expected_blob_len =
+            (size_t)POPOPX_SMP_BRIDGE_OVERHEAD + envelope_json_len;
+        body_len = 2u + relay_len + (size_t)POPOPX_SMP_BRIDGE_KEY_LEN +
+                   2u + queue_len + expected_blob_len;
+    }
     total = (size_t)POPOPX_SMP_FRAME_OVERHEAD + body_len;
     if (out_cap < total)
         return POPOPX_SMP_ERR_BUFFER;
 
     smp_write_header(out, POPOPX_SMP_MSG_TYPE_SEND_PUBLIC_BRIDGE,
                      (uint32_t)body_len);
+    smp_st16be(out + 6u, flags);
+    smp_st32be(out + 12u, popopx_smp_crc32(out, 12u));
     p = out + POPOPX_SMP_HEADER_LEN;
     smp_st16be(p, (uint16_t)relay_len);
     p += 2u;
@@ -344,10 +379,29 @@ int popopx_smp_encode_public_bridge_frame(
         memcpy(p, target->queue_id, queue_len);
         p += queue_len;
     }
+    if (native_mode) {
+        smp_st16be(p, (uint16_t)message_id_len);
+        p += 2u;
+        memcpy(p, message_id, message_id_len);
+        p += message_id_len;
+    }
     blob_offset = (size_t)(p - out);
-    rc = popopx_smp_bridge_seal(target->recipient_key, envelope_json,
-                                envelope_json_len, p,
-                                out_cap - blob_offset, &blob_len);
+    if (native_mode) {
+        rc = popopx_smp_bridge_native_seal(
+            target->sender_private_key, target->recipient_key, message_id,
+            envelope_json, envelope_json_len, p, out_cap - blob_offset,
+            &blob_len);
+    } else {
+        rc = popopx_smp_bridge_seal(target->recipient_key, envelope_json,
+                                    envelope_json_len, p,
+                                    out_cap - blob_offset, &blob_len);
+    }
+    if (rc == POPOPX_SMP_BRIDGE_ERR_TOO_LARGE)
+        return POPOPX_SMP_ERR_TOO_LARGE;
+    if (rc == POPOPX_SMP_BRIDGE_ERR_BUFFER)
+        return POPOPX_SMP_ERR_BUFFER;
+    if (rc == POPOPX_SMP_BRIDGE_ERR_ARG)
+        return POPOPX_SMP_ERR_ARG;
     if (rc != POPOPX_SMP_BRIDGE_OK || blob_len != expected_blob_len)
         return POPOPX_SMP_ERR_CRYPTO;
     smp_st32be(out + POPOPX_SMP_HEADER_LEN + body_len,
@@ -368,6 +422,7 @@ int popopx_smp_decode_public_bridge_frame(
     size_t queue_len;
     size_t blob_len;
     int rc;
+    int native_mode;
 
     if (!frame || !out)
         return POPOPX_SMP_ERR_ARG;
@@ -380,6 +435,9 @@ int popopx_smp_decode_public_bridge_frame(
         return rc;
     if (h.msg_type != POPOPX_SMP_MSG_TYPE_SEND_PUBLIC_BRIDGE)
         return POPOPX_SMP_ERR_FORMAT;
+    if (h.flags != 0u && h.flags != POPOPX_SMP_FLAG_NATIVE_BRIDGE)
+        return POPOPX_SMP_ERR_FORMAT;
+    native_mode = h.flags == POPOPX_SMP_FLAG_NATIVE_BRIDGE;
     rc = smp_verify_frame(frame, frame_len, &h);
     if (rc != POPOPX_SMP_OK)
         return rc;
@@ -427,10 +485,37 @@ int popopx_smp_decode_public_bridge_frame(
     out->queue_id[queue_len] = '\0';
     out->queue_id_len = queue_len;
 
+    if (native_mode) {
+        size_t id_len;
+        if (end - pos < 2u)
+            return POPOPX_SMP_ERR_FORMAT;
+        id_len = smp_ld16be(frame + pos);
+        pos += 2u;
+        if (id_len == 0 ||
+            id_len > POPOPX_SMP_MAX_PUBLIC_BRIDGE_NATIVE_MESSAGE_ID ||
+            end - pos < id_len)
+            return POPOPX_SMP_ERR_FORMAT;
+        if (memchr(frame + pos, '\0', id_len) != NULL)
+            return POPOPX_SMP_ERR_FORMAT;
+        memcpy(out->message_id, frame + pos, id_len);
+        out->message_id[id_len] = '\0';
+        out->message_id_len = id_len;
+        pos += id_len;
+        out->carrier = POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1;
+    } else {
+        out->carrier = POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_LEGACY;
+    }
+
     blob_len = end - pos;
-    if (blob_len < POPOPX_SMP_BRIDGE_OVERHEAD + 1u ||
-        blob_len > POPOPX_SMP_MAX_PUBLIC_BRIDGE_BLOB_LEN)
-        return POPOPX_SMP_ERR_FORMAT;
+    if (native_mode) {
+        if (blob_len < POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + 1u ||
+            blob_len > POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT)
+            return POPOPX_SMP_ERR_FORMAT;
+    } else {
+        if (blob_len < POPOPX_SMP_BRIDGE_OVERHEAD + 1u ||
+            blob_len > POPOPX_SMP_MAX_PUBLIC_BRIDGE_BLOB_LEN)
+            return POPOPX_SMP_ERR_FORMAT;
+    }
     out->encrypted_blob = frame + pos;
     out->encrypted_blob_len = blob_len;
     return POPOPX_SMP_OK;

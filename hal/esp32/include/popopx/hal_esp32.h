@@ -1,8 +1,14 @@
 /*
  * ESP32 (ESP-IDF) HAL implementation:
  *   - Wi-Fi / Ethernet netif online state (esp_netif)
- *   - NimBLE GATT peripheral carrying PopopxMeshKit wire frames
- *   - mbedTLS SMP envelope uplink
+ *   - NimBLE GATT peripheral carrying PopopxMeshKit wire frames on the
+ *     phone-compatible single characteristic B7C1D4E2 (Write, Write Without
+ *     Response, Notify) with explicit scan-response/GAP name POPOPX-RELAY
+ *   - asynchronous GATT RX: mbuf copied once into a preallocated slot, then
+ *     delivered by a dedicated worker task (never on the NimBLE host stack)
+ *   - mbedTLS SMP envelope uplink with optional phone-native 61-byte carrier
+ *   - SNTP epoch time when the station/ethernet netif is online (0 otherwise,
+ *     so the router falls back to its monotonic clock)
  *   - NVS persistent outbox storage
  *
  * SPDX-License-Identifier: MIT
@@ -31,6 +37,9 @@ extern "C" {
 
 #define POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH 4u
 #define POPOPX_HAL_ESP32_SMP_WORKER_STACK 8192u
+#define POPOPX_HAL_ESP32_BLE_RX_QUEUE_DEPTH 4u
+#define POPOPX_HAL_ESP32_BLE_RX_WORKER_STACK 12288u
+#define POPOPX_HAL_ESP32_BRIDGE_KEY_LEN 32u
 
 typedef struct popopx_hal_esp32_config {
     char nvs_namespace[POPOPX_HAL_ESP32_NVS_NAMESPACE_MAX];
@@ -47,6 +56,10 @@ typedef struct popopx_hal_esp32_config {
     uint32_t smp_connect_timeout_ms;
     uint32_t smp_read_timeout_ms;
     uint32_t smp_write_timeout_ms;
+    /* Optional static X25519 sender private key for the phone-native 61-byte
+     * public bridge carrier. All-zero disables smp_send_public_native() with
+     * POPOPX_HAL_ERR_UNSUPPORTED; legacy public bridge sends are unaffected. */
+    uint8_t bridge_sender_private_key[POPOPX_HAL_ESP32_BRIDGE_KEY_LEN];
 } popopx_hal_esp32_config;
 
 typedef struct popopx_hal_esp32 popopx_hal_esp32;
@@ -60,7 +73,13 @@ void popopx_hal_esp32_config_default(popopx_hal_esp32_config *cfg);
 popopx_hal_esp32 *popopx_hal_esp32_new(const popopx_hal_esp32_config *cfg);
 void popopx_hal_esp32_delete(popopx_hal_esp32 *handle);
 
-/* Starts the NimBLE peripheral (when enable_ble is set). */
+/* NimBLE host-task stack and mbedTLS requirements:
+ *   CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE >= 16384 (default stack is only
+ *   4096; router decode no longer runs there, but NimBLE + logging needs
+ *   headroom), and CONFIG_MBEDTLS_CHACHAPOLY_C, CONFIG_MBEDTLS_CHACHA20_C,
+ *   CONFIG_MBEDTLS_POLY1305_C, CONFIG_MBEDTLS_HKDF_C = y.
+ * The HAL itself includes mbedtls/net_sockets.h explicitly; no -include
+ * compiler workaround is required. */
 int popopx_hal_esp32_start(popopx_hal_esp32 *handle);
 int popopx_hal_esp32_start_ble(popopx_hal_esp32 *handle);
 int popopx_hal_esp32_bind(popopx_hal *hal, popopx_hal_esp32 *handle);
@@ -69,6 +88,9 @@ int popopx_hal_esp32_bind(popopx_hal *hal, popopx_hal_esp32 *handle);
  * manager can skip this and simply bring up the default STA netif. */
 int popopx_hal_esp32_wifi_connect(popopx_hal_esp32 *handle, const char *ssid,
                                   const char *password);
+/* Registers the asynchronous GATT RX callback. It runs on the HAL's
+ * dedicated BLE RX worker task, never on the NimBLE host task; frame is
+ * valid only for the duration of the callback. */
 void popopx_hal_esp32_set_rx_callback(popopx_hal_esp32 *handle,
                                       popopx_hal_esp32_rx_cb cb, void *ctx);
 /* Registers the SMP ACK/downlink callback invoked by the background TLS
@@ -78,6 +100,10 @@ void popopx_hal_esp32_set_rx_callback(popopx_hal_esp32 *handle,
 void popopx_hal_esp32_set_smp_ack_cb(popopx_hal_esp32 *handle,
                                      popopx_hal_esp32_smp_ack_cb cb,
                                      void *ctx);
+
+/* Number of GATT writes dropped because the bounded RX slot pool (depth 4)
+ * was momentarily full. */
+uint32_t popopx_hal_esp32_ble_rx_drops(const popopx_hal_esp32 *handle);
 
 #ifdef __cplusplus
 }

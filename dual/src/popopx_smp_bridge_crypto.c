@@ -203,6 +203,311 @@ out:
     return rc;
 }
 
+static int bridge_is_ascii_ws(uint8_t c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+           c == '\v' || c == '\f';
+}
+
+int popopx_smp_bridge_native_normalize_message_id(
+    const char *message_id,
+    char out[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u],
+    size_t *out_len)
+{
+    size_t start = 0;
+    size_t end;
+    size_t len;
+
+    if (!out_len)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    *out_len = 0;
+    if (!message_id || !out)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    end = strlen(message_id);
+    while (start < end &&
+           bridge_is_ascii_ws((uint8_t)message_id[start]))
+        start++;
+    while (end > start &&
+           bridge_is_ascii_ws((uint8_t)message_id[end - 1u]))
+        end--;
+    len = end - start;
+    if (len == 0 || len > POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    memcpy(out, message_id + start, len);
+    out[len] = '\0';
+    *out_len = len;
+    return POPOPX_SMP_BRIDGE_OK;
+}
+
+static int bridge_native_aad(const uint8_t *message_id, size_t message_id_len,
+                             const uint8_t sender_public[POPOPX_SMP_BRIDGE_KEY_LEN],
+                             const uint8_t recipient_public[POPOPX_SMP_BRIDGE_KEY_LEN],
+                             uint8_t *out_aad, size_t *out_aad_len)
+{
+    size_t domain_len = sizeof(k_domain) - 1u;
+    size_t pos = 0;
+
+    if (!message_id || message_id_len == 0 ||
+        message_id_len > POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID ||
+        !sender_public || !recipient_public || !out_aad || !out_aad_len)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    memcpy(out_aad + pos, k_domain, domain_len);
+    pos += domain_len;
+    out_aad[pos++] = 0x00u;
+    memcpy(out_aad + pos, message_id, message_id_len);
+    pos += message_id_len;
+    out_aad[pos++] = 0x00u;
+    memcpy(out_aad + pos, sender_public, POPOPX_SMP_BRIDGE_KEY_LEN);
+    pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+    memcpy(out_aad + pos, recipient_public, POPOPX_SMP_BRIDGE_KEY_LEN);
+    pos += POPOPX_SMP_BRIDGE_KEY_LEN;
+    *out_aad_len = pos;
+    return POPOPX_SMP_BRIDGE_OK;
+}
+
+int popopx_smp_bridge_native_seal(
+    const uint8_t sender_private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const uint8_t recipient_public_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const char *message_id,
+    const uint8_t *plaintext, size_t plaintext_len,
+    uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    mbedtls_chachapoly_context chacha;
+    bridge_rng rng;
+    char normalized_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u];
+    uint8_t sender_pub[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t shared[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t nonce[POPOPX_SMP_BRIDGE_NONCE_LEN];
+    uint8_t aad[21u + 1u + POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u +
+                2u * POPOPX_SMP_BRIDGE_KEY_LEN];
+    size_t id_len = 0;
+    size_t aad_len = 0;
+    size_t total;
+    const uint8_t *in;
+    int ret;
+    int rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+    int chacha_ready = 0;
+    int rng_ready = 0;
+
+    if (!out_len)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    *out_len = 0;
+    if (!sender_private_key || !recipient_public_key || !message_id || !out)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    if (plaintext_len > 0u && !plaintext)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    if (plaintext_len > POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT)
+        return POPOPX_SMP_BRIDGE_ERR_TOO_LARGE;
+    rc = popopx_smp_bridge_native_normalize_message_id(message_id,
+                                                       normalized_id,
+                                                       &id_len);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        return rc;
+    if (bridge_is_zero(sender_private_key, POPOPX_SMP_BRIDGE_KEY_LEN) ||
+        bridge_is_zero(recipient_public_key, POPOPX_SMP_BRIDGE_KEY_LEN)) {
+        bridge_zeroize(normalized_id, sizeof(normalized_id));
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    }
+    total = POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + plaintext_len;
+    if (out_cap < total) {
+        bridge_zeroize(normalized_id, sizeof(normalized_id));
+        return POPOPX_SMP_BRIDGE_ERR_BUFFER;
+    }
+    memset(sender_pub, 0, sizeof(sender_pub));
+    memset(shared, 0, sizeof(shared));
+    memset(key, 0, sizeof(key));
+    memset(nonce, 0, sizeof(nonce));
+    memset(aad, 0, sizeof(aad));
+    memset(&rng, 0, sizeof(rng));
+    rc = popopx_smp_bridge_public_from_private(sender_private_key, sender_pub);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out;
+    rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+    rc = bridge_rng_init(&rng);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out;
+    rng_ready = 1;
+    rc = bridge_x25519_shared(sender_private_key, recipient_public_key, &rng,
+                              shared);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out;
+    rc = bridge_native_aad((const uint8_t *)normalized_id, id_len, sender_pub,
+                           recipient_public_key, aad, &aad_len);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out;
+    rc = bridge_hkdf(shared, POPOPX_SMP_BRIDGE_KEY_LEN, aad, aad_len, key);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out;
+    ret = mbedtls_ctr_drbg_random(&rng.drbg, nonce,
+                                  POPOPX_SMP_BRIDGE_NONCE_LEN);
+    if (ret != 0) {
+        rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+        goto out;
+    }
+
+    out[0] = (uint8_t)POPOPX_SMP_BRIDGE_NATIVE_VERSION;
+    memcpy(out + 1u, sender_pub, POPOPX_SMP_BRIDGE_KEY_LEN);
+    memcpy(out + 1u + POPOPX_SMP_BRIDGE_KEY_LEN, nonce,
+           POPOPX_SMP_BRIDGE_NONCE_LEN);
+    mbedtls_chachapoly_init(&chacha);
+    chacha_ready = 1;
+    ret = mbedtls_chachapoly_setkey(&chacha, key);
+    if (ret != 0) {
+        rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+        goto out;
+    }
+    in = plaintext ? plaintext : (const uint8_t *)"";
+    ret = mbedtls_chachapoly_encrypt_and_tag(
+        &chacha, plaintext_len, nonce, aad, aad_len, in,
+        out + 1u + POPOPX_SMP_BRIDGE_KEY_LEN + POPOPX_SMP_BRIDGE_NONCE_LEN,
+        out + POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD - POPOPX_SMP_BRIDGE_TAG_LEN +
+            plaintext_len);
+    if (ret != 0) {
+        rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+        goto out;
+    }
+    *out_len = total;
+    rc = POPOPX_SMP_BRIDGE_OK;
+
+out:
+    if (chacha_ready)
+        mbedtls_chachapoly_free(&chacha);
+    if (rng_ready)
+        bridge_rng_free(&rng);
+    bridge_zeroize(shared, sizeof(shared));
+    bridge_zeroize(key, sizeof(key));
+    bridge_zeroize(aad, sizeof(aad));
+    bridge_zeroize(normalized_id, sizeof(normalized_id));
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        bridge_zeroize(out, total);
+    return rc;
+}
+
+int popopx_smp_bridge_native_open(
+    const uint8_t recipient_private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
+    const uint8_t *blob, size_t blob_len,
+    const char *message_id,
+    uint8_t sender_public_key_out[POPOPX_SMP_BRIDGE_KEY_LEN],
+    uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    mbedtls_chachapoly_context chacha;
+    bridge_rng rng;
+    char normalized_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u];
+    uint8_t recipient_pub[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t shared[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t aad[21u + 1u + POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u +
+                2u * POPOPX_SMP_BRIDGE_KEY_LEN];
+    const uint8_t *sender_pub;
+    const uint8_t *nonce;
+    const uint8_t *ciphertext;
+    const uint8_t *tag;
+    size_t ciphertext_len;
+    size_t id_len = 0;
+    size_t aad_len = 0;
+    int ret;
+    int rc;
+    int chacha_ready = 0;
+    int rng_ready = 0;
+
+    if (!out_len)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    *out_len = 0;
+    if (!recipient_private_key || !blob || !message_id || !out)
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    if (bridge_is_zero(recipient_private_key, POPOPX_SMP_BRIDGE_KEY_LEN))
+        return POPOPX_SMP_BRIDGE_ERR_ARG;
+    rc = popopx_smp_bridge_native_normalize_message_id(message_id,
+                                                       normalized_id,
+                                                       &id_len);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        return rc;
+    if (blob_len < POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD ||
+        blob_len > POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT ||
+        blob[0] != POPOPX_SMP_BRIDGE_NATIVE_VERSION) {
+        rc = POPOPX_SMP_BRIDGE_ERR_FORMAT;
+        goto fail_no_out;
+    }
+    ciphertext_len = blob_len - POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD;
+    if (out_cap < ciphertext_len) {
+        rc = POPOPX_SMP_BRIDGE_ERR_BUFFER;
+        goto fail_no_out;
+    }
+    sender_pub = blob + 1u;
+    nonce = sender_pub + POPOPX_SMP_BRIDGE_KEY_LEN;
+    ciphertext = nonce + POPOPX_SMP_BRIDGE_NONCE_LEN;
+    tag = ciphertext + ciphertext_len;
+    if (bridge_is_zero(sender_pub, POPOPX_SMP_BRIDGE_KEY_LEN)) {
+        rc = POPOPX_SMP_BRIDGE_ERR_FORMAT;
+        goto fail_no_out;
+    }
+    memset(recipient_pub, 0, sizeof(recipient_pub));
+    memset(shared, 0, sizeof(shared));
+    memset(key, 0, sizeof(key));
+    memset(aad, 0, sizeof(aad));
+    memset(&rng, 0, sizeof(rng));
+    rc = popopx_smp_bridge_public_from_private(recipient_private_key,
+                                               recipient_pub);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out_fail;
+    rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+    rc = bridge_rng_init(&rng);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out_fail;
+    rng_ready = 1;
+    rc = bridge_x25519_shared(recipient_private_key, sender_pub, &rng,
+                              shared);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out_fail;
+    rc = bridge_native_aad((const uint8_t *)normalized_id, id_len, sender_pub,
+                           recipient_pub, aad, &aad_len);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out_fail;
+    rc = bridge_hkdf(shared, POPOPX_SMP_BRIDGE_KEY_LEN, aad, aad_len, key);
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        goto out_fail;
+
+    mbedtls_chachapoly_init(&chacha);
+    chacha_ready = 1;
+    ret = mbedtls_chachapoly_setkey(&chacha, key);
+    if (ret != 0) {
+        rc = POPOPX_SMP_BRIDGE_ERR_CRYPTO;
+        goto out_fail;
+    }
+    ret = mbedtls_chachapoly_auth_decrypt(&chacha, ciphertext_len, nonce,
+                                          aad, aad_len, tag, ciphertext, out);
+    if (ret != 0) {
+        rc = POPOPX_SMP_BRIDGE_ERR_AUTH;
+        goto out_fail;
+    }
+    if (sender_public_key_out)
+        memcpy(sender_public_key_out, sender_pub, POPOPX_SMP_BRIDGE_KEY_LEN);
+    *out_len = ciphertext_len;
+    rc = POPOPX_SMP_BRIDGE_OK;
+    goto out_cleanup;
+
+fail_no_out:
+    bridge_zeroize(normalized_id, sizeof(normalized_id));
+    return rc;
+
+out_fail:
+    bridge_zeroize(out, ciphertext_len);
+out_cleanup:
+    if (chacha_ready)
+        mbedtls_chachapoly_free(&chacha);
+    if (rng_ready)
+        bridge_rng_free(&rng);
+    bridge_zeroize(recipient_pub, sizeof(recipient_pub));
+    bridge_zeroize(shared, sizeof(shared));
+    bridge_zeroize(key, sizeof(key));
+    bridge_zeroize(aad, sizeof(aad));
+    bridge_zeroize(normalized_id, sizeof(normalized_id));
+    if (rc != POPOPX_SMP_BRIDGE_OK)
+        *out_len = 0;
+    return rc;
+}
+
 int popopx_smp_bridge_public_from_private(const uint8_t private_key[POPOPX_SMP_BRIDGE_KEY_LEN],
                                           uint8_t out_public_key[POPOPX_SMP_BRIDGE_KEY_LEN])
 {

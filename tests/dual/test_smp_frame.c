@@ -719,6 +719,477 @@ static void test_public_bridge_frame(void)
     CHECK_BYTES(decrypted, envelope, env_len);
 }
 
+static void test_native_carrier(void)
+{
+    static const uint8_t expected_sender_pub[POPOPX_SMP_BRIDGE_KEY_LEN] = {
+        0x7b, 0x4e, 0x90, 0x9b, 0xbe, 0x7f, 0xfe, 0x44,
+        0xc4, 0x65, 0xa2, 0x20, 0x03, 0x7d, 0x60, 0x8e,
+        0xe3, 0x58, 0x97, 0xd3, 0x1e, 0xf9, 0x72, 0xf0,
+        0x7f, 0x74, 0x89, 0x2c, 0xb0, 0xf7, 0x3f, 0x13};
+    static const uint8_t expected_recipient_pub[POPOPX_SMP_BRIDGE_KEY_LEN] = {
+        0x0f, 0xaa, 0x68, 0x4e, 0xd2, 0x88, 0x67, 0xb9,
+        0x7f, 0x4a, 0x6a, 0x2d, 0xee, 0x5d, 0xf8, 0xce,
+        0x97, 0x4e, 0x76, 0xb7, 0x01, 0x8e, 0x3f, 0x22,
+        0xa1, 0xc4, 0xcf, 0x26, 0x78, 0x57, 0x0f, 0x20};
+    static const char *vector_hex =
+        "017b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f"
+        "13000102030405060708090a0bcab43700b6aecfc27e3a76930cba18ee3cd296f"
+        "1dcaac086bc35fb56e8c2444bdd94f35f20330b3acc";
+    static const char expected_text[] = "phone-native-bridge-hello";
+    static const char expected_id[] = "00112233445566778899aabbccddeeff";
+    static uint8_t big_plain[POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT + 1u];
+    static uint8_t big_out[POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT + 8u];
+    static uint8_t big_open[POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT + 8u];
+    uint8_t sender_priv[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t recipient_priv[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t recipient_pub[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t zero_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t sender_pub_out[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t vector[256];
+    uint8_t blob[4096];
+    uint8_t opened[4096];
+    char normalized[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u];
+    char long_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 2u];
+    size_t normalized_len = 0;
+    size_t vector_len;
+    size_t blob_len = 0;
+    size_t opened_len = 0;
+    int rc;
+
+    memset(sender_priv, 0x11, sizeof(sender_priv));
+    memset(recipient_priv, 0x22, sizeof(recipient_priv));
+    memset(zero_key, 0, sizeof(zero_key));
+    memcpy(recipient_pub, expected_recipient_pub, sizeof(recipient_pub));
+
+    /* Message-id normalization mirrors Swift trimming. */
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     " \t\nbridge-id\r\n", normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(normalized_len, 9);
+    CHECK_TRUE(strcmp(normalized, "bridge-id") == 0);
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     "", normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     "   \n", normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    memset(long_id, 'a', POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID);
+    long_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID] = '\0';
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     long_id, normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(normalized_len, POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID);
+    long_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID] = 'a';
+    long_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u] = '\0';
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     long_id, normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     NULL, normalized, &normalized_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     "x", NULL, &normalized_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_normalize_message_id(
+                     "x", normalized, NULL),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+
+    /* Deterministic phone-side vector: version || sender_pub || nonce || ct || tag. */
+    vector_len = dual_unhex(vector_hex, vector, sizeof(vector));
+    CHECK_EQ_U64(vector_len, POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD +
+                                 sizeof(expected_text) - 1u);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, vector_len,
+                     " \n00112233445566778899aabbccddeeff\t", sender_pub_out,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(opened_len, sizeof(expected_text) - 1u);
+    CHECK_BYTES(opened, expected_text, sizeof(expected_text) - 1u);
+    CHECK_BYTES(sender_pub_out, expected_sender_pub,
+                POPOPX_SMP_BRIDGE_KEY_LEN);
+
+    /* Wrong message id, tampered version/header/ciphertext/tag are rejected. */
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, vector_len, "wrong-id",
+                     sender_pub_out, opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    CHECK_EQ_U64(opened_len, 0);
+    memcpy(blob, vector, vector_len);
+    blob[0] = 2;
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_FORMAT);
+    memcpy(blob, vector, vector_len);
+    blob[vector_len - 1u] ^= 0x01u;
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    memcpy(blob, vector, vector_len);
+    blob[45] ^= 0x01u;
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    memcpy(blob, vector, vector_len);
+    blob[1] ^= 0x01u;
+    rc = popopx_smp_bridge_native_open(
+        recipient_priv, blob, vector_len, expected_id, NULL, opened,
+        sizeof(opened), &opened_len);
+    CHECK_TRUE(rc != POPOPX_SMP_BRIDGE_OK);
+    memcpy(blob, vector, vector_len);
+    memset(blob + 1u, 0, POPOPX_SMP_BRIDGE_KEY_LEN);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_FORMAT);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, 60, expected_id, NULL, opened,
+                     sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_FORMAT);
+    {
+        static uint8_t oversize[POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT + 1u];
+        memset(oversize, 0x5a, sizeof(oversize));
+        oversize[0] = POPOPX_SMP_BRIDGE_NATIVE_VERSION;
+        CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                         recipient_priv, oversize, sizeof(oversize),
+                         expected_id, NULL, opened, sizeof(opened),
+                         &opened_len),
+                     POPOPX_SMP_BRIDGE_ERR_FORMAT);
+    }
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, vector_len, expected_id, NULL,
+                     opened, 8, &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_BUFFER);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     zero_key, vector, vector_len, expected_id, NULL, opened,
+                     sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, NULL, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, vector_len, NULL, NULL, opened,
+                     sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, vector, vector_len, expected_id, NULL,
+                     opened, sizeof(opened), NULL),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+
+    /* C seal produces the 61-byte layout and round-trips through open. */
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, "  vector-id \n",
+                     (const uint8_t *)"native-seal-check", 17, blob,
+                     sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD, 61);
+    CHECK_EQ_U64(POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT, 1987);
+    CHECK_EQ_U64(blob_len, 17u + POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD);
+    CHECK_EQ_INT(blob[0], POPOPX_SMP_BRIDGE_NATIVE_VERSION);
+    CHECK_BYTES(blob + 1u, expected_sender_pub, POPOPX_SMP_BRIDGE_KEY_LEN);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, blob_len, "vector-id",
+                     sender_pub_out, opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(opened_len, 17);
+    CHECK_BYTES(opened, "native-seal-check", 17);
+    CHECK_BYTES(sender_pub_out, expected_sender_pub,
+                POPOPX_SMP_BRIDGE_KEY_LEN);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, blob_len, "vector-id2", NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    blob[blob_len - 1u] ^= 0x80u;
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, blob_len, "vector-id", NULL,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, blob_len, "vector-id", NULL,
+                     opened, sizeof(opened), NULL),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+
+    /* Empty plaintext is legal in the native carrier (61-byte blob). */
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, "empty", NULL, 0, blob,
+                     sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(blob_len, POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, blob, blob_len, "empty", sender_pub_out,
+                     opened, sizeof(opened), &opened_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(opened_len, 0);
+
+    /* Size limits and argument validation. */
+    memset(big_plain, 'p', sizeof(big_plain));
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id, big_plain,
+                     POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT, big_out,
+                     sizeof(big_out), &blob_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(blob_len, POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, big_out, blob_len, expected_id, NULL,
+                     big_open, sizeof(big_open), &opened_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(opened_len, POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT);
+    CHECK_BYTES(big_open, big_plain, POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id, big_plain,
+                     POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT + 1u, big_out,
+                     sizeof(big_out), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_TOO_LARGE);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id,
+                     (const uint8_t *)"x", 1, blob, 61, &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_BUFFER);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     zero_key, recipient_pub, expected_id,
+                     (const uint8_t *)"x", 1, blob, sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, zero_key, expected_id,
+                     (const uint8_t *)"x", 1, blob, sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, "", (const uint8_t *)"x", 1,
+                     blob, sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id, NULL, 1, blob,
+                     sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id,
+                     (const uint8_t *)"x", 1, NULL, sizeof(blob), &blob_len),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+    CHECK_EQ_INT(popopx_smp_bridge_native_seal(
+                     sender_priv, recipient_pub, expected_id,
+                     (const uint8_t *)"x", 1, blob, sizeof(blob), NULL),
+                 POPOPX_SMP_BRIDGE_ERR_ARG);
+}
+
+static void test_native_bridge_frame(void)
+{
+    static const uint8_t recipient_pub[POPOPX_SMP_BRIDGE_KEY_LEN] = {
+        0x0f, 0xaa, 0x68, 0x4e, 0xd2, 0x88, 0x67, 0xb9,
+        0x7f, 0x4a, 0x6a, 0x2d, 0xee, 0x5d, 0xf8, 0xce,
+        0x97, 0x4e, 0x76, 0xb7, 0x01, 0x8e, 0x3f, 0x22,
+        0xa1, 0xc4, 0xcf, 0x26, 0x78, 0x57, 0x0f, 0x20};
+    static const uint8_t expected_sender_pub[POPOPX_SMP_BRIDGE_KEY_LEN] = {
+        0x7b, 0x4e, 0x90, 0x9b, 0xbe, 0x7f, 0xfe, 0x44,
+        0xc4, 0x65, 0xa2, 0x20, 0x03, 0x7d, 0x60, 0x8e,
+        0xe3, 0x58, 0x97, 0xd3, 0x1e, 0xf9, 0x72, 0xf0,
+        0x7f, 0x74, 0x89, 0x2c, 0xb0, 0xf7, 0x3f, 0x13};
+    static const uint8_t envelope[] =
+        "{\"v\":1,\"id\":\"00112233445566778899aabbccddeeff\","
+        "\"kind\":\"text\",\"body\":\"hello native smp bridge\"}";
+    static uint8_t frame[POPOPX_SMP_MAX_PUBLIC_BRIDGE_FRAME_LEN + 8u];
+    static uint8_t max_env[POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT + 1u];
+    static uint8_t decrypted[POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT + 8u];
+    uint8_t sender_priv[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t recipient_priv[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t zero_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    uint8_t sender_pub_out[POPOPX_SMP_BRIDGE_KEY_LEN];
+    popopx_smp_public_bridge_target_t target;
+    popopx_smp_public_bridge_frame view;
+    size_t flen = 0;
+    size_t dec_len = 0;
+    size_t relay_len = strlen("smp://relay.example.com:5223");
+    size_t queue_len = strlen("queue-42");
+    size_t env_len = sizeof(envelope) - 1u;
+    size_t id_len = strlen("bridge-msg-42");
+    size_t key_off;
+    size_t queue_len_off;
+    size_t queue_off;
+    size_t msg_id_len_off;
+    size_t msg_id_off;
+    size_t blob_off;
+    size_t expected_len;
+    char overlong_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 2u];
+    int rc;
+
+    memset(sender_priv, 0x11, sizeof(sender_priv));
+    memset(recipient_priv, 0x22, sizeof(recipient_priv));
+    memset(zero_key, 0, sizeof(zero_key));
+    memset(&target, 0, sizeof(target));
+    target.relay_address = "smp://relay.example.com:5223";
+    memcpy(target.recipient_key, recipient_pub, 32);
+    target.queue_id = "queue-42";
+    target.carrier = POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1;
+    target.sender_private_key = sender_priv;
+    target.message_id = "  bridge-msg-42 \n";
+
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_OK);
+    expected_len = 16u + 2u + relay_len + 32u + 2u + queue_len + 2u +
+                   id_len + POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + env_len + 4u;
+    CHECK_EQ_U64(flen, expected_len);
+    CHECK_EQ_INT(frame[5], POPOPX_SMP_MSG_TYPE_SEND_PUBLIC_BRIDGE);
+    CHECK_EQ_INT(frame[6], 0x00);
+    CHECK_EQ_INT(frame[7], 0x01);
+    CHECK_EQ_U64(get32be(frame + 12), popopx_smp_crc32(frame, 12u));
+    key_off = 18u + relay_len;
+    CHECK_BYTES(frame + key_off, recipient_pub, 32);
+    queue_len_off = key_off + 32u;
+    CHECK_EQ_INT((frame[queue_len_off] << 8) | frame[queue_len_off + 1u],
+                 (int)queue_len);
+    queue_off = queue_len_off + 2u;
+    CHECK_BYTES(frame + queue_off, target.queue_id, queue_len);
+    msg_id_len_off = queue_off + queue_len;
+    CHECK_EQ_INT((frame[msg_id_len_off] << 8) | frame[msg_id_len_off + 1u],
+                 (int)id_len);
+    msg_id_off = msg_id_len_off + 2u;
+    CHECK_BYTES(frame + msg_id_off, "bridge-msg-42", id_len);
+    blob_off = msg_id_off + id_len;
+    CHECK_EQ_U64(flen - 4u - blob_off,
+                 POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + env_len);
+    CHECK_EQ_U64(get32be(frame + flen - 4u),
+                 popopx_smp_crc32(frame, flen - 4u));
+
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_INT(view.carrier, POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1);
+    CHECK_EQ_U64(view.message_id_len, id_len);
+    CHECK_TRUE(strcmp(view.message_id, "bridge-msg-42") == 0);
+    CHECK_BYTES(view.recipient_key, recipient_pub, 32);
+    CHECK_EQ_U64(view.encrypted_blob_len,
+                 POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD + env_len);
+    CHECK_TRUE(view.encrypted_blob == frame + blob_off);
+    rc = popopx_smp_bridge_native_open(
+        recipient_priv, view.encrypted_blob, view.encrypted_blob_len,
+        view.message_id, sender_pub_out, decrypted, sizeof(decrypted),
+        &dec_len);
+    CHECK_EQ_INT(rc, POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(dec_len, env_len);
+    CHECK_BYTES(decrypted, envelope, env_len);
+    CHECK_BYTES(sender_pub_out, expected_sender_pub,
+                POPOPX_SMP_BRIDGE_KEY_LEN);
+
+    /* Tampered blob or message id fails authentication. */
+    frame[blob_off + POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD] ^= 0x01u;
+    put32be(frame + flen - 4u, popopx_smp_crc32(frame, flen - 4u));
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, view.encrypted_blob,
+                     view.encrypted_blob_len, view.message_id, NULL, decrypted,
+                     sizeof(decrypted), &dec_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    frame[blob_off + POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD] ^= 0x01u;
+    frame[msg_id_off] ^= 0x01u;
+    put32be(frame + flen - 4u, popopx_smp_crc32(frame, flen - 4u));
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_OK);
+    CHECK_TRUE(strcmp(view.message_id, "bridge-msg-42") != 0);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, view.encrypted_blob,
+                     view.encrypted_blob_len, view.message_id, NULL,
+                     decrypted, sizeof(decrypted), &dec_len),
+                 POPOPX_SMP_BRIDGE_ERR_AUTH);
+    frame[msg_id_off] ^= 0x01u;
+    put32be(frame + flen - 4u, popopx_smp_crc32(frame, flen - 4u));
+
+    /* Header flags: only 0x0001 on 0x02 is valid. */
+    frame[6] = 0x00;
+    frame[7] = 0x02;
+    put32be(frame + 12u, popopx_smp_crc32(frame, 12u));
+    put32be(frame + flen - 4u, popopx_smp_crc32(frame, flen - 4u));
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_ERR_FORMAT);
+    frame[6] = 0x00;
+    frame[7] = 0x01;
+    put32be(frame + 12u, popopx_smp_crc32(frame, 12u));
+    put32be(frame + flen - 4u, popopx_smp_crc32(frame, flen - 4u));
+    {
+        uint8_t raw[256];
+        size_t raw_len = 0;
+        const uint8_t env_small[] = "{\"k\":1}";
+        CHECK_EQ_INT(popopx_smp_encode_send_frame(
+                         "fp", env_small, sizeof(env_small) - 1u, raw,
+                         sizeof(raw), &raw_len),
+                     POPOPX_SMP_OK);
+        raw[6] = 0x00;
+        raw[7] = 0x01;
+        put32be(raw + 12u, popopx_smp_crc32(raw, 12u));
+        put32be(raw + raw_len - 4u, popopx_smp_crc32(raw, raw_len - 4u));
+        CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(raw, raw_len,
+                                                           &view),
+                     POPOPX_SMP_ERR_FORMAT);
+    }
+
+    /* Native size limit: 1987 bytes plaintext -> 2048-byte blob; +1 rejected. */
+    memset(max_env, 'e', sizeof(max_env));
+    target.message_id = "bridge-msg-42";
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, max_env,
+                     POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT, frame,
+                     sizeof(frame), &flen),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_U64(view.encrypted_blob_len,
+                 POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT);
+    CHECK_EQ_INT(popopx_smp_bridge_native_open(
+                     recipient_priv, view.encrypted_blob,
+                     view.encrypted_blob_len, view.message_id, NULL, decrypted,
+                     sizeof(decrypted), &dec_len),
+                 POPOPX_SMP_BRIDGE_OK);
+    CHECK_EQ_U64(dec_len, POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT);
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, max_env,
+                     POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT + 1u, frame,
+                     sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_TOO_LARGE);
+
+    /* Native target validation and legacy carrier default preservation. */
+    target.message_id = "bridge-msg-42";
+    target.sender_private_key = NULL;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    target.sender_private_key = zero_key;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    target.sender_private_key = sender_priv;
+    target.message_id = NULL;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    target.message_id = "  \n";
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    memset(overlong_id, 'm', POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u);
+    overlong_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u] = '\0';
+    target.message_id = overlong_id;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    target.message_id = "bridge-msg-42";
+    target.carrier = 2;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_ERR_ARG);
+    target.carrier = POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_LEGACY;
+    target.sender_private_key = NULL;
+    target.message_id = NULL;
+    CHECK_EQ_INT(popopx_smp_encode_public_bridge_frame(
+                     &target, envelope, env_len, frame, sizeof(frame), &flen),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_INT(popopx_smp_decode_public_bridge_frame(frame, flen, &view),
+                 POPOPX_SMP_OK);
+    CHECK_EQ_INT(view.carrier, POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_LEGACY);
+    CHECK_EQ_U64(view.message_id_len, 0);
+    CHECK_TRUE(view.message_id[0] == '\0');
+}
+
 int main(void)
 {
     test_crc_and_header();
@@ -726,5 +1197,7 @@ int main(void)
     test_ack_codec();
     test_crypto_primitives();
     test_public_bridge_frame();
+    test_native_carrier();
+    test_native_bridge_frame();
     DUAL_TEST_SUMMARY();
 }

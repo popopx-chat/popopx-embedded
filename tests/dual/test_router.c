@@ -523,13 +523,13 @@ static void test_dedup_and_ack(void)
     CHECK_BYTES(ctx.last_body, body, body_len);
     CHECK_EQ_U64(ctx.last_sent_at, 1700000000000ULL);
 
-    /* Receiving over BLE sends exactly one BLE_ACK back to the sender. */
+    /* Receiving over BLE sends exactly one BRIDGED_ACK back to the sender. */
     CHECK_EQ_INT(m.ble_calls, 1);
     CHECK_EQ_U64(m.ble_frame_count, 1);
     CHECK_EQ_INT(popopx_mesh_packet_decode(m.ble_frames[0].data,
                                            m.ble_frames[0].len, &ack_pkt),
                  POPOPX_MESH_OK);
-    CHECK_EQ_INT(ack_pkt.type, POPOPX_MESH_TYPE_DELIVERY_ACK);
+    CHECK_EQ_INT(ack_pkt.type, POPOPX_MESH_TYPE_BRIDGED_ACK);
     CHECK_EQ_INT(ack_pkt.ttl, 5);
     CHECK_EQ_INT(ack_pkt.has_recipient, 1);
     CHECK_BYTES(ack_pkt.recipient_id, k_phone_id, 8);
@@ -537,8 +537,8 @@ static void test_dedup_and_ack(void)
     CHECK_EQ_INT(popopx_mesh_control_parse(ack_pkt.payload,
                                            ack_pkt.payload_length, &cf),
                  POPOPX_MESH_OK);
-    CHECK_EQ_INT(cf.kind, POPOPX_MESH_CONTROL_DELIVERY_ACK);
-    CHECK_EQ_INT(cf.message_type, POPOPX_MESH_TYPE_DELIVERY_ACK);
+    CHECK_EQ_INT(cf.kind, POPOPX_MESH_CONTROL_BRIDGED_ACK);
+    CHECK_EQ_INT(cf.message_type, POPOPX_MESH_TYPE_BRIDGED_ACK);
     CHECK_EQ_U64(cf.argument_len, 32);
     CHECK_BYTES(cf.argument, id_hex, 32);
     CHECK_EQ_U64(popopx_dedup_size(&r.dedup), 1);
@@ -1509,7 +1509,7 @@ static void test_public_route_validation(void)
     CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
                                                 sizeof(body) - 1, id),
                  POPOPX_ROUTER_ERR_ARG);
-    route.mode = 3;
+    route.mode = 4;
     CHECK_EQ_INT(popopx_send_message_with_route(&r, "peer", &route, body,
                                                 sizeof(body) - 1, id),
                  POPOPX_ROUTER_ERR_ARG);
@@ -1860,13 +1860,13 @@ static void test_inbound_fragmentation(void)
     CHECK_EQ_INT(popopx_mesh_packet_decode(m.ble_frames[0].data,
                                            m.ble_frames[0].len, &decoded),
                  POPOPX_MESH_OK);
-    CHECK_EQ_INT(decoded.type, POPOPX_MESH_TYPE_DELIVERY_ACK);
+    CHECK_EQ_INT(decoded.type, POPOPX_MESH_TYPE_BRIDGED_ACK);
     CHECK_BYTES(decoded.recipient_id, k_phone_id, 8);
     CHECK_EQ_INT(popopx_mesh_control_parse(decoded.payload,
                                            decoded.payload_length, &cf),
                  POPOPX_MESH_OK);
-    CHECK_EQ_INT(cf.kind, POPOPX_MESH_CONTROL_DELIVERY_ACK);
-    snprintf(ack_expect, sizeof(ack_expect), "BLE_ACK:%s", id_hex);
+    CHECK_EQ_INT(cf.kind, POPOPX_MESH_CONTROL_BRIDGED_ACK);
+    snprintf(ack_expect, sizeof(ack_expect), "BRIDGED_ACK:%s", id_hex);
     (void)ack_expect;
     CHECK_EQ_U64(cf.argument_len, 32);
     CHECK_BYTES(cf.argument, id_hex, 32);
@@ -1996,6 +1996,355 @@ static void test_inbound_fragment_edges(void)
     popopx_transport_router_deinit(&r);
 }
 
+static void test_native_public_route(void)
+{
+    uint8_t key[32];
+    uint8_t id[16];
+    uint8_t saved_id[16];
+    char saved_hex[33];
+    const uint8_t body[] = "hello native public route";
+    popopx_router_smp_route route;
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r, r2;
+    test_ctx ctx;
+    const popopx_outbox_record *rec;
+    const popopx_contact_route *cr;
+    uint64_t before;
+    size_t i;
+
+    for (i = 0; i < 32; i++)
+        key[i] = (uint8_t)(0x51u + i);
+    memset(&route, 0, sizeof(route));
+    route.mode = POPOPX_SMP_ROUTE_PUBLIC_BRIDGE_NATIVE_V1;
+    route.relay_address = "smp://native-relay.example:443";
+    route.queue_id = "native-queue";
+    memcpy(route.recipient_key, key, 32);
+
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_transport_router_set_route(&r, "peer-native",
+                                                   &route),
+                 POPOPX_ROUTER_OK);
+    cr = popopx_transport_router_find_route(&r, "peer-native");
+    CHECK_TRUE(cr != NULL);
+    if (cr)
+        CHECK_EQ_INT(cr->smp_mode,
+                     POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+    CHECK_EQ_INT(popopx_send_message(&r, "peer-native", body,
+                                     sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(rec->flags,
+                 POPOPX_OUTBOX_FLAG_SMP_SENT | POPOPX_OUTBOX_FLAG_SMP_ROUTE);
+    CHECK_EQ_INT(rec->smp_mode,
+                 POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+    CHECK_EQ_INT(rec->has_public_route, 1);
+    CHECK_EQ_INT(rec->smp_tx_count, 1);
+    CHECK_EQ_INT(rec->ble_tx_count, 0);
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_INT(m.smp_public_native_calls, 1);
+    CHECK_EQ_INT(m.smp_public_native_ok_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 0);
+    CHECK_EQ_U64(m.public_frame_count, 0);
+    CHECK_EQ_U64(m.native_frame_count, 1);
+    if (m.native_frame_count == 1) {
+        CHECK_TRUE(strcmp(m.native_frames[0].recipient,
+                          "peer-native") == 0);
+        CHECK_TRUE(strcmp(m.native_frames[0].relay_address,
+                          route.relay_address) == 0);
+        CHECK_BYTES(m.native_frames[0].recipient_key, key, 32);
+        CHECK_TRUE(strcmp(m.native_frames[0].queue_id,
+                          route.queue_id) == 0);
+        CHECK_TRUE(strcmp(m.native_frames[0].message_id,
+                          rec->id_hex) == 0);
+        check_envelope_matches(m.native_frames[0].data,
+                               m.native_frames[0].len, rec->id_hex, body,
+                               sizeof(body) - 1, rec->sent_at_wall_ms,
+                               "native smp envelope");
+    }
+    CHECK_EQ_INT(ctx.status_events, 1);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_PENDING);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_BRIDGED);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, rec->id_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    popopx_transport_router_deinit(&r);
+
+    /* Contact route and outbox snapshot survive reboot with mode 0x03. */
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r2, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    cr = popopx_transport_router_find_route(&r2, "peer-native");
+    CHECK_TRUE(cr != NULL);
+    if (cr) {
+        CHECK_EQ_INT(cr->smp_mode,
+                     POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+        CHECK_TRUE(strcmp(cr->relay_address, route.relay_address) == 0);
+        CHECK_BYTES(cr->recipient_key, key, 32);
+        CHECK_TRUE(strcmp(cr->queue_id, route.queue_id) == 0);
+    }
+    rec = popopx_transport_router_find_id(&r2, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+        CHECK_EQ_INT(rec->smp_mode,
+                     POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+        CHECK_EQ_INT(rec->has_public_route, 1);
+    }
+    popopx_transport_router_deinit(&r2);
+
+    /* Offline native route captures mode and replays via native op. */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-native", &route, body, sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(rec->smp_mode,
+                 POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+    CHECK_EQ_INT(rec->has_public_route, 1);
+    CHECK_EQ_INT(m.smp_public_native_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    memcpy(saved_id, id, 16);
+    memcpy(saved_hex, rec->id_hex, 33);
+    popopx_transport_router_deinit(&r);
+    m.online = 1;
+    mock_hal_clear_transmissions(&m);
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r2, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r2, saved_id);
+    CHECK_EQ_INT(rec != NULL, 1);
+    popopx_transport_router_tick(&r2);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BRIDGED);
+        CHECK_EQ_INT(rec->smp_mode,
+                     POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1);
+    }
+    CHECK_EQ_INT(m.smp_public_native_calls, 1);
+    CHECK_EQ_INT(m.smp_public_calls, 0);
+    CHECK_EQ_U64(m.native_frame_count, 1);
+    if (m.native_frame_count == 1) {
+        CHECK_TRUE(strcmp(m.native_frames[0].message_id, saved_hex) == 0);
+        CHECK_TRUE(strcmp(m.native_frames[0].relay_address,
+                          route.relay_address) == 0);
+        CHECK_TRUE(strcmp(m.native_frames[0].queue_id,
+                          route.queue_id) == 0);
+        check_envelope_matches(m.native_frames[0].data,
+                               m.native_frames[0].len, saved_hex, body,
+                               sizeof(body) - 1, rec->sent_at_wall_ms,
+                               "replayed native smp envelope");
+    }
+    popopx_transport_router_deinit(&r2);
+
+    /* Native send failure and missing HAL op both fall back immediately. */
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.smp_public_native_fail = 1;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    before = m.mono_ms;
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-native", &route, body, sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(m.mono_ms, before);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+        CHECK_EQ_INT(rec->smp_tx_count, 0);
+        CHECK_EQ_INT(rec->ble_tx_count, 1);
+    }
+    CHECK_EQ_INT(m.smp_public_native_calls, 1);
+    CHECK_EQ_INT(m.smp_public_native_ok_count, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    popopx_transport_router_deinit(&r);
+
+    mock_hal_init(&m, &hal);
+    m.online = 1;
+    m.ops.smp_send_public_native = NULL;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message_with_route(
+                     &r, "peer-native", &route, body, sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+        CHECK_EQ_INT(rec->smp_tx_count, 0);
+    }
+    CHECK_EQ_INT(m.smp_public_native_calls, 0);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    popopx_transport_router_deinit(&r);
+}
+
+static void test_ble_ack_resend_stop(void)
+{
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r;
+    test_ctx ctx;
+    uint8_t id[16];
+    const uint8_t body[] = "ble retry until ack";
+    const popopx_outbox_record *rec;
+    char ack[64];
+    uint8_t payload[64];
+    uint8_t frame[256];
+    size_t payload_len;
+    size_t frame_len;
+
+    /* Without an ACK: retry at 5 s, cap at 1 + ble_max_retries (3 tx). */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(r.cfg.ble_retry_interval_ms, 5000);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011", body,
+                                     sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_U64(rec->ble_tx_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    mock_hal_advance(&m, 4999);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    mock_hal_advance(&m, 1);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 2);
+    CHECK_EQ_INT(m.ble_calls, 2);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 3);
+    CHECK_EQ_INT(m.ble_calls, 3);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 3);
+    CHECK_EQ_INT(m.ble_calls, 3);
+    popopx_transport_router_deinit(&r);
+
+    /* Raw phone BRIDGED_ACK (0x33) marks DELIVERED and stops retries. */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011", body,
+                                     sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    snprintf(ack, sizeof(ack), "BRIDGED_ACK:%s", rec->id_hex);
+    payload_len = strlen(ack);
+    memcpy(payload, ack, payload_len);
+    frame_len = build_packet(frame, sizeof(frame),
+                             POPOPX_MESH_TYPE_BRIDGED_ACK, 5, k_phone_id,
+                             r.cfg.sender_id, m.wall_ms, payload,
+                             payload_len, 0);
+    CHECK_EQ_INT(popopx_transport_router_on_ble_frame(&r, frame, frame_len),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    CHECK_EQ_INT(ctx.messages, 0);
+    CHECK_EQ_INT(ctx.status_events, 2);
+    CHECK_EQ_INT(ctx.last_old_status, POPOPX_OUTBOX_BLE_SENT);
+    CHECK_EQ_INT(ctx.last_new_status, POPOPX_OUTBOX_DELIVERED);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    mock_hal_advance(&m, 20000);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 1);
+    CHECK_EQ_INT(m.ble_calls, 1);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    /* A second ACK for the same id is idempotent. */
+    CHECK_EQ_INT(popopx_transport_router_on_ble_frame(&r, frame, frame_len),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(ctx.status_events, 2);
+    CHECK_EQ_INT(ctx.messages, 0);
+    popopx_transport_router_deinit(&r);
+
+    /* Wrong-id BRIDGED_ACK does not stop retries; legacy BLE_ACK does. */
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(popopx_send_message(&r, "aabbccddeeff0011", body,
+                                     sizeof(body) - 1, id),
+                 POPOPX_ROUTER_OK);
+    rec = popopx_transport_router_find_id(&r, id);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    memcpy(payload, "BRIDGED_ACK:00000000000000000000000000000000", 44);
+    payload_len = 44;
+    frame_len = build_packet(frame, sizeof(frame),
+                             POPOPX_MESH_TYPE_BRIDGED_ACK, 5, k_phone_id,
+                             r.cfg.sender_id, m.wall_ms, payload,
+                             payload_len, 0);
+    CHECK_EQ_INT(popopx_transport_router_on_ble_frame(&r, frame, frame_len),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_BLE_SENT);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 2);
+    CHECK_EQ_INT(m.ble_calls, 2);
+    snprintf(ack, sizeof(ack), "BLE_ACK:%s", rec->id_hex);
+    payload_len = strlen(ack);
+    memcpy(payload, ack, payload_len);
+    frame_len = build_packet(frame, sizeof(frame),
+                             POPOPX_MESH_TYPE_DELIVERY_ACK, 5, k_phone_id,
+                             r.cfg.sender_id, m.wall_ms, payload,
+                             payload_len, 0);
+    CHECK_EQ_INT(popopx_transport_router_on_ble_frame(&r, frame, frame_len),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+    mock_hal_advance(&m, 5000);
+    popopx_transport_router_tick(&r);
+    CHECK_EQ_U64(rec->ble_tx_count, 2);
+    CHECK_EQ_INT(m.ble_calls, 2);
+    popopx_transport_router_deinit(&r);
+}
+
 int main(void)
 {
     test_online_smp();
@@ -2010,5 +2359,7 @@ int main(void)
     test_outbound_fragmentation();
     test_inbound_fragmentation();
     test_inbound_fragment_edges();
+    test_native_public_route();
+    test_ble_ack_resend_stop();
     DUAL_TEST_SUMMARY();
 }

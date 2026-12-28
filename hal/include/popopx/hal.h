@@ -65,6 +65,15 @@ typedef struct popopx_hal_ops {
                            const uint8_t recipient_key[32],
                            const char *queue_id,
                            const uint8_t *data, size_t len);
+    /* Optional public SMP relay send using the phone-native 61-byte carrier:
+     * seals with the adapter's static sender key and binds message_id into
+     * the AAD. Appended last so positional initializers keep working. */
+    int (*smp_send_public_native)(void *ctx, const char *recipient_fp,
+                                  const char *relay_address,
+                                  const uint8_t recipient_key[32],
+                                  const char *queue_id,
+                                  const char *message_id,
+                                  const uint8_t *data, size_t len);
 } popopx_hal_ops;
 
 typedef struct popopx_hal {
@@ -159,6 +168,19 @@ static inline int popopx_hal_smp_send_public(
         return POPOPX_HAL_ERR_UNSUPPORTED;
     return hal->ops->smp_send_public(hal->ctx, recipient_fp, relay_address,
                                      recipient_key, queue_id, data, len);
+}
+
+static inline int popopx_hal_smp_send_public_native(
+    const popopx_hal *hal, const char *recipient_fp,
+    const char *relay_address, const uint8_t recipient_key[32],
+    const char *queue_id, const char *message_id,
+    const uint8_t *data, size_t len)
+{
+    if (!hal || !hal->ops || !hal->ops->smp_send_public_native)
+        return POPOPX_HAL_ERR_UNSUPPORTED;
+    return hal->ops->smp_send_public_native(
+        hal->ctx, recipient_fp, relay_address, recipient_key, queue_id,
+        message_id, data, len);
 }
 
 #ifdef __cplusplus

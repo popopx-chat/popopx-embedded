@@ -1,6 +1,6 @@
 # popopx-embedded 双模通讯架构与接口说明
 
-日期：2026-12-26
+日期：2026-12-26（2026-12-28 增补：HAL 异步 RX/单特征 GATT/SNTP、61B 手机原生载体、0x33 BRIDGED_ACK 对齐、真机复测与队列背压文档）
 范围：`dual/`、`hal/`、`tests/dual/` 及本报告。
 约束：未修改冻结路径（`core/`、`include/`、`pal/`、根 `CMakeLists.txt` 相对 `7001fa8` 无差异），未改 `main`、未动 `v1.2.1` 标签，兄弟仓库仅作只读参考。
 
@@ -15,7 +15,7 @@
 | 去重器 | `dual/include/popopx/popopx_deduplicator.h` | `dual/src/popopx_deduplicator.c` | 固定 256 槽 `shared_msg_id` 环形去重，零动态内存 |
 | 硬件中继 | `dual/include/popopx/popopx_relay.h` | `dual/src/popopx_relay.c` | 盲转发加密/未知 BLE Mesh 帧，TTL 递减与有界重复抑制 |
 | 通用 HAL | `hal/include/popopx/hal.h` | 平台各自实现 | 时钟、随机数、SMP 收发（含公共 SMP 直发）、BLE 收发、持久化存储、日志的回调接口 |
-| ESP32 HAL | `hal/esp32/include/popopx/hal_esp32.h` | `hal/esp32/popopx_hal_esp32.c` | ESP-IDF：Wi-Fi/以太网在线判定、NimBLE GATT、非阻塞 FreeRTOS SMP 后台发送队列与统一 TLS 目的地、ACK 回调、安全配置拷贝、NVS 存储 |
+| ESP32 HAL | `hal/esp32/include/popopx/hal_esp32.h` | `hal/esp32/popopx_hal_esp32.c` | ESP-IDF：Wi-Fi/以太网在线判定、SNTP 同步时间、NimBLE 单特征 GATT（异步 RX 槽池 + 专用 Worker）、非阻塞 FreeRTOS SMP 后台发送队列与统一 TLS 目的地、ACK 回调、安全配置拷贝、NVS 存储 |
 | STM32 HAL | `hal/stm32/popopx_hal_stm32.h` | `hal/stm32/popopx_hal_stm32.c` | 可移植 C 适配层：板级 ops 表、缺失能力自动桩退化、Flash 键值存储 |
 
 依赖方向：
@@ -97,11 +97,11 @@ hal/stm32  ──> 纯 C11，无 ST HAL 依赖；由板级代码注入 ops 表
 | 0 | 4 | Magic `"PXSM"` |
 | 4 | 1 | Version `0x01` |
 | 5 | 1 | MsgType：`0x01` SEND_ENVELOPE、`0x02` SEND_PUBLIC_BRIDGE、`0x81` ACK |
-| 6 | 2 | Flags（u16 BE，必须为 0） |
+| 6 | 2 | Flags（u16 BE；普通帧为 0；`0x02` 帧可用 `0x0001` 表示手机原生 61 字节桥载体扩展） |
 | 8 | 4 | PayloadLen（u32 BE，仅 body 长度，不含 16 字节头和 4 字节尾部） |
 | 12 | 4 | HeaderCRC32（u32 BE，覆盖 offset 0..11，共 12 字节） |
 
-整帧布局：`16 字节头 || PayloadLen 字节 body || 4 字节 FrameCRC32（u32 BE，覆盖 header + body）`。CRC 为 IEEE 反射 CRC32（与 zlib/PECS 持久化记录一致，`"123456789"` 结果为 `0xCBF43926`）；`popopx_smp_header_decode()` 校验 magic、version、已知 msg_type、flags 为 0、头 CRC32 及类型相关 payload 长度范围，`popopx_smp_header_frame_len()` 返回合法头对应的整帧总长。
+整帧布局：`16 字节头 || PayloadLen 字节 body || 4 字节 FrameCRC32（u32 BE，覆盖 header + body）`。CRC 为 IEEE 反射 CRC32（与 zlib/PECS 持久化记录一致，`"123456789"` 结果为 `0xCBF43926`）；`popopx_smp_header_decode()` 校验 magic、version、已知 msg_type、flags（除 `0x02` 的 `0x0001` 外必须为 0）、头 CRC32 及类型相关 payload 长度范围，`popopx_smp_header_frame_len()` 返回合法头对应的整帧总长。
 
 ### 3.2 三种 MsgType 的 body
 
@@ -109,25 +109,30 @@ hal/stm32  ──> 纯 C11，无 ST HAL 依赖；由板级代码注入 ops 表
 | --- | --- | --- | --- |
 | `0x01` SEND_ENVELOPE | `recipient_len(u16 BE, 1..256) || recipient_fp || envelope_json(1..16384)` | 4..16642 | 16662 |
 | `0x81` ACK | `status(u16 BE) || shared_msg_id(1..256)` | 3..258 | 278 |
-| `0x02` SEND_PUBLIC_BRIDGE | `relay_len(u16 BE, 1..512) || relay_address || recipient_key[32] || queue_len(u16 BE, 0..512) || queue_id || encrypted_blob` | 98..17504 | 17524 |
+| `0x02` SEND_PUBLIC_BRIDGE（flags=0，旧版 60B 载体） | `relay_len(u16 BE, 1..512) || relay_address || recipient_key[32] || queue_len(u16 BE, 0..512) || queue_id || encrypted_blob(60+N)` | 98..17504 | 17524 |
+| `0x02` SEND_PUBLIC_BRIDGE（flags=0x0001，手机原生 61B 载体） | 上述字段之后为 `message_id_len(u16 BE, 1..128) || message_id || encrypted_blob(61+N, 总长 61..2048)` | 102..3238 | 3258 |
 
 - `popopx_smp_encode_send_frame()` 校验 recipient 为 1..256 字节非空、envelope 为 1..16384 字节非空、输出容量；容量不足返回 `POPOPX_SMP_ERR_BUFFER` 且不写输出。
 - `popopx_smp_encode_ack_frame()` / `popopx_smp_decode_ack_frame()` 支持 ACK 双向编解码；解码拒绝截断/超长、错误 magic/version/type、任一 CRC32 不匹配、`shared_msg_id` 越界，并把 `shared_msg_id` 强制 NUL 结尾，非法内嵌 NUL 由格式校验拒绝。
-- `popopx_smp_encode_public_bridge_frame()` 校验目标字段（`relay_address` 必填 1..512，`recipient_key[32]` 必填且不能全零，`queue_id` 可空可缺省最大 512），先调用 `popopx_smp_bridge_seal()` 对 `envelope_json` 加密封装，再写入 `0x02` 帧并附加整帧 CRC32。
-- `popopx_smp_decode_public_bridge_frame()` 校验头、字段长度、CRC32 并返回各字段与 `encrypted_blob` 视图（blob 指针别名指向输入帧）。
+- `popopx_smp_encode_public_bridge_frame()` 校验目标字段（`relay_address` 必填 1..512，`recipient_key[32]` 必填且不能全零，`queue_id` 可空可缺省最大 512）。`target->carrier` 默认 0 走旧版 60B `popopx_smp_bridge_seal()`；`POPOPX_SMP_PUBLIC_BRIDGE_CARRIER_NATIVE_V1(1)` 要求非零 `sender_private_key` 与 `message_id`（去首尾空白后 1..128 字节），调用 `popopx_smp_bridge_native_seal()` 并把 flags 置为 `0x0001`，在队列字段后写入 `message_id_len || message_id`，明文上限 1987，整帧附加 CRC32。
+- `popopx_smp_decode_public_bridge_frame()` 校验头/flags/字段长度/CRC32，返回 `carrier`、可选 `message_id` 与 `encrypted_blob` 视图（blob 指针别名指向输入帧）；native blobs 为 62..2048 字节，legacy blobs 为 61..16444 字节。
 - 错误码：`POPOPX_SMP_OK=0`、`ERR_ARG=-1`、`ERR_BUFFER=-2`、`ERR_FORMAT=-3`、`ERR_CRC=-4`、`ERR_TOO_LARGE=-5`、`ERR_CRYPTO=-6`。
 
 ### 3.3 公共 SMP 桥加密载体
 
-`dual/include/popopx/smp_bridge_crypto.h` / `dual/src/popopx_smp_bridge_crypto.c` 基于 mbedTLS：
+`dual/include/popopx/smp_bridge_crypto.h` / `dual/src/popopx_smp_bridge_crypto.c` 基于 mbedTLS，提供旧版 60B 载体与手机原生 61B 适配模式：
 
-- 算法：X25519（`MBEDTLS_ECP_DP_CURVE25519`）临时密钥对 + ECDH；HKDF-SHA256（32 字节全零 salt，IKM 为共享秘密，info 为域串 `"popopx.mesh.bridge.v1"` 不含 NUL，输出 32 字节密钥）；ChaCha20-Poly1305，随机 12 字节 nonce，AAD 为同一域串字节（不含 NUL）。
-- 线上载体（无填充）：`ephemeral_pk[32] || nonce[12] || ciphertext[N] || tag[16]`，固定开销 `POPOPX_SMP_BRIDGE_OVERHEAD=60` 字节，`N` 为 1..16384。
-- `popopx_smp_bridge_seal()` 每次生成新的临时 X25519 密钥对并对 `recipient_key` 做 ECDH；`popopx_smp_bridge_open()` 用接收方 32 字节私钥解封，供宿主端到端仿真测试；`popopx_smp_bridge_generate_keypair()` / `popopx_smp_bridge_public_from_private()` 提供测试与对端初始化辅助。
-- 安全校验：拒绝全零公钥/私钥、全零或低阶共享秘密、结构非法输入；密文/nonce/tag/附加数据任一被篡改时 Poly1305 验证失败返回 `POPOPX_SMP_BRIDGE_ERR_AUTH`；错误码还包括 `ERR_ARG=-1`、`ERR_BUFFER=-2`、`ERR_CRYPTO=-3`、`ERR_FORMAT=-5`、`ERR_TOO_LARGE=-6`。
-- mbedTLS 兼容：3.x 且启用 `MBEDTLS_HKDF_C` 时使用 `mbedtls_hkdf()`；mbedTLS 4.x（私有头布局 `mbedtls/private/*`）或未启用 HKDF 时改用同语义的 HMAC-SHA256 单块 HKDF 推导，避免对已移除的 HKDF 模块硬依赖。
-
-**与手机端原生载体的差异（诚实说明）**：本实现严格遵循本轮明确要求，使用 32 字节临时 X25519 公钥 + 12 字节 nonce + 密文 + 16 字节 tag，固定开销 60 字节，无版本前缀，AAD 仅为域串。iOS `PopopxMeshBridgeDelivery.swift` / Android 原生 v1 载体实际为 `0x01 || static_sender_pub[32] || nonce[12] || ciphertext || tag[16]`（固定开销 61 字节），使用静态发送方密钥，且 AAD 由域串、NUL、messageId、NUL、发送方公钥、接收方公钥拼接。两者密钥交换与 HKDF 域一致，但**不是逐字节可互通的同一载体**；若需要与现有手机端原生桥直接互通，需按手机端格式调整发送端载体或同步升级手机端解析器。此外 PXSM 是本项目自定义 SMP 适配帧，不是 SimpleX 原生 SMP 线协议。
+- 公共算法：X25519 ECDH + HKDF-SHA256（32 字节全零 salt，相当于 IPv/CryptoKit 的空 salt）+ ChaCha20-Poly1305；`MBEDTLS_CHACHAPOLY_C`、`MBEDTLS_CHACHA20_C`、`MBEDTLS_POLY1305_C`、`MBEDTLS_HKDF_C` 必须启用。
+- **旧版 60B 载体**（保留兼容）：`ephemeral_pk[32] || nonce[12] || ciphertext[N] || tag[16]`，固定开销 `POPOPX_SMP_BRIDGE_OVERHEAD=60`；每次生成临时 X25519 密钥对，HKDF info 与 AAD 均为域串 `"popopx.mesh.bridge.v1"`（不含 NUL），明文 1..16384。`popopx_smp_bridge_seal/open()` 保持此语义。
+- **手机原生 61B 载体适配**（`POPOPX_SMP_BRIDGE_NATIVE_OVERHEAD=61`，逐字节对齐 `PopopxMeshBridgeDelivery.swift` 的 `PopopxMeshBridgeCrypto.seal/open`）：
+  - 线上布局：`version(0x01) || static_sender_pub[32] || nonce[12] || ciphertext[N] || tag[16]`，整载体内上限 2048 字节（明文 `N=0..1987`，允许空明文，与手机一致）。
+  - 密钥：静态发送方 X25519 私钥 + 接收方静态公钥；`popopx_smp_bridge_native_seal(sender_priv, recipient_pub, message_id, ...)`；解封 `popopx_smp_bridge_native_open(recipient_priv, blob, blob_len, message_id, sender_pub_out, ...)` 可用接收方私钥解出明文并在可选 out 参数返回认证过的发送方公钥。
+  - AAD（`message_id` 先去除首尾 ASCII 空白/换行并按 UTF-8 字节计数检查 1..128）：`"popopx.mesh.bridge.v1" || 0x00 || trimmed_message_id || 0x00 || sender_pub[32] || recipient_pub[32]`，最长 215 字节。
+  - HKDF：`salt = empty`（32 个 0 字节的等价表示），`IKM = X25519 shared`，`info = AAD`，输出 32 字节；ChaCha20-Poly1305 使用随机 12 字节 nonce 与同一 AAD。
+  - 校验：拒绝全零/非法密钥、低阶共享秘密（`ERR_AUTH`）、长度 <61 或 >2048、版本非 1、全零发送方公钥、错误 message id、任一头部/nonce/密文/tag 篡改；错误码沿用 `ERR_ARG/-1`、`ERR_BUFFER/-2`、`ERR_CRYPTO/-3`、`ERR_AUTH/-4`、`ERR_FORMAT/-5`、`ERR_TOO_LARGE/-6`。
+  - 归一化辅助：`popopx_smp_bridge_native_normalize_message_id()` 导出修剪后的 message id，PXSM 编码器与 HAL 都用它。
+- mbedTLS 兼容：3.x 且启用 `MBEDTLS_HKDF_C` 时使用 `mbedtls_hkdf()`；mbedTLS 4.x 私有头布局或未启用 HKDF 时使用同语义 HMAC-SHA256 单块 HKDF 推导（info 最大 215+1 字节，落在 256 字节缓冲内）。
+- 互操作证据：宿主测试 `test_native_carrier` 内置由独立 Node/OpenSSL 生成的固定手机端向量（静态密钥 0x11/0x22、固定 nonce、message id 32 hex、61B 密文），并用 Apple CryptoKit 的 `Curve25519` + `HKDF<SHA256>` + `ChaChaPoly` 独立解封验证，得到同一明文与发送方公钥；C 侧 seal/open 往返、空明文、最大明文 1987、超长/篡改/错误 id 全部有断言。PXSM 仍是自定义 SMP 适配帧，不是 SimpleX 原生 SMP 线协议。
 
 ## 4. popopx_transport_router
 
@@ -204,7 +209,7 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 - `PENDING`：已写入持久 outbox，尚无链路接受。
 - `BLE_SENT`：BLE Mesh 已发出（单勾）。
 - `BRIDGED`：SMP 已接受（单勾；对公共路由而言是 HAL 后台发送队列已接受编码后的 `0x02` 帧）。
-- `DELIVERED`：收到 BLE_ACK / BRIDGED_ACK / SMP ack（双勾）；ESP32 后台 TLS Worker 收到并校验 ACK 帧后通过回调进入 `popopx_transport_router_on_smp_ack()`。
+- `DELIVERED`：收到 `BRIDGED_ACK`（手机对端原始 0x33 帧或 Envelope 内控制帧）、兼容的旧 `BLE_ACK`（raw 0x32）或 SMP ack（双勾）；ESP32 后台 TLS Worker 收到并校验 ACK 帧后通过回调进入 `popopx_transport_router_on_smp_ack()`；进入 `DELIVERED` 后 `tick` 不再重发。
 - flags 独立记录 `POPOPX_OUTBOX_FLAG_BLE_SENT(0x01)`、`POPOPX_OUTBOX_FLAG_SMP_SENT(0x02)` 与 `POPOPX_OUTBOX_FLAG_SMP_ROUTE(0x04)`，允许同一记录先 BLE 后补发 SMP，或 SMP 超时后降级 BLE 再被 ACK。
 
 ### 4.3 发信流程与双模策略
@@ -217,7 +222,7 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 4. recipient_fp 若为 16 位 hex 直接解析成 8 字节 recipient_id，否则取 `SHA256(fp)` 前 8 字节；空 recipient 为广播。
 5. 以 `PENDING` 持久化 outbox 后再路由；只要入队成功即返回 OK，即时发送失败交给 `tick` 重试。
 6. 路由策略：
-   - 在线（`smp_is_online` 为真）且（有定向收件人或有公共路由）：优先公共 SMP 直发。若记录带 `PUBLIC_BRIDGE_V2` 路由则调 `smp_send_public`（构造 `0x02` 帧，目标为 `relay_address`/`recipient_key`/可选 `queue_id`）；否则调 `smp_send`（`0x01` 帧，目标为 `smp_host`）。成功则状态 `BRIDGED`、`SMP_SENT`、`smp_tx_count++` 并持久化；**立即失败（含无公共配置/未配置 HAL、队列满返回 `ERR_BUFFER`、编码参数错误等）在同一调用内零延迟降级 BLE**。
+   - 在线（`smp_is_online` 为真）且（有定向收件人或有公共路由）：优先公共 SMP 直发。若记录带 `PUBLIC_BRIDGE_V2`(0x02) 则调 `smp_send_public`（`0x02` 旧版 60B 载体）；若带 `PUBLIC_BRIDGE_NATIVE_V1`(0x03) 则调 `smp_send_public_native`（`0x02` + flags `0x0001` + 61B 手机原生载体，message_id 取正在发送的 32 hex `shared_msg_id`）；否则调 `smp_send`（`0x01` 帧，目标为 `smp_host`）。成功则状态 `BRIDGED`、`SMP_SENT`、`smp_tx_count++` 并持久化；**立即失败（含无公共配置、缺少 native HAL op/未配置发送方密钥、队列满返回 `ERR_BUFFER`、编码参数错误等）在同一调用内零延迟降级 BLE**。
    - 离线或广播（无公共路由）：直接走 BLE；短包单帧，长包按 MTU 分片，使用与 PopopxMeshKit 相同的包头和 `fragment_payload_bytes` 预算；成功后状态 `BLE_SENT`、`BLE_SENT` flag、`ble_tx_count++` 并持久化。
 
 ### 4.4 BLE 降级、重试与补发（tick）
@@ -231,12 +236,12 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 ### 4.5 入站、ACK 与去重
 
 - `on_ble_frame`：解码 padded/unpadded；忽略自身 sender；分片送 assembler，完成且 `original_type != FRAGMENT` 时派发；坏帧返回 `ERR_FORMAT`，NULL/空返回 `ERR_ARG`。
-- `dispatch_packet`：处理 `MESSAGE` 解 Envelope 走 `handle_envelope(source=BLE)`；`DELIVERY_ACK` / `BRIDGED_ACK` 直接解析控制帧并匹配 outbox；其他类型忽略。
+- `dispatch_packet`：处理 `MESSAGE` 解 Envelope 走 `handle_envelope(source=BLE)`；`BRIDGED_ACK`(0x33) 与旧 `DELIVERY_ACK`(0x32) 直接解析控制帧并匹配 outbox；其他类型忽略。
 - `handle_envelope`：
   - 控制帧消息解析出 ACK 控制时推进 outbox，不回调、不进入去重；
   - 文本消息先调 `dedup_claim(env.id, now_wall)`：重复则静默返回 OK，不回调、不发 ACK；
   - 新消息构造 `popopx_transport_router_message`（含 `id_bytes`、`has_128bit_id`、sender/recipient、source、body、sent_at）调 `on_message`；
-  - 若来源为 BLE，再发送单帧 `DELIVERY_ACK` 包（type 0x32，sender 本端 ID，recipient 入站 sender，payload `BLE_ACK:<id>`，TTL 为配置值）。
+  - 若来源为 BLE，再发送单帧 `BRIDGED_ACK` 包（type **0x33**，sender 本端 ID，recipient 入站 sender，payload `BRIDGED_ACK:<id>`，TTL 为配置值），对齐手机 `consumeBridgedAck` 对裸 0x33 帧的处理；旧 `DELIVERY_ACK`(0x32)/`BLE_ACK:` 仍作为入站兼容接受但不主动发送。
 - `on_smp_data`：解 Envelope 后走同一 `handle_envelope(source=SMP)`，共享同一去重器；坏 JSON 返回 `ERR_FORMAT`。
 - `on_smp_ack`：32 位 hex 匹配 outbox，推进 `DELIVERED`；未找到返回 `ERR_NOT_FOUND`；已送达幂等 OK。
 - `ack_by_argument`：仅接受 32 字节 hex 参数且大小写不敏感匹配；已 `DELIVERED` 重复 ACK 幂等且不重复触发状态回调。
@@ -310,16 +315,18 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 - Component：源码包含 `popopx_hal_esp32.c` 以及 `dual/src/popopx_smp_frame.c`、`dual/src/popopx_smp_bridge_crypto.c`（`PRIV_INCLUDE_DIRS` 加 `dual/include`）；`PRIV_REQUIRES nvs_flash esp_timer esp_netif mbedtls esp_wifi esp_event lwip freertos`；开启 `CONFIG_BT_ENABLED` 时链接 IDF `bt` component 库，源码通过 `#if POPOPX_ESP32_NIMBLE` 区分是否编译 NimBLE 部分。
 - 配置与安全拷贝：
   - `nvs_namespace[16]`（默认 `"popopx_hal"`；空串恢复默认；固定宽度数组强制最后字节 `'\0'`）、`smp_host[128]`（强制尾 NUL，空表示未配置网关）、`smp_port`（0→443）、`smp_allow_insecure`、`enable_ble`。
+  - 可选 `bridge_sender_private_key[32]`：手机原生 61B 公开桥载体的静态 X25519 私钥；全零时 `smp_send_public_native` 返回 `ERR_UNSUPPORTED`，不影响旧版公共路由。
   - `smp_ca_pem`：创建时用有界 `memchr` 在 `POPOPX_HAL_ESP32_CA_PEM_MAX=16384` 内定位 NUL 并拷贝为 HAL 自有 `ca_pem_copy`，`cfg.smp_ca_pem` 重指向该副本，删除时释放，避免调用方字符串生命周期问题。
   - 新增非阻塞 TLS 超时配置 `smp_connect_timeout_ms` / `smp_read_timeout_ms` / `smp_write_timeout_ms`，默认 `1000 / 500 / 1000` ms（0 归一化为默认），单次尝试预算合计 2500 ms，小于路由器 3000 ms BLE 降级窗口。
-- 时钟与随机：`esp_timer_get_time()` 转毫秒、系统壁钟毫秒、`esp_fill_random`。
+- 时钟与随机：`esp_timer_get_time()` 转毫秒、`esp_fill_random`；`wall_time_ms` 仅当 `WIFI_STA_DEF`/`ETH_DEF` netif 在线且系统 epoch 已由 SNTP 同步（>= 2020-01-01）时返回真实 epoch 毫秒，否则返回 0 让路由器回退到单调时钟。SNTP 通过 `esp_netif_sntp_init()`（`wait_for_sync=false`，server `pool.ntp.org`，5 s 重试 `esp_netif_sntp_start()`）在首次在线壁钟查询时惰性启动，日志记录 `sntp init/start/synced`。
 - 在线判定：检查 `WIFI_STA_DEF` 与 `ETH_DEF` 两个 netif 是否 up；应用可调用 `popopx_hal_esp32_wifi_connect` 初始化 STA，亦可自行管理默认 netif。
 - ACK 回调：`popopx_hal_esp32_set_smp_ack_cb(handle, cb, ctx)` 注册 `void (*popopx_hal_esp32_smp_ack_cb)(void *ctx, uint16_t status, const char *shared_msg_id)`；后台 Worker 收到响应 ACK 帧并校验后触发，应用通常把 `status == 0` 的 ACK 转发给 `popopx_transport_router_on_smp_ack()` 完成 `BRIDGED -> DELIVERED`。
 - 非阻塞后台发送队列与 Worker：
-  - 队列深度 `POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH=4`，独立 Worker 任务栈 `POPOPX_HAL_ESP32_SMP_WORKER_STACK=8192` 字节（`xTaskCreate`）。
-  - `smp_send` / `smp_send_public` 在调用者上下文完成参数/配置校验与帧编码：`smp_send` 调 `popopx_smp_encode_send_frame()`（`0x01`），`smp_send_public` 先校验 `relay_address` 语法与 CA/配置再用 `popopx_smp_encode_public_bridge_frame()`（`0x02`）；编码成功后把自有堆帧 `xQueueSend(..., 0)` 入队并立即返回 `POPOPX_HAL_OK`，不做任何网络阻塞。
-  - 队列满返回 `POPOPX_HAL_ERR_BUFFER`，停止中/网关未配置/缺 CA 返回 `POPOPX_HAL_ERR_UNSUPPORTED`，编码参数错误映射 `ARG`/`BUFFER`/`IO`；这些立即错误使路由器可在同一调用内零延迟走 BLE。
+  - 准确背压模型（不是“环形 FIFO”）：SMP Worker 使用 FreeRTOS 队列，深度 `POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH=4`（每条 job 为堆分配的编码帧指针+长度），`xQueueSend(..., 0)` 非阻塞入队；队列满即返回 `POPOPX_HAL_ERR_BUFFER`，由路由器在同一调用内零延迟降级 BLE。SMP Worker 任务栈 `POPOPX_HAL_ESP32_SMP_WORKER_STACK=8192` 字节。
+  - `smp_send` / `smp_send_public` / `smp_send_public_native` 在调用者上下文完成参数/配置校验与帧编码：`smp_send` 调 `popopx_smp_encode_send_frame()`（`0x01`）；`smp_send_public` 先校验 `relay_address` 语法与 CA/配置再用 `popopx_smp_encode_public_bridge_frame()`（`0x02`，旧版 carrier）；`smp_send_public_native` 额外要求 `bridge_sender_private_key` 非零，传入 `carrier=NATIVE_V1`、`message_id`，由 `popopx_smp_bridge_native_seal()` 生成 61B 手机原生载体；编码成功后把自有堆帧 `xQueueSend(..., 0)` 入队并立即返回 `POPOPX_HAL_OK`，不做任何网络阻塞。
+  - 队列满返回 `POPOPX_HAL_ERR_BUFFER`，停止中/网关未配置/缺 CA/未配置 native 发送方密钥返回 `POPOPX_HAL_ERR_UNSUPPORTED`，编码参数错误映射 `ARG`/`BUFFER`/`IO`；这些立即错误使路由器可在同一调用内零延迟走 BLE。
   - Worker 轮询（50 ms）取帧，停止时排空并释放队列中所有帧，发完成信号后自删；`delete` 置停止标志并最多等待 6000 ms 完成信号，超时才强制删除任务，随后释放队列、信号量、CA 副本与句柄。
+  - HAL 源码显式 `#include "mbedtls/net_sockets.h"`，不再依赖 `-include` 编译选项。`sdkconfig.defaults` 固定 `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=16384` 与 `CONFIG_MBEDTLS_CHACHA20_C/CHACHAPOLY_C/POLY1305_C/HKDF_C=y`，并设置 `CONFIG_ESP_WIFI_IRAM_OPT=n`、`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` 以释放 Wi-Fi IRAM 路径并保持 Octal PSRAM 配置不变。
 - 统一 TLS 目的地与响应校验：
   - Worker 用 `popopx_smp_header_decode()` 校验帧头与整帧长度，并手动核对整帧 CRC32（`esp32_read_be32(frame + len - 4)` 对比 `popopx_smp_crc32(frame, len - 4)`）。
   - 按帧头 MsgType 选择目的地：`0x01` 使用 `cfg.smp_host` 与 `smp_port`/443；`0x02` 用 `popopx_smp_decode_public_bridge_frame()` 解出 `relay_address`，由 `esp32_parse_relay_address()` 解析为 host/port（支持可选 `smp://` 前缀、可选 `:port`（1..65535，默认端口回落 `cfg.smp_port`/443），拒绝其他 scheme 与畸形 host/port，路径部分忽略）。
@@ -327,14 +334,15 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
   - TLS 校验：默认 `MBEDTLS_SSL_VERIFY_REQUIRED`，解析自有 CA（长度 `ca_pem_len + 1` 含 NUL）并校验对端证书；`smp_allow_insecure=1` 仅供测试显式跳过证书校验；**无论是否 insecure 都调用 `mbedtls_ssl_set_hostname()` 设置 SNI**。
   - 发送后读取 16 字节响应头，要求 `msg_type == 0x81`，按头计算总长并用 `POPOPX_SMP_MAX_ACK_FRAME_LEN` 限幅，读完 body 后调用 `popopx_smp_decode_ack_frame()` 校验头/帧 CRC32 与字段，记录 `smp ack status=%u` 并触发 ACK 回调。
   - 写失败路径记录实际写入函数的返回码（修复此前 `ret` 未赋值日志）；握手成功后清理路径尽力调用 `mbedtls_ssl_close_notify()`（受剩余截止时间约束），再关闭 fd 并销毁/释放所有 mbedTLS 上下文。
-- BLE GATT：
-  - Service `D3A6F5A1-2C4E-4B9A-8F7D-1E2C3B4A5960`
-  - RX write `B7C1D4E2-5A6F-4B3C-9D8E-0F1A2B3C4D5E`
-  - TX notify `C8E3F6B4-6B70-4C4D-9E8F-1F2B3C4D5E6F`
-  - UUID 与既有 GATT 逻辑保持不变；上行（MCU→手机）通过 TX notify，要求已连接且 `tx_val` 有效；长度受 `ble_att_mtu(conn_handle) - 3` 限制，超限返回 `ERR_BUFFER`；下行 RX write 拷贝到 2048 字节缓冲后回调 `popopx_hal_esp32_rx_cb`，应用把收到的完整线缆帧交给 `popopx_transport_router_on_ble_frame`。
+- BLE GATT（手机对齐）：
+  - Service `D3A6F5A1-2C4E-4B9A-8F7D-1E2C3B4A5960`。
+  - 单特征双工 `B7C1D4E2-5A6F-4B3C-9D8E-0F1A2B3C4D5E`：同时具备 Write / Write Without Response / Notify（CoreBluetooth 看到 props `0x1c`）；旧版独立 TX 特征 `C8E3F6B4-6B70-4C4D-9E8F-1F2B3C4D5E6F` 已移除，发送/接收都走同一值句柄。
+  - 广播：GAP 设备名与 scan response 为完整 `POPOPX-RELAY`；主 ADV_IND 在 31 字节内同时携带 128-bit Service UUID 与短名 `POPOPX`（用于命名中心立即匹配，避免等到 scan response 时被附近手机先连走），scan response 提供完整 `POPOPX-RELAY` 与节点能力标识。
+  - 异步 RX（修复 NimBLE host 栈溢出根因）：`gatt_access()` 不再调用应用回调；它从 `POPOPX_HAL_ESP32_BLE_RX_QUEUE_DEPTH=4` 个预分配 2048 字节槽位中非阻塞取一个槽，将 NimBLE mbuf **只拷贝一次**写入槽位并把槽指针入 ready 队列；槽池/ready 队列满时返回 `BLE_ATT_ERR_INSUFFICIENT_RES` 并累计 `ble_rx_drops`，不阻塞、不在栈上复制。专用 `popopx_ble_rx` 任务栈 `12288` 字节（优先级 6）阻塞取 ready 队列后在独立任务上下文中调用 `popopx_hal_esp32_rx_cb`（帧仅在回调期间有效），再归还槽位。NimBLE host 任务栈固定 16384；应用把收到的完整线缆帧交给 `popopx_transport_router_on_ble_frame`，路由器的大 Envelope/Packet 工作区已从函数栈移到 router 对象内的 `env_work_in/env_work_out/packet_work/fragment_work`。
+  - 线程安全：HAL 持有状态互斥量保护 `connected/conn_handle/notify_val/rx_cb/smp_ack_cb`；`esp32_ble_send()` 先在状态锁下快照连接与通知句柄，再在独立 TX 互斥量内串行执行 `ble_hs_mbuf_from_flat` + `ble_gatts_notify_custom`，不跨 NimBLE 调用持状态锁，避免与 host 任务回调互锁；长度仍受 `ble_att_mtu(conn_handle) - 3` 限制，超限返回 `ERR_BUFFER`。删除时先置停止、等待 RX/SMP worker 完成（各最多 6000 ms）、清空 `g_ble_instance` 并释放槽位/队列/互斥量/信号量。
 - 存储：NVS namespace 下 `nvs_set_blob` / `nvs_get_blob`；空间不足映射 `ERR_BUFFER`，缺失映射 `ERR_NOT_FOUND`，其余 IO 映射 `ERR_IO`；每次写后 `nvs_commit`。
 
-**构建状态说明**：本地环境无 `idf.py` / ESP-IDF 工具链，ESP32 源码按 IDF/NimBLE/mbedTLS/lwIP/FreeRTOS API 实现但未在本地编译，真实固件构建需在 ESP-IDF 环境验证。
+**构建与实机状态**：已在 ESP-IDF v5.4.5 真实编译 `examples/esp32_dual`（`idf.py -B /Users/elliot/popopx-bringup/build_fix -DSDKCONFIG=/Users/elliot/popopx-bringup/sdkconfig_fix build`，零源码警告），烧录 ESP32-S3 N16R8 真板后完成启动自检（Octal PSRAM 8 MB、crypto 60B+61B 自检通过）与 BLE GATT 145 帧压力测试（单特征 `0x1c`，145/145 ACK，板端 echo 仅 1 条，收到 raw 0x33 `BRIDGED_ACK` 后 `ble_sent->delivered` 且后续 30+ 秒无重发）。`idf.py size` 的 `IRAM 16383/16384` 是 ESP-IDF 把 16 KB 专用 IRAM 伪区单独计数的结果（溢出的 IRAM 代码落在共享 D/IRAM）；本次无 Wi-Fi 凭据的模板构建实际空闲内部 SRAM 约 186.9 KB（`internal_free`），Octal PSRAM 8 MB 稳定，`CONFIG_ESP_WIFI_IRAM_OPT=n`/`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` 已固化。
 
 ### 8.2 STM32（可移植 C HAL 适配）
 
@@ -342,7 +350,7 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 
 - 不依赖 ST HAL；通过 `popopx_hal_stm32_ops` 注入板级回调：`millis`、`wall_time_ms`、`random_bytes`、`modem_is_online`、`modem_send`、`ble_ready`、`ble_send`、`flash_read`、`flash_write`。
 - `popopx_hal_stm32_init(binding, ops, ctx, base, size)`：`ops == NULL` 选全桩表；`flash_base` / `flash_region_size` 为 0 选默认 `0x080E0000` / `16384` 字节；任意 ops 成员为 NULL 时对应能力退化为桩（时钟 0、离线、发送/随机/存储 `ERR_UNSUPPORTED`）。
-- `popopx_hal_stm32_bind` 生成通用 `popopx_hal` 视图；`binding == NULL` 清空 ops。`g_bind_ops` 中追加 `smp_send_public = NULL`（保持末位空槽），因此 STM32 平台当前不提供公共 SMP 直发能力，路由到 `PUBLIC_BRIDGE_V2` 时会得到 `ERR_UNSUPPORTED` 并走既有 BLE 降级路径。
+- `popopx_hal_stm32_bind` 生成通用 `popopx_hal` 视图；`binding == NULL` 清空 ops。`g_bind_ops` 末尾追加 `smp_send_public = NULL` 与 `smp_send_public_native = NULL`，因此 STM32 平台不提供公共 SMP 直发/手机原生载体能力，路由到 `PUBLIC_BRIDGE_V2`/`PUBLIC_BRIDGE_NATIVE_V1` 时会得到 `ERR_UNSUPPORTED` 并走既有 BLE 降级路径。
 - Flash 键值存储：
   - 两个固定槽，每槽 8192 字节；按 key 的 FNV-1a 32 位哈希 `% 2` 定槽，基址 + slot*8192。
   - 记录格式：`"PPXS"(4 BE magic) || key_len(1) || payload_len(4 BE) || key || payload`。
@@ -361,11 +369,11 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 | `test_wire_compat` | 与 Android `PopopxMeshSwiftVectors.kt` 提取的 403 行夹具逐字节比对：Packet 编解码/填充/解填充、packetID、广播判定、控制帧、Envelope JSON 编解码、Base64 | 689 |
 | `test_fragments` | 分片器/重组器边界、乱序/重复/过期/超限、10000 片上限、生命周期与并发流、重组上限 | 250 |
 | `test_dedup_relay` | 去重归一化/claim/contains/release/prune/256 环形驱逐/fail-open；中继透明转发、TTL 下降、30 s 去重窗口、未知类型与签名保留、回调失败不烧 ID、统计与 prune | 1065 |
-| `test_router` | 双模路由全流程、持久化重启、ACK/去重、超时降级、容量驱逐、配置归一化、出站与入站分片集成；公共 SMP 路由配置/发送/零延迟 BLE 降级/重启恢复/参数与存储校验 | 776 |
-| `test_smp_frame` | PXSM 头/CRC/大端逐字节断言、0x01 边界、ACK 正常/CRC 篡改/错误状态传播、X25519+HKDF+ChaCha20-Poly1305 往返/篡改拒绝、0x02 公共桥布局与字段边界、公钥/私钥端到端解封还原 `envelope_json`、最大帧 | 204 |
+| `test_router` | 双模路由全流程、持久化重启、ACK/去重、超时降级、容量驱逐、配置归一化、出站与入站分片集成；公共 SMP 路由配置/发送/零延迟 BLE 降级/重启恢复/参数与存储校验；新增 native(0x03) 路由/持久化/回退、raw 0x33 `BRIDGED_ACK` 接收与 5 s 重试停止（含无 ACK 上限 3 次与 legacy 0x32 兼容） | 898 |
+| `test_smp_frame` | PXSM 头/CRC/大端逐字节断言、0x01 边界、ACK 正常/CRC 篡改/错误状态传播、X25519+HKDF+ChaCha20-Poly1305 往返/篡改拒绝、0x02 公共桥布局与字段边界、public 旧版最大帧；新增 61B 手机原生 carrier 固定向量（独立 Node 生成 + CryptoKit 验证）、AAD/trim/空明文/最大 1987/篡改拒绝与 flags=0x0001 native 公共桥编码/解码/端到端解封 | 313 |
 | `test_stm32_hal` | 默认/桩退化/部分 ops、Flash 键值记录布局与边界、注入路由器的端到端收发与跨重启恢复 | 150 |
 
-合计 3134 项检查，全部通过。
+合计 **3365** 项检查（689 + 250 + 1065 + 898 + 313 + 150），全部通过；Release 与 ASan/UBSan 均为 6/6 测试。
 
 ### 9.2 验收场景对应
 
@@ -373,10 +381,11 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 | --- | --- | --- |
 | ① 有网直走 SMP | `test_router::test_online_smp` | 在线定向发送走 `smp_send`，状态 `BRIDGED`，Envelope 字段/收件人正确，`on_smp_ack` 后 `DELIVERED` |
 | ② 断网自动切 BLE 并推进单勾 | `test_offline_ble`、`test_smp_timeout_and_storage_errors`、`test_outbound_fragmentation` | 离线/广播/在线但 SMP 失败立即 BLE，状态 `BLE_SENT`；BLE 重试上限 3；SMP ACK 超时 3000 ms 降级 BLE；512 字节 payload 分为 2 片且被 PopopxMeshKit 重组器还原 |
-| ③ 蓝牙收信后回网同 `shared_msg_id` 幂等去重 | `test_dedup_and_ack` | BLE 入站立即回调并回发 `DELIVERY_ACK`/`BLE_ACK:<id>`；重复 BLE 帧、大小写变体、随后 SMP 同 ID 均静默，回调仅一次，dedup hits/size 增长；控制帧/坏帧/重组 ACK 路径覆盖 |
+| ③ 蓝牙收信后回网同 `shared_msg_id` 幂等去重 | `test_dedup_and_ack` | BLE 入站立即回调并回发 `BRIDGED_ACK`(0x33)/`BRIDGED_ACK:<id>`；重复 BLE 帧、大小写变体、随后 SMP 同 ID 均静默，回调仅一次，dedup hits/size 增长；控制帧/坏帧/重组 ACK 与 legacy raw 0x32 兼容路径覆盖 |
 | ④ 断网积压恢复后自动补发闭环 | `test_persistence_and_backlog`、`test_router_over_stm32_hal` | 离线发送落盘 `BLE_SENT`；模拟重启恢复 ID/payload/recipient/status；回网 `tick` 以同一 ID 重发 SMP 转 `BRIDGED`，ACK 转 `DELIVERED`，再重启仍保留；`clear_delivered` 删除并持久化 |
 | ⑤ 与 iOS/Android 线缆包及 2048 B 分片字节级兼容 | `test_wire_compat`、`test_fragments`、`test_inbound_fragmentation`、`test_inbound_fragment_edges` | 夹具字节级一致；1850 字节 Envelope body 入站乱序分片重组回调一次并自动 ACK；2049 字节重组超限被拒绝且 in-flight 归零 |
-| ⑥ 公共 SMP Relay 直发与零延迟 BLE 降级 | `test_router::test_public_bridge_routes`、`test_public_route_validation`、`test_smp_frame::test_public_bridge_frame`、`test_crypto_primitives` | 配置有效公共路由时在线优先 `smp_send_public` 并构造 `0x02` 帧（relay/recipient_key/queue_id/整帧 CRC32）；提取密文用模拟接收方 X25519 私钥解密逐字节等于原 `envelope_json`；篡改密文或 tag 被 Poly1305 拒绝；公共路由不可达/队列满/未配置时立即 BLE 降级；重启后公共路由字段与联系人路由持久保留；非法 route/空 relay/全零 key/超长字段被拒绝 |
+| ⑥ 公共 SMP Relay 直发与零延迟 BLE 降级 | `test_router::test_public_bridge_routes`、`test_public_route_validation`、`test_native_public_route`、`test_smp_frame::test_public_bridge_frame`、`test_native_bridge_frame`、`test_native_carrier`、`test_crypto_primitives` | 配置有效公共路由时在线优先 `smp_send_public`（旧 60B）或 `smp_send_public_native`（手机 61B，message_id=shared_msg_id）；`0x02` 帧字段/CRC/flags 断言；独立模拟接收方私钥解封逐字节还原 `envelope_json`；篡改密文/tag/发送方公钥/message id 被拒绝；不可达/队列满/缺少 native op 时立即 BLE 降级；重启后路由字段、native mode 与联系人路由持久保留；非法 route/空 relay/全零 key/超长字段被拒绝 |
+| ⑦ BLE ACK 对齐与重发停止 | `test_router::test_ble_ack_resend_stop`、`test_dedup_and_ack`、实机 145 帧压力 | 无 ACK 时 5 s 间隔重发至 1+ble_max_retries=3 次；收到 raw 0x33 `BRIDGED_ACK:<id>` 或 Envelope 内 BRIDGED_ACK 后 `DELIVERED`，后续 tick 不再重发；旧 raw 0x32/BLE_ACK 仍兼容；实机 145/145 ACK、`board_msgs=1`、`board_dups=0`、`OUTBOX ble_sent->delivered` 后 30+ s 心跳 `delivered=1 outbox=1` 且无重复通知 |
 
 ### 9.3 构建与运行命令
 
@@ -406,13 +415,13 @@ ctest --test-dir build/dual-tests-asan-final --output-on-failure
 
 ## 10. 已核对边界与已知限制
 
-1. **本地无嵌入式工具链**：宿主有 CMake 与 AppleClang，但没有 `idf.py`/ESP-IDF，也没有 `arm-none-eabi-gcc`。因此 ESP32 与 STM32 真实固件镜像未在本地构建；已验证的是 portable C 核心（PXSM 编解码、加密、router、STM32 HAL）在宿主 strict flags 下的编译与行为测试，以及 ESP32 源码按 IDF/NimBLE/mbedTLS/lwIP/FreeRTOS API 的静态实现。本报告不声称真固件构建通过。
-2. **公共 SMP 载体与手机端原生格式不一致**：如 3.3 节所述，本实现按明确要求采用 60 字节固定开销的 `ephemeral_pk[32] || nonce[12] || ciphertext || tag[16]`（无版本前缀、AAD 仅域串）；iOS/Android 现网 v1 载体为 61 字节开销的 `0x01 || static_sender_pub[32] || nonce[12] || ciphertext || tag[16]`（静态发送方密钥、组合 AAD）。两者不能逐字节互通，若需与现有手机端桥直接通信需对齐载体或同步升级手机端；PXSM 本身也是自定义 SMP 适配帧，不是 SimpleX 原生 SMP 线协议。
-3. **ESP32 TLS/队列限制**：Worker 每个待发帧新建一次 TCP/TLS 连接（队列深度 4，单 Worker 串行）；`select()` 截止时间覆盖 socket 连接与 TLS 读写，但 `getaddrinfo()` 的 DNS 解析本身不在 `select()` 超时内，极端阻塞 DNS 可能超出 3000 ms 降级窗口；后台任务栈 8192 字节、ESP-IDF 堆与 mbedTLS 配置需在真实固件上验证；关闭时最多等待 Worker 6000 ms。
+1. **真机验证范围**：ESP-IDF v5.4.5 已构建并烧录 ESP32-S3 N16R8；由于本轮没有 Wi-Fi/SMP 凭据，真机演示覆盖启动自检、Octal PSRAM、crypto 60B+61B、单特征 GATT、异步 RX、145 帧 BLE ACK/重发停止；Mode 1（Wi-Fi+SMP）、BP 队列降级、Mode 3 并发仍由宿主测试/既有报告覆盖，需配置本地凭据后复测。STM32 仍仅做 portable C/宿主验证。
+2. **载体兼容边界**：旧版 60B 载体保留且用于 `PUBLIC_BRIDGE_V2`；手机原生 61B 适配为 `PUBLIC_BRIDGE_NATIVE_V1(0x03)`，需 HAL 配置非零 `bridge_sender_private_key`，并使用了 PXSM 0x02 + flags 0x0001 + message_id 扩展（该扩展非 SimpleX 原生协议）。手机普通 `acknowledge()` 走 Noise session 加密的 0x11 CONTROL `BLE_ACK:<id>`，板端无 Noise 实现，不能消费该加密路径；板端消费/发送的是手机 `consumeBridgedAck` 接受的裸 0x33 `BRIDGED_ACK:<id>`（以及为兼容保留的 raw 0x32 `BLE_ACK:<id>`）。
+3. **ESP32 TLS/队列限制**：Worker 每个待发帧新建一次 TCP/TLS 连接（SMP queue depth=4，单 Worker 串行）；`select()` 截止时间覆盖 socket 连接与 TLS 读写，但 `getaddrinfo()` 的 DNS 解析本身不在 `select()` 超时内，极端阻塞 DNS 可能超出 3000 ms 降级窗口；SMP worker 栈 8192、BLE RX worker 栈 12288；关闭时最多等待 Worker 6000 ms。SNTP 依赖在线 DNS/UDP123 可达，失败时壁钟返回 0 由路由器回退单调时钟。
 4. **SMP 传输适配**：PXSM `0x01` 目的地为 `cfg.smp_host`，`0x02` 目的地为解析后的 `relay_address`；`relay_address` 解析支持 `smp://host[:port][/path]` 或裸 `host[:port][/path]`，只进行 host/port 语法校验，不验证路径语义。实际生产 Relay 若要求不同 URI 语义需在 ESP32 适配层扩展。
-5. **BLE 上行依赖手机端 GATT 服务**：ESP32 NimBLE 服务/RX/TX UUID 为本端定义，需与手机端连接层约定保持一致；`ble_send` 以 `ble_att_mtu - 3` 为单帧硬上限，router 默认 `mtu=512` 在协商 MTU 较小的链路上会产生 `ERR_BUFFER`，由上层在写入前按实际 MTU 调整 `cfg.mtu` 或分片预算。
+5. **BLE GATT/MTU 边界**：已对齐手机单特征 `B7C1D4E2`（Write/Write-No-Rsp/Notify）与 Service UUID；旧版独立 TX 特征 `C8E3F6B4` 不再存在，依赖它的旧中心需改订 `B7C1D4E2`。主 ADV 中的短名 `POPOPX` 与 scan response/GAP 的 `POPOPX-RELAY` 共同作为节点标识；`ble_send` 以 `ble_att_mtu - 3` 为单帧硬上限，router 默认 `mtu=512` 在协商 MTU 较小时会产生 `ERR_BUFFER`，上层需按实际 MTU 调整 `cfg.mtu` 或分片预算。
 6. **入站重组上限**：router 使用 `POPOPX_MESH_DEFAULT_MAX_REASSEMBLED_BYTES = 2048`；超过 2048 字节的重组流会被拒绝，与需求中的 `<= 2048 B` 边界一致。
-7. **STM32 能力与 Flash 存储取舍**：STM32 不提供 `smp_send_public`（返回 `ERR_UNSUPPORTED`，路由器会降级 BLE）；双槽按 FNV-1a 哈希选槽，同槽不同 key 会覆盖；单槽上限 8192 字节，小于 outbox 最大存储 blob 22528 字节，完整 outbox 持久化需板级扩展存储区；单槽写入无 A/B 提交与 CRC 包装（outbox blob 自身已有 CRC），对掉电原子性有要求的板级实现应在 `flash_write` 驱动层或后续引入 A/B 日志区。
+7. **STM32 能力与 Flash 存储取舍**：STM32 不提供 `smp_send_public` / `smp_send_public_native`（返回 `ERR_UNSUPPORTED`，路由器会降级 BLE）；双槽按 FNV-1a 哈希选槽，同槽不同 key 会覆盖；单槽上限 8192 字节，小于 outbox 最大存储 blob 22528 字节，完整 outbox 持久化需板级扩展存储区；单槽写入无 A/B 提交与 CRC 包装（outbox blob 自身已有 CRC），对掉电原子性有要求的板级实现应在 `flash_write` 驱动层或后续引入 A/B 日志区。
 8. **Outbox 容量**：8 条定长槽，满时驱逐现有 `DELIVERED` 记录，若无 `DELIVERED` 返回 `ERR_FULL`；最坏 8 条 512 字节 payload + 64 字节收件人 + 公共路由字段 + 8 条联系人路由压缩在 22528 字节存储上限内。
 9. **配置默认值**：`ble_max_retries` 在显式传入全零结构时归一化为 0（仅首次发送、不重试），而 `cfg == NULL` 或 `config_default` 下为 2；调用方应使用 `config_default` 后按需覆盖。
-10. **文档门禁**：本报告位于 `docs/reports/`，不参与 `docs/en` 与 `docs/zh-Hans` 双语页集合检查。
+10. **文档门禁**：本报告位于 `docs/reports/`，不参与 `docs/en` 与 `docs/zh-Hans` 双语页集合检查；队列背压摘要另见 `docs/embedded/README.md` 与 ESP32 平台页。

@@ -45,7 +45,8 @@ extern "C" {
 /* PENDING = queued, no link accepted it yet.
  * BLE_SENT = sent over BLE Mesh fallback (single check).
  * BRIDGED  = accepted by SMP (single check).
- * DELIVERED = acknowledged by BLE_ACK, BRIDGED_ACK or SMP ack (double check). */
+ * DELIVERED = acknowledged by BRIDGED_ACK, legacy BLE_ACK or SMP ack
+ * (double check). */
 typedef enum popopx_outbox_status {
     POPOPX_OUTBOX_PENDING = 0,
     POPOPX_OUTBOX_BLE_SENT = 1,
@@ -59,13 +60,17 @@ typedef enum popopx_outbox_status {
 
 typedef enum popopx_smp_route_mode {
     POPOPX_SMP_MODE_GATEWAY_V1 = 0x01,
-    POPOPX_SMP_MODE_PUBLIC_BRIDGE_V2 = 0x02
+    POPOPX_SMP_MODE_PUBLIC_BRIDGE_V2 = 0x02,
+    POPOPX_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1 = 0x03
 } popopx_smp_route_mode;
 
 #define POPOPX_SMP_ROUTE_GATEWAY_V1 POPOPX_SMP_MODE_GATEWAY_V1
 #define POPOPX_SMP_ROUTE_PUBLIC_BRIDGE_V2 POPOPX_SMP_MODE_PUBLIC_BRIDGE_V2
+#define POPOPX_SMP_ROUTE_PUBLIC_BRIDGE_NATIVE_V1 \
+    POPOPX_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1
 #define POPOPX_ROUTER_SMP_MODE_GATEWAY_V1 0x01u
 #define POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2 0x02u
+#define POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_NATIVE_V1 0x03u
 
 typedef struct popopx_router_smp_route {
     uint8_t mode; /* popopx_smp_route_mode; PUBLIC_BRIDGE_V2 uses direct relay */
@@ -177,6 +182,15 @@ typedef struct popopx_transport_router {
     uint8_t io_scratch[POPOPX_ROUTER_STORAGE_MAX];
     uint8_t env_scratch[POPOPX_MESH_ENVELOPE_JSON_MAX + 256u];
     uint8_t frame_scratch[POPOPX_MESH_ENVELOPE_JSON_MAX + 256u];
+    /* Large decode/encode workspaces live in the router object (normally
+     * heap-allocated) instead of on the caller's task stack. Callers must
+     * serialize access to a router instance and must not re-enter inbound
+     * ingest from within a callback. */
+    popopx_mesh_envelope env_work_in;
+    popopx_mesh_envelope env_work_out;
+    popopx_mesh_packet packet_work;
+    popopx_mesh_packet fragment_work;
+    uint8_t fragment_payload[POPOPX_ROUTER_MAX_MTU + 4u];
 } popopx_transport_router;
 
 void popopx_transport_router_config_default(popopx_transport_router_config *cfg);
@@ -196,7 +210,8 @@ void popopx_transport_router_deinit(popopx_transport_router *router);
  * Unified send entry point. Generates a globally unique 128-bit shared_msg_id,
  * appends a PENDING record to the persistent outbox and immediately routes:
  *   online + recipient or valid public route -> SMP (BRIDGED), preferring
- *       MsgType 0x02 when PUBLIC_BRIDGE_V2 is configured; on failure ->
+ *       MsgType 0x02 when PUBLIC_BRIDGE_V2 is configured (legacy carrier) or
+ *       PUBLIC_BRIDGE_NATIVE_V1 (phone-native 61-byte carrier); on failure ->
  *       BLE fallback with no delay
  *   offline / broadcast -> BLE Mesh frame(s) (BLE_SENT)
  * Returns POPOPX_ROUTER_OK when queued (even if immediate transmission failed
@@ -209,7 +224,8 @@ int popopx_send_message(popopx_transport_router *router, const char *recipient_f
 /*
  * Same as popopx_send_message() but with an explicit route for this send.
  * When route is NULL the contact route registered with set_route() (if any)
- * is used; otherwise GATEWAY_V1 is used. A PUBLIC_BRIDGE_V2 route is captured
+ * is used; otherwise GATEWAY_V1 is used. A public bridge route (V2 or
+ * native V1) is captured
  * into the outbox record and persisted, so restarts/retries keep the target
  * relay address, recipient key and optional queue id.
  */
