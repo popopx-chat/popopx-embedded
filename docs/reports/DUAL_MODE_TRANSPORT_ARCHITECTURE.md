@@ -410,7 +410,7 @@ ctest --test-dir build/dual-tests-asan-final --output-on-failure
 # 100% tests passed out of 6 (1.94 sec)
 ```
 
-- 测试目标与库统一启用 `-Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion`，宿主 AppleClang 21 源码编译零警告零错误；链接阶段仅出现 Homebrew `mbedtls@3` 预编译 dylib 的 deployment target 警告（`macOS-27.0` vs `27.2`，非本项目源码问题）。
+- 测试目标与库统一启用 `-Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion`，宿主 AppleClang 21 源码编译零警告零错误；macOS 宿主优先链接 Homebrew `mbedtls@3` 静态归档，并仅对预编译对象的 deployment target 较新（`27.2` vs `27.0`）启用 `-Wl,-deployment_target_mismatches,suppress`，链接阶段同样零警告（未使用全局 `-w`）。
 - ASan/UBSan 运行中未发现内存越界、未定义行为或泄漏；Debug 与 ASan/UBSan 均为 6/6 测试通过。
 
 ## 10. 已核对边界与已知限制

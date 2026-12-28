@@ -30,12 +30,31 @@ if(NOT POPOPX_MBEDTLS_INCLUDE_DIR)
         PATH_SUFFIXES include
     )
 endif()
-find_library(POPOPX_MBEDTLS_CRYPTO_LIBRARY
-    NAMES mbedcrypto
-    HINTS ${POPOPX_MBEDTLS_HINTS}
-    PATH_SUFFIXES lib
-)
-if(NOT POPOPX_MBEDTLS_INCLUDE_DIR OR NOT POPOPX_MBEDTLS_CRYPTO_LIBRARY)
+set(POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY "")
+if(APPLE)
+    find_file(POPOPX_MBEDTLS_CRYPTO_STATIC_ARCHIVE
+        NAMES libmbedcrypto.a
+        HINTS ${POPOPX_MBEDTLS_HINTS}
+        PATH_SUFFIXES lib
+    )
+    if(POPOPX_MBEDTLS_CRYPTO_STATIC_ARCHIVE)
+        set(POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY
+            "${POPOPX_MBEDTLS_CRYPTO_STATIC_ARCHIVE}")
+    endif()
+endif()
+if(NOT POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY)
+    find_library(POPOPX_MBEDTLS_CRYPTO_LIBRARY
+        NAMES mbedcrypto
+        HINTS ${POPOPX_MBEDTLS_HINTS}
+        PATH_SUFFIXES lib
+    )
+    if(POPOPX_MBEDTLS_CRYPTO_LIBRARY)
+        set(POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY
+            "${POPOPX_MBEDTLS_CRYPTO_LIBRARY}")
+    endif()
+endif()
+if(NOT POPOPX_MBEDTLS_INCLUDE_DIR OR
+        NOT POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY)
     message(FATAL_ERROR
         "mbedTLS (mbedcrypto) is required by popopx_dual; install libmbedtls-dev "
         "or pass -DPOPOPX_MBEDTLS_ROOT=<prefix>")
@@ -75,7 +94,24 @@ target_include_directories(popopx_dual
         ${POPOPX_MBEDTLS_INCLUDE_DIR}
 )
 
-target_link_libraries(popopx_dual PUBLIC ${POPOPX_MBEDTLS_CRYPTO_LIBRARY})
+target_link_libraries(popopx_dual PUBLIC ${POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY})
+
+if(APPLE AND POPOPX_MBEDTLS_CRYPTO_LINK_LIBRARY MATCHES "\\.a$")
+    include(CheckCSourceCompiles)
+    set(_popopx_saved_required_link_options
+        "${CMAKE_REQUIRED_LINK_OPTIONS}")
+    set(CMAKE_REQUIRED_LINK_OPTIONS
+        "-Wl,-deployment_target_mismatches,suppress")
+    check_c_source_compiles("int main(void) { return 0; }"
+        POPOPX_HAVE_DEPLOYMENT_TARGET_MISMATCH_SUPPRESS)
+    set(CMAKE_REQUIRED_LINK_OPTIONS
+        "${_popopx_saved_required_link_options}")
+    unset(_popopx_saved_required_link_options)
+    if(POPOPX_HAVE_DEPLOYMENT_TARGET_MISMATCH_SUPPRESS)
+        target_link_options(popopx_dual INTERFACE
+            "-Wl,-deployment_target_mismatches,suppress")
+    endif()
+endif()
 
 target_compile_options(popopx_dual PRIVATE
     -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wsign-conversion
