@@ -63,8 +63,10 @@ idf.py -p /dev/ttyUSB0 flash monitor
   `POPOPX`，scan response / GAP 名为完整 `POPOPX-RELAY`。
 - **异步 GATT RX：** `gatt_access()` 不在 NimBLE host 任务上调用应用回调；
   它把 mbuf 只拷贝一次写入 4 个预分配的 2048 字节槽位之一，并把槽指针放入
-  就绪队列，由专用 `popopx_ble_rx` Worker（栈 12288 字节）投递回调。NimBLE
-  host 栈固定为 16384 字节。开启公共桥载体需启用
+  就绪队列，由专用 `popopx_ble_rx` Worker（栈 32768 字节）投递回调。NimBLE
+  host 栈固定为 16384 字节，双模示例同时固化
+  `CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384` 以承载启动阶段的节点密钥加载；
+  `PPV1` 配对下发与保险库编解码的大缓冲均改为堆分配并在释放前清零。开启公共桥载体需启用
   `CONFIG_MBEDTLS_CHACHAPOLY_C`、`CONFIG_MBEDTLS_CHACHA20_C`、
   `CONFIG_MBEDTLS_POLY1305_C`、`CONFIG_MBEDTLS_HKDF_C`。
 - **队列背压：** SMP Worker 任务队列深度 4（满时 `ERR_BUFFER` 并立即降级

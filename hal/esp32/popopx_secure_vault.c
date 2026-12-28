@@ -5,6 +5,7 @@
  */
 #include "popopx/popopx_secure_vault.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "popopx/pecs_crypto.h"
@@ -260,7 +261,7 @@ int popopx_vault_encode_record(const popopx_vault_record *rec,
                                const uint8_t master_key[POPOPX_VAULT_KEY_LEN],
                                uint8_t *blob, size_t cap, size_t *out_len)
 {
-    uint8_t plain[POPOPX_VAULT_PLAIN_MAX];
+    uint8_t *plain;
     uint8_t key[POPOPX_VAULT_KEY_LEN];
     uint8_t nonce[POPOPX_VAULT_NONCE_LEN];
     size_t plain_len = 0;
@@ -269,17 +270,25 @@ int popopx_vault_encode_record(const popopx_vault_record *rec,
 
     if (!rec || !master_key || !blob || !out_len)
         return POPOPX_VAULT_ERR_ARG;
-    rc = vault_plain_encode(rec, plain, sizeof(plain), &plain_len);
-    if (rc != POPOPX_VAULT_OK)
+    plain = (uint8_t *)calloc(1u, POPOPX_VAULT_PLAIN_MAX);
+    if (!plain)
+        return POPOPX_VAULT_ERR_BUFFER;
+    rc = vault_plain_encode(rec, plain, POPOPX_VAULT_PLAIN_MAX, &plain_len);
+    if (rc != POPOPX_VAULT_OK) {
+        popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+        free(plain);
         return rc;
+    }
     if (popopx_random(nonce, sizeof(nonce)) != 0) {
-        popopx_wipe(plain, sizeof(plain));
+        popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+        free(plain);
         return POPOPX_VAULT_ERR_CRYPTO;
     }
     need = POPOPX_VAULT_HEADER_LEN + POPOPX_VAULT_NONCE_LEN + plain_len +
            POPOPX_VAULT_TAG_LEN;
     if (cap < need) {
-        popopx_wipe(plain, sizeof(plain));
+        popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+        free(plain);
         return POPOPX_VAULT_ERR_BUFFER;
     }
     blob[0] = POPOPX_VAULT_MAGIC0;
@@ -297,7 +306,8 @@ int popopx_vault_encode_record(const popopx_vault_record *rec,
                              blob + POPOPX_VAULT_HEADER_LEN +
                                  POPOPX_VAULT_NONCE_LEN,
                              blob + need - POPOPX_VAULT_TAG_LEN);
-    popopx_wipe(plain, sizeof(plain));
+    popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+    free(plain);
     popopx_wipe(key, sizeof(key));
     if (rc != 0)
         return POPOPX_VAULT_ERR_CRYPTO;
@@ -309,7 +319,7 @@ int popopx_vault_decode_record(const uint8_t master_key[POPOPX_VAULT_KEY_LEN],
                                const uint8_t *blob, size_t len,
                                popopx_vault_record *rec)
 {
-    uint8_t plain[POPOPX_VAULT_PLAIN_MAX];
+    uint8_t *plain;
     uint8_t key[POPOPX_VAULT_KEY_LEN];
     const uint8_t *nonce;
     const uint8_t *ct;
@@ -330,8 +340,11 @@ int popopx_vault_decode_record(const uint8_t master_key[POPOPX_VAULT_KEY_LEN],
         return POPOPX_VAULT_ERR_FORMAT;
     ct_len = len - POPOPX_VAULT_HEADER_LEN - POPOPX_VAULT_NONCE_LEN -
              POPOPX_VAULT_TAG_LEN;
-    if (ct_len > sizeof(plain))
+    if (ct_len > POPOPX_VAULT_PLAIN_MAX)
         return POPOPX_VAULT_ERR_FORMAT;
+    plain = (uint8_t *)calloc(1u, POPOPX_VAULT_PLAIN_MAX);
+    if (!plain)
+        return POPOPX_VAULT_ERR_BUFFER;
     nonce = blob + POPOPX_VAULT_HEADER_LEN;
     ct = blob + POPOPX_VAULT_HEADER_LEN + POPOPX_VAULT_NONCE_LEN;
     tag = blob + len - POPOPX_VAULT_TAG_LEN;
@@ -340,11 +353,13 @@ int popopx_vault_decode_record(const uint8_t master_key[POPOPX_VAULT_KEY_LEN],
                              ct_len, tag, plain);
     popopx_wipe(key, sizeof(key));
     if (rc != 0) {
-        popopx_wipe(plain, sizeof(plain));
+        popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+        free(plain);
         return POPOPX_VAULT_ERR_AUTH;
     }
     rc = vault_plain_decode(plain, ct_len, rec);
-    popopx_wipe(plain, sizeof(plain));
+    popopx_wipe(plain, POPOPX_VAULT_PLAIN_MAX);
+    free(plain);
     return rc;
 }
 
@@ -362,32 +377,39 @@ int popopx_vault_init(popopx_vault *vault,
 
 int popopx_vault_load(popopx_vault *vault)
 {
-    uint8_t blob[POPOPX_VAULT_BLOB_MAX];
+    uint8_t *blob;
     uint8_t key[POPOPX_VAULT_KEY_LEN];
     size_t len = 0;
     int rc;
 
     if (!vault || !vault->backend.load || !vault->backend.device_key)
         return POPOPX_VAULT_ERR_ARG;
+    blob = (uint8_t *)calloc(1u, POPOPX_VAULT_BLOB_MAX);
+    if (!blob)
+        return POPOPX_VAULT_ERR_BUFFER;
     popopx_vault_record_wipe(&vault->record);
     vault->has_record = 0;
-    memset(blob, 0, sizeof(blob));
-    rc = vault->backend.load(vault->backend.ctx, blob, sizeof(blob), &len);
+    rc = vault->backend.load(vault->backend.ctx, blob, POPOPX_VAULT_BLOB_MAX,
+                             &len);
     if (rc == POPOPX_VAULT_ERR_NOT_FOUND) {
-        popopx_wipe(blob, sizeof(blob));
+        popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+        free(blob);
         return POPOPX_VAULT_ERR_NOT_FOUND;
     }
     if (rc != POPOPX_VAULT_OK) {
-        popopx_wipe(blob, sizeof(blob));
+        popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+        free(blob);
         return rc;
     }
     rc = vault->backend.device_key(vault->backend.ctx, key);
     if (rc != POPOPX_VAULT_OK) {
-        popopx_wipe(blob, sizeof(blob));
+        popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+        free(blob);
         return rc;
     }
     rc = popopx_vault_decode_record(key, blob, len, &vault->record);
-    popopx_wipe(blob, sizeof(blob));
+    popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+    free(blob);
     popopx_wipe(key, sizeof(key));
     if (rc != POPOPX_VAULT_OK)
         return rc;
@@ -397,25 +419,33 @@ int popopx_vault_load(popopx_vault *vault)
 
 int popopx_vault_save(popopx_vault *vault)
 {
-    uint8_t blob[POPOPX_VAULT_BLOB_MAX];
+    uint8_t *blob;
     uint8_t key[POPOPX_VAULT_KEY_LEN];
     size_t len = 0;
     int rc;
 
     if (!vault || !vault->backend.store || !vault->backend.device_key)
         return POPOPX_VAULT_ERR_ARG;
+    blob = (uint8_t *)calloc(1u, POPOPX_VAULT_BLOB_MAX);
+    if (!blob)
+        return POPOPX_VAULT_ERR_BUFFER;
     rc = vault->backend.device_key(vault->backend.ctx, key);
-    if (rc != POPOPX_VAULT_OK)
+    if (rc != POPOPX_VAULT_OK) {
+        popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+        free(blob);
         return rc;
-    rc = popopx_vault_encode_record(&vault->record, key, blob, sizeof(blob),
-                                    &len);
+    }
+    rc = popopx_vault_encode_record(&vault->record, key, blob,
+                                    POPOPX_VAULT_BLOB_MAX, &len);
     popopx_wipe(key, sizeof(key));
     if (rc != POPOPX_VAULT_OK) {
-        popopx_wipe(blob, sizeof(blob));
+        popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+        free(blob);
         return rc;
     }
     rc = vault->backend.store(vault->backend.ctx, blob, len);
-    popopx_wipe(blob, sizeof(blob));
+    popopx_wipe(blob, POPOPX_VAULT_BLOB_MAX);
+    free(blob);
     if (rc != POPOPX_VAULT_OK)
         return POPOPX_VAULT_ERR_IO;
     vault->has_record = 1;
@@ -458,53 +488,68 @@ static int vault_commit_update(popopx_vault *vault,
 int popopx_vault_update_smp(popopx_vault *vault,
                             const popopx_vault_smp_config *smp)
 {
-    popopx_vault_record old_record;
+    popopx_vault_record *old_record;
     int rc;
     if (!vault || !smp)
         return POPOPX_VAULT_ERR_ARG;
-    old_record = vault->record;
+    old_record = (popopx_vault_record *)malloc(sizeof(*old_record));
+    if (!old_record)
+        return POPOPX_VAULT_ERR_BUFFER;
+    memcpy(old_record, &vault->record, sizeof(*old_record));
     rc = popopx_vault_set_smp(&vault->record, smp);
     if (rc != POPOPX_VAULT_OK) {
-        popopx_vault_record_wipe(&old_record);
+        popopx_vault_record_wipe(old_record);
+        free(old_record);
         return rc;
     }
-    rc = vault_commit_update(vault, &old_record);
-    popopx_vault_record_wipe(&old_record);
+    rc = vault_commit_update(vault, old_record);
+    popopx_vault_record_wipe(old_record);
+    free(old_record);
     return rc;
 }
 
 int popopx_vault_update_xftp(popopx_vault *vault,
                              const popopx_vault_xftp_config *xftp)
 {
-    popopx_vault_record old_record;
+    popopx_vault_record *old_record;
     int rc;
     if (!vault || !xftp)
         return POPOPX_VAULT_ERR_ARG;
-    old_record = vault->record;
+    old_record = (popopx_vault_record *)malloc(sizeof(*old_record));
+    if (!old_record)
+        return POPOPX_VAULT_ERR_BUFFER;
+    memcpy(old_record, &vault->record, sizeof(*old_record));
     rc = popopx_vault_set_xftp(&vault->record, xftp);
     if (rc != POPOPX_VAULT_OK) {
-        popopx_vault_record_wipe(&old_record);
+        popopx_vault_record_wipe(old_record);
+        free(old_record);
         return rc;
     }
-    rc = vault_commit_update(vault, &old_record);
-    popopx_vault_record_wipe(&old_record);
+    rc = vault_commit_update(vault, old_record);
+    popopx_vault_record_wipe(old_record);
+    free(old_record);
     return rc;
 }
 
 int popopx_vault_update_node_key(popopx_vault *vault,
                                  const uint8_t private_key[32])
 {
-    popopx_vault_record old_record;
+    popopx_vault_record *old_record;
     int rc;
     if (!vault || !private_key)
         return POPOPX_VAULT_ERR_ARG;
-    old_record = vault->record;
+    old_record = (popopx_vault_record *)malloc(sizeof(*old_record));
+    if (!old_record)
+        return POPOPX_VAULT_ERR_BUFFER;
+    memcpy(old_record, &vault->record, sizeof(*old_record));
     rc = popopx_vault_set_node_key(&vault->record, private_key);
     if (rc != POPOPX_VAULT_OK) {
-        popopx_vault_record_wipe(&old_record);
+        popopx_vault_record_wipe(old_record);
+        free(old_record);
         return rc;
     }
-    rc = vault_commit_update(vault, &old_record);
-    popopx_vault_record_wipe(&old_record);
+    rc = vault_commit_update(vault, old_record);
+    popopx_vault_record_wipe(old_record);
+    free(old_record);
     return rc;
 }

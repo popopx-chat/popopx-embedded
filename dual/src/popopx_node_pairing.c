@@ -5,6 +5,7 @@
  */
 #include "popopx/popopx_node_pairing.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "popopx/pecs.h"
@@ -1789,7 +1790,7 @@ void popopx_pair_provision_wipe(popopx_pair_provision *prov)
 int popopx_pair_provision_apply(const popopx_pair_provision *prov,
                                 popopx_vault *vault)
 {
-    popopx_vault_record old_record;
+    popopx_vault_record *old_record;
     int rc;
     int map_rc;
 
@@ -1797,7 +1798,10 @@ int popopx_pair_provision_apply(const popopx_pair_provision *prov,
         return POPOPX_PAIR_ERR_ARG;
     if (!prov->has_smp && !prov->has_xftp)
         return POPOPX_PAIR_ERR_FORMAT;
-    memcpy(&old_record, &vault->record, sizeof(old_record));
+    old_record = (popopx_vault_record *)malloc(sizeof(*old_record));
+    if (!old_record)
+        return POPOPX_PAIR_ERR_BUFFER;
+    memcpy(old_record, &vault->record, sizeof(*old_record));
     if (prov->has_smp) {
         popopx_vault_smp_config smp = prov->smp;
         smp.present = 1u;
@@ -1805,8 +1809,9 @@ int popopx_pair_provision_apply(const popopx_pair_provision *prov,
         popopx_wipe(&smp, sizeof(smp));
         if (rc != POPOPX_VAULT_OK) {
             map_rc = pair_map_vault_rc(rc);
-            vault->record = old_record;
-            popopx_vault_record_wipe(&old_record);
+            vault->record = *old_record;
+            popopx_vault_record_wipe(old_record);
+            free(old_record);
             return map_rc;
         }
     }
@@ -1817,19 +1822,22 @@ int popopx_pair_provision_apply(const popopx_pair_provision *prov,
         popopx_wipe(&xftp, sizeof(xftp));
         if (rc != POPOPX_VAULT_OK) {
             map_rc = pair_map_vault_rc(rc);
-            vault->record = old_record;
-            popopx_vault_record_wipe(&old_record);
+            vault->record = *old_record;
+            popopx_vault_record_wipe(old_record);
+            free(old_record);
             return map_rc;
         }
     }
     rc = popopx_vault_save(vault);
     if (rc != POPOPX_VAULT_OK) {
         map_rc = pair_map_vault_rc(rc);
-        vault->record = old_record;
-        popopx_vault_record_wipe(&old_record);
+        vault->record = *old_record;
+        popopx_vault_record_wipe(old_record);
+        free(old_record);
         return map_rc;
     }
-    popopx_vault_record_wipe(&old_record);
+    popopx_vault_record_wipe(old_record);
+    free(old_record);
     return POPOPX_PAIR_OK;
 }
 
@@ -1838,30 +1846,47 @@ int popopx_pair_receive_provision(const popopx_pair_store *store,
                                   popopx_vault *vault,
                                   char out_friend_id[POPOPX_PAIR_MAX_ID + 1u])
 {
-    uint8_t plain[POPOPX_PAIR_PROVISION_MAX];
+    uint8_t *plain;
+    popopx_pair_provision *prov;
     size_t plain_len = 0;
-    popopx_pair_provision prov;
     char friend_id[POPOPX_PAIR_MAX_ID + 1u];
     int rc;
 
     if (!store || !blob || !vault)
         return POPOPX_PAIR_ERR_ARG;
-    memset(plain, 0, sizeof(plain));
-    memset(&prov, 0, sizeof(prov));
+    plain = (uint8_t *)calloc(1u, POPOPX_PAIR_PROVISION_MAX);
+    if (!plain)
+        return POPOPX_PAIR_ERR_BUFFER;
+    prov = (popopx_pair_provision *)calloc(1u, sizeof(*prov));
+    if (!prov) {
+        popopx_wipe(plain, POPOPX_PAIR_PROVISION_MAX);
+        free(plain);
+        return POPOPX_PAIR_ERR_BUFFER;
+    }
     memset(friend_id, 0, sizeof(friend_id));
     rc = popopx_pair_channel_open_for_node(
         store, POPOPX_PAIR_CHANNEL_PROVISION, blob, blob_len, friend_id, plain,
-        sizeof(plain), &plain_len);
+        POPOPX_PAIR_PROVISION_MAX, &plain_len);
     if (rc != POPOPX_PAIR_OK) {
-        popopx_wipe(plain, sizeof(plain));
+        popopx_wipe(plain, POPOPX_PAIR_PROVISION_MAX);
+        popopx_wipe(prov, sizeof(*prov));
+        free(prov);
+        free(plain);
+        popopx_wipe(friend_id, sizeof(friend_id));
         return rc;
     }
-    rc = popopx_pair_provision_decode(plain, plain_len, &prov);
-    popopx_wipe(plain, sizeof(plain));
-    if (rc != POPOPX_PAIR_OK)
+    rc = popopx_pair_provision_decode(plain, plain_len, prov);
+    popopx_wipe(plain, POPOPX_PAIR_PROVISION_MAX);
+    free(plain);
+    if (rc != POPOPX_PAIR_OK) {
+        popopx_pair_provision_wipe(prov);
+        free(prov);
+        popopx_wipe(friend_id, sizeof(friend_id));
         return rc;
-    rc = popopx_pair_provision_apply(&prov, vault);
-    popopx_pair_provision_wipe(&prov);
+    }
+    rc = popopx_pair_provision_apply(prov, vault);
+    popopx_pair_provision_wipe(prov);
+    free(prov);
     if (rc == POPOPX_PAIR_OK && out_friend_id) {
         memcpy(out_friend_id, friend_id, sizeof(friend_id));
     }

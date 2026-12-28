@@ -68,8 +68,11 @@ runs the BLE GATT and optional Wi-Fi/SMP modes.
 - **Async GATT RX:** `gatt_access()` never invokes application code on the
   NimBLE host task. It copies the mbuf once into one of four preallocated
   2048-byte slots and enqueues the slot pointer; a dedicated `popopx_ble_rx`
-  worker (12288-byte stack) delivers callbacks. The NimBLE host stack is
-  configured to 16384 bytes. Keep `CONFIG_MBEDTLS_CHACHAPOLY_C`,
+  worker (32768-byte stack) delivers callbacks. The NimBLE host stack is
+  configured to 16384 bytes and the dual-mode example pins
+  `CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384` for boot-time node-key loading;
+  large PPV1 pairing and vault encode/decode buffers are heap-backed and
+  wiped before free. Keep `CONFIG_MBEDTLS_CHACHAPOLY_C`,
   `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_POLY1305_C` and
   `CONFIG_MBEDTLS_HKDF_C` enabled for the public bridge carriers.
 - **Queue model:** the SMP worker queue has depth 4 (`ERR_BUFFER` on full ->

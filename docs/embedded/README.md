@@ -14,7 +14,7 @@ ring FIFO**; each layer has a different owner, capacity and overflow behaviour:
 | SMP uplink | FreeRTOS worker queue (`POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH`) | **4 jobs** (`frame ptr + len`) | `xQueueSend(..., 0)` fails; `smp_send*` returns `POPOPX_HAL_ERR_BUFFER`; router immediately falls back to BLE with zero delay | ESP32 HAL SMP worker task (`popopx_smp`, stack 8192) |
 | Persistent retry state | Router outbox (`POPOPX_ROUTER_OUTBOX_CAPACITY`) | **8 records** | New send returns `POPOPX_ROUTER_ERR_FULL`; completed `DELIVERED` slots are reclaimed first | `popopx_transport_router` (RAM + NVS blob) |
 | Inbound dedup | Deduplicator (`POPOPX_DEDUP_CAPACITY`) | **256 slots** circular replacement | Oldest slot is evicted by ring replacement; not a delivery queue | Router receive path, keyed by normalized `shared_msg_id` |
-| BLE GATT RX (ESP32) | Preallocated slot pool + ready queue (`POPOPX_HAL_ESP32_BLE_RX_QUEUE_DEPTH`) | **4 slots × 2048 bytes** | `gatt_access()` returns `BLE_ATT_ERR_INSUFFICIENT_RES`, increments `ble_rx_drops`; no blocking on the NimBLE host task | ESP32 HAL `popopx_ble_rx` worker (stack 12288) |
+| BLE GATT RX (ESP32) | Preallocated slot pool + ready queue (`POPOPX_HAL_ESP32_BLE_RX_QUEUE_DEPTH`) | **4 slots × 2048 bytes** | `gatt_access()` returns `BLE_ATT_ERR_INSUFFICIENT_RES`, increments `ble_rx_drops`; no blocking on the NimBLE host task | ESP32 HAL `popopx_ble_rx` worker (stack 32768) |
 
 Rules that follow from the model:
 

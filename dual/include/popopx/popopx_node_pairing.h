@@ -252,7 +252,7 @@ void popopx_pair_provision_wipe(popopx_pair_provision *prov);
 int popopx_pair_provision_apply(const popopx_pair_provision *prov,
                                 popopx_vault *vault);
 /* Opens a PROVISION frame from an authorized friend, decodes it, applies it to
- * the vault and wipes all stack temporaries. */
+ * the vault and wipes all temporary buffers (large buffers are heap-backed). */
 int popopx_pair_receive_provision(const popopx_pair_store *store,
                                   const uint8_t *blob, size_t blob_len,
                                   popopx_vault *vault,
