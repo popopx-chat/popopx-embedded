@@ -163,6 +163,64 @@ authority.seed` 创建密钥对，`popopx-provision issue` 签出设备凭证。
 UART 互通台架与 BLE 桥可以在同一块板子上同时运行：互通引擎占用链路
 0 上的路由器，BLE 桥占用链路 1 上的高层句柄，二者共用同一身份。
 
+## ESP32-S3 双模固件：保险库、二维码配对与中继
+
+`examples/esp32_dual/` 是独立于上方 PECS 温控示例的真机冒烟固件，现已
+包含加密配置保险库、授权二维码好友配对、多连接 BLE 盲中继与 LoRa
+断网回退。只能配合仓库外的本地配置构建：
+
+```
+cp examples/esp32_dual/main/local_bringup_config.example.h /tmp/local_bringup_config.h
+POPOPX_LOCAL_CFG_H=/tmp/local_bringup_config.h \
+  idf.py -B build-dual set-target esp32s3
+POPOPX_LOCAL_CFG_H=/tmp/local_bringup_config.h \
+  idf.py -B build-dual build flash monitor
+```
+
+切勿提交填好的副本；模板中的所有凭据与密钥均为空。`POPOPX_TEST_NODE_ID`
+可选（留空时由 Wi-Fi STA MAC 派生公开节点 id），`POPOPX_TEST_PAIR_TTL_MS`
+默认 `300000`，回显上限为 `POPOPX_TEST_ECHO_MAX`（默认 8，`0` 关闭）；
+外置 LoRa 桥在设置 `POPOPX_TEST_LORA_ENABLE` /
+`POPOPX_TEST_LORA_TRANSPORT` 与 UART 或 SPI 引脚之前保持关闭。务必显式
+执行 `set-target esp32s3`（或删除旧的 `sdkconfig`），否则依赖目标芯片的
+NVS 加密与 HMAC 选项不会生效。
+
+1. **检查保险库与脱敏。** 启动日志只报告 `VAULT loaded
+   encrypted_partition=<0|1> has_smp=... has_xftp=... has_node_key=...`
+   或 `VAULT empty`，以及 `ROUTE apply` 的长度/标志；任何日志行都不会打印
+   主机、IP、端口、队列名、密钥或好友秘密。BLE GATT READ 返回
+   `BLE_ATT_ERR_READ_NOT_PERMITTED`。预烧录 HMAC eFuse 密钥（ID 5）时，
+   `vault` 分区以加密 NVS 运行；否则固件打印软件回退告警，并用设备派生
+   密钥把 ChaCha20-Poly1305 记录存进普通 NVS。被篡改的记录会打印
+   `VAULT load rejected` 且不会被使用。
+2. **二维码配对。** SNTP 取得墙钟时间后，控制台打印
+   `PAIR_QR node_id=... code=... ttl_ms=... uri="popopx://pair?v=1&p=..."`。
+   二维码按 TTL 过期并重新生成（重试间隔限制为 5 秒）。手机扫码并校验
+   签名载荷与 6 位一次性确认码后，通过 BLE Mesh 包类型 `0x30` 发送签名
+   `PXH1` hello（固件支持分片重组）。预期看到
+   `PAIR_HELLO ok friend_len=... ack_len=...`，并在类型 `0x31` 上收到
+   `PXA1` ack；好友持久化到 `popopx.pairs`（最多 8 个好友）。
+3. **使用加密好友通道。** 已配对手机发送 kind `1` `MESSAGE` 帧（
+   `kind || version || 发送方 X25519 公钥 || nonce || ciphertext || tag`），
+   节点打印 `PAIR_MSG ok friend_len=... plain_len=...` 并回发加密 `ACK`。
+   已配对手机发送携带 `PPV1` SMP/XFTP 配置块的 kind `2` `PROVISION` 帧，
+   节点写入保险库、刷新路由器路由（`ROUTE apply rc=0 ...
+   has_public_route=1`），并回发加密 `PROVISION_OK`。未配对发送方公钥的
+   配置下发会被拒绝。
+4. **测试双手机盲中继。** 让两台手机同时连接 GATT 服务并确认出现两行
+   `ble connected conn=... link=...`。任一手机写入的合法 Mesh 帧会先交给
+   本地路由器，再将 TTL 减一的副本转发到另一条活动链路；`BLE_RX link=...
+   relay_rc=...` 报告结果（`relay_rc=0` 已转发、`2` 重复、`1` TTL 丢弃、
+   `4` 无目标）。配对帧 `0x30`/`0x31` 本地处理，但仍会盲转发到其他链路。
+5. **测试 LoRa 回退。** 把外置 LoRa/Meshtastic 桥接到配置的 UART（默认
+   `UART_NUM_1`，115200 波特）或 SPI 引脚，并发送 `PLB1` 帧（MESSAGE
+   `0x01`、ACK `0x02`，总长最多 233 字节）。Wi-Fi 断网时路由器先尝试活动
+   BLE 链路再尝试 LoRa；收到的 LoRa `MESSAGE` 会本地分发、回发 LoRa ACK，
+   并在 BLE 可用时再发 0x33 `BRIDGED_ACK`，匹配的 LoRa ACK 把 outbox 记录
+   标为 `DELIVERED`。`LORA_RX len=... router_rc=...` 与最终状态行会报告
+   活动。宿主机测试位于 `tests/dual/`：`test_secure_vault`、
+   `test_pairing` 与 `test_ble_relay_lora`（双模测试共 9 个）。
+
 ## 故障排查
 
 - 完全没有 `[PECS-INTEROP]` 行：角色仍为 0，或镜像是在加入互通源码

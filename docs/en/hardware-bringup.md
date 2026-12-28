@@ -187,6 +187,73 @@ The UART interop rig and the BLE bridge can run at the same time on one
 board: the interop engine owns the router on link 0, the BLE bridge owns
 a high-level handle on link 1, and both use the same identity.
 
+## ESP32-S3 dual-mode firmware: vault, QR pairing and relay
+
+`examples/esp32_dual/` is a separate smoke firmware from the PECS thermostat
+examples above. It now includes the encrypted configuration vault, authorized
+QR friend pairing, multi-link BLE blind relay and LoRa offline fallback.
+Build with an out-of-tree local config only:
+
+```
+cp examples/esp32_dual/main/local_bringup_config.example.h /tmp/local_bringup_config.h
+POPOPX_LOCAL_CFG_H=/tmp/local_bringup_config.h \
+  idf.py -B build-dual set-target esp32s3
+POPOPX_LOCAL_CFG_H=/tmp/local_bringup_config.h \
+  idf.py -B build-dual build flash monitor
+```
+
+Never commit the filled copy. The template keeps every credential and key
+empty. `POPOPX_TEST_NODE_ID` is optional (empty derives a public node id from
+the Wi-Fi STA MAC), `POPOPX_TEST_PAIR_TTL_MS` defaults to `300000`, echo
+limiting is `POPOPX_TEST_ECHO_MAX` (default 8, `0` disables), and the
+external LoRa bridge stays disabled until `POPOPX_TEST_LORA_ENABLE` /
+`POPOPX_TEST_LORA_TRANSPORT` and its UART or SPI pins are set. Always pass
+`set-target esp32s3` (or delete a stale `sdkconfig`) so the target-dependent
+NVS encryption and HMAC options are actually selected.
+
+1. **Check vault and redaction.** Boot logs report `VAULT loaded
+   encrypted_partition=<0|1> has_smp=... has_xftp=... has_node_key=...` or
+   `VAULT empty`, plus lengths/flags only for `ROUTE apply`. No log line
+   prints a host, IP, port, queue id, key, or friend secret. A BLE GATT READ
+   returns `BLE_ATT_ERR_READ_NOT_PERMITTED`. With a pre-provisioned HMAC
+   eFuse key (ID 5) the `vault` partition runs as encrypted NVS; without it
+   the firmware logs the software-fallback warning and stores the
+   ChaCha20-Poly1305 record in plain NVS with a device-derived key. A tampered
+   record logs `VAULT load rejected` and is not used.
+2. **Pair by QR.** Once SNTP supplies wall-clock time, the console prints
+   `PAIR_QR node_id=... code=... ttl_ms=... uri="popopx://pair?v=1&p=..."`.
+   The QR expires after the TTL and is regenerated (throttled to one attempt
+   per 5 s). Scan it on the phone, verify the signed payload and 6-digit
+   one-time confirmation code, and send the signed `PXH1` hello over BLE
+   Mesh packet type `0x30` (the firmware reassembles fragments). Expect
+   `PAIR_HELLO ok friend_len=... ack_len=...` and a `PXA1` ack on type
+   `0x31`; the friend is persisted in `popopx.pairs` (up to 8 friends).
+3. **Use the encrypted friend channel.** Send a kind `1` `MESSAGE` frame
+   (`kind || version || sender X25519 pub || nonce || ciphertext || tag`)
+   from a paired phone; the node logs `PAIR_MSG ok friend_len=...
+   plain_len=...` and returns an encrypted `ACK`. Send a kind `2`
+   `PROVISION` frame carrying a `PPV1` SMP/XFTP configuration block from a
+   paired phone; the node applies it to the vault, refreshes the router
+   route (`ROUTE apply rc=0 ... has_public_route=1`), and returns encrypted
+   `PROVISION_OK`. Provisioning is refused for unpaired sender keys.
+4. **Test dual-phone blind relay.** Connect two phones to the GATT service
+   and confirm two `ble connected conn=... link=...` lines. A valid Mesh
+   frame written by one phone is delivered to the local router and forwarded
+   TTL-decremented to the other active link; `BLE_RX link=... relay_rc=...`
+   reports the result (`relay_rc=0` forwarded, `2` duplicate, `1` TTL drop,
+   `4` no target). Pairing frames `0x30`/`0x31` are handled locally and are
+   still forwarded blindly to other links.
+5. **Test LoRa fallback.** Wire an external LoRa/Meshtastic bridge to the
+   configured UART port (default `UART_NUM_1`, 115200 baud) or SPI pins and
+   send `PLB1` frames (MESSAGE `0x01`, ACK `0x02`, max 233 bytes total). With
+   Wi-Fi down the router tries the active BLE link, then LoRa; inbound LoRa
+   `MESSAGE` frames dispatch locally, emit a LoRa ACK and a 0x33
+   `BRIDGED_ACK` when BLE is available, and a matching LoRa ACK marks the
+   outbox record `DELIVERED`. `LORA_RX len=... router_rc=...` and the final
+   status line report activity. Host tests live in `tests/dual/`:
+   `test_secure_vault`, `test_pairing`, and `test_ble_relay_lora` (nine dual
+   tests in total).
+
 ## Troubleshooting
 
 - No `[PECS-INTEROP]` lines at all: the role is still 0, or the image was

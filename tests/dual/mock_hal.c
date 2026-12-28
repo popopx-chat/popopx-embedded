@@ -5,7 +5,37 @@
  */
 #include "mock_hal.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#include "popopx/pecs_pal.h"
+
+static uint64_t g_mock_pal_state = 0x9e3779b97f4a7c15ULL;
+
+static int mock_pal_random(void *ctx, uint8_t *buf, size_t len)
+{
+    size_t i;
+    (void)ctx;
+    for (i = 0; i < len; i++) {
+        g_mock_pal_state += 0x9e3779b97f4a7c15ULL;
+        {
+            uint64_t z = g_mock_pal_state;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+            z ^= z >> 31;
+            buf[i] = (uint8_t)(z >> 24);
+        }
+    }
+    return 0;
+}
+
+static const popopx_pal g_mock_pal = {
+    NULL, mock_pal_random, NULL, NULL, NULL, NULL};
+
+void mock_hal_install_pal(void)
+{
+    popopx_pal_set(&g_mock_pal);
+}
 
 static uint64_t mock_time_ms(void *ctx)
 {
@@ -215,37 +245,119 @@ static int mock_ble_send(void *ctx, const uint8_t *data, size_t len)
     return POPOPX_HAL_OK;
 }
 
+static int mock_lora_ready_fn(void *ctx)
+{
+    mock_hal *m = (mock_hal *)ctx;
+    return m ? m->lora_ready : 0;
+}
+
+static int mock_lora_send(void *ctx, const uint8_t *data, size_t len)
+{
+    mock_hal *m = (mock_hal *)ctx;
+    if (!m || (!data && len > 0))
+        return POPOPX_HAL_ERR_ARG;
+    m->lora_calls++;
+    if (m->lora_fail)
+        return POPOPX_HAL_ERR_IO;
+    if (len > MOCK_LORA_FRAME_MAX)
+        return POPOPX_HAL_ERR_BUFFER;
+    if (m->lora_frame_count < MOCK_MAX_LORA_FRAMES) {
+        mock_lora_frame *f = &m->lora_frames[m->lora_frame_count];
+        memcpy(f->data, data, len);
+        f->len = len;
+        m->lora_frame_count++;
+    }
+    m->lora_ok_count++;
+    return POPOPX_HAL_OK;
+}
+
+static uint8_t mock_is_legacy_key(const char *key)
+{
+    return strcmp(key, "popopx.outbox") == 0 ? 1u : 0u;
+}
+
+mock_storage_slot *mock_hal_find_storage_slot(mock_hal *m, const char *key)
+{
+    size_t i;
+    if (!m || !key)
+        return NULL;
+    for (i = 0; i < MOCK_MAX_STORAGE_SLOTS; i++) {
+        if (m->storage_slots[i].used &&
+            strcmp(m->storage_slots[i].key, key) == 0)
+            return &m->storage_slots[i];
+    }
+    return NULL;
+}
+
 static int mock_storage_read(void *ctx, const char *key, uint8_t *buf,
                              size_t cap, size_t *out_len)
 {
     mock_hal *m = (mock_hal *)ctx;
-    if (!m || !key || !buf || !out_len)
+    if (!m || !key || !*key || !buf || !out_len)
         return POPOPX_HAL_ERR_ARG;
     if (m->storage_fail_read)
         return POPOPX_HAL_ERR_IO;
-    if (!m->storage_present)
-        return POPOPX_HAL_ERR_NOT_FOUND;
-    if (cap < m->storage_len)
-        return POPOPX_HAL_ERR_BUFFER;
-    memcpy(buf, m->storage, m->storage_len);
-    *out_len = m->storage_len;
-    return POPOPX_HAL_OK;
+    if (mock_is_legacy_key(key)) {
+        if (!m->storage_present)
+            return POPOPX_HAL_ERR_NOT_FOUND;
+        if (cap < m->storage_len)
+            return POPOPX_HAL_ERR_BUFFER;
+        memcpy(buf, m->storage, m->storage_len);
+        *out_len = m->storage_len;
+        return POPOPX_HAL_OK;
+    }
+    {
+        mock_storage_slot *s = mock_hal_find_storage_slot(m, key);
+        if (!s || !s->present)
+            return POPOPX_HAL_ERR_NOT_FOUND;
+        if (cap < s->len)
+            return POPOPX_HAL_ERR_BUFFER;
+        if (s->len > 0u)
+            memcpy(buf, s->data, s->len);
+        *out_len = s->len;
+        return POPOPX_HAL_OK;
+    }
 }
 
 static int mock_storage_write(void *ctx, const char *key, const uint8_t *data,
                               size_t len)
 {
     mock_hal *m = (mock_hal *)ctx;
-    if (!m || !key || (len > 0 && !data))
+    mock_storage_slot *s;
+    size_t i;
+    if (!m || !key || !*key || (len > 0 && !data))
         return POPOPX_HAL_ERR_ARG;
     if (m->storage_fail_write)
         return POPOPX_HAL_ERR_IO;
-    if (len > sizeof(m->storage))
+    if (mock_is_legacy_key(key)) {
+        if (len > sizeof(m->storage))
+            return POPOPX_HAL_ERR_BUFFER;
+        if (len > 0)
+            memcpy(m->storage, data, len);
+        m->storage_len = len;
+        m->storage_present = 1;
+        m->storage_writes++;
+        return POPOPX_HAL_OK;
+    }
+    if (strlen(key) >= MOCK_STORAGE_SLOT_KEY_MAX || len > MOCK_STORAGE_SLOT_MAX)
+        return POPOPX_HAL_ERR_BUFFER;
+    s = mock_hal_find_storage_slot(m, key);
+    if (!s) {
+        for (i = 0; i < MOCK_MAX_STORAGE_SLOTS; i++) {
+            if (!m->storage_slots[i].used) {
+                s = &m->storage_slots[i];
+                s->used = 1u;
+                snprintf(s->key, sizeof(s->key), "%s", key);
+                break;
+            }
+        }
+    }
+    if (!s)
         return POPOPX_HAL_ERR_BUFFER;
     if (len > 0)
-        memcpy(m->storage, data, len);
-    m->storage_len = len;
-    m->storage_present = 1;
+        memcpy(s->data, data, len);
+    s->len = len;
+    s->present = 1u;
     m->storage_writes++;
     return POPOPX_HAL_OK;
 }
@@ -277,6 +389,8 @@ void mock_hal_init(mock_hal *m, popopx_hal *hal)
     m->ops.storage_read = mock_storage_read;
     m->ops.storage_write = mock_storage_write;
     m->ops.log = mock_log;
+    m->ops.lora_ready = mock_lora_ready_fn;
+    m->ops.lora_send = mock_lora_send;
     m->hal.ops = &m->ops;
     m->hal.ctx = m;
     if (hal)
@@ -297,6 +411,9 @@ void mock_hal_clear_transmissions(mock_hal *m)
     m->smp_public_native_calls = 0;
     m->smp_public_native_ok_count = 0;
     m->native_frame_count = 0;
+    m->lora_calls = 0;
+    m->lora_ok_count = 0;
+    m->lora_frame_count = 0;
 }
 
 void mock_hal_advance(mock_hal *m, uint64_t delta_ms)
@@ -311,4 +428,5 @@ void mock_hal_clear_storage(mock_hal *m)
     m->storage_len = 0;
     m->storage_present = 0;
     m->storage_writes = 0;
+    memset(m->storage_slots, 0, sizeof(m->storage_slots));
 }

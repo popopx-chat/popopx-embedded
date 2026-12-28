@@ -29,7 +29,13 @@ extern "C" {
 #define POPOPX_HAL_ESP32_NVS_NAMESPACE_MAX 16u
 #define POPOPX_HAL_ESP32_SMP_HOST_MAX 128u
 #define POPOPX_HAL_ESP32_MAX_BLE_FRAME 2048u
+#define POPOPX_HAL_ESP32_MAX_BLE_LINKS 4u
+#define POPOPX_HAL_ESP32_LORA_FRAME_MAX 233u
 #define POPOPX_HAL_ESP32_CA_PEM_MAX 16384u
+
+#define POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE 0u
+#define POPOPX_HAL_ESP32_LORA_TRANSPORT_UART 1u
+#define POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI 2u
 
 #define POPOPX_HAL_ESP32_DEFAULT_SMP_CONNECT_TIMEOUT_MS 1000u
 #define POPOPX_HAL_ESP32_DEFAULT_SMP_READ_TIMEOUT_MS 500u
@@ -60,12 +66,31 @@ typedef struct popopx_hal_esp32_config {
      * public bridge carrier. All-zero disables smp_send_public_native() with
      * POPOPX_HAL_ERR_UNSUPPORTED; legacy public bridge sends are unaffected. */
     uint8_t bridge_sender_private_key[POPOPX_HAL_ESP32_BRIDGE_KEY_LEN];
+    /* Optional external LoRa (Meshtastic) bridge node over UART or SPI.
+     * Disabled by default; when enabled, lora_ready/lora_send are wired to
+     * popopx_lora_bridge PLB1 frames and received frames are delivered through
+     * popopx_hal_esp32_set_lora_rx_cb(). */
+    uint8_t lora_enable;
+    uint8_t lora_transport; /* 0 none, 1 UART, 2 SPI */
+    uint8_t lora_uart_port; /* 0..2, default 1 */
+    int lora_uart_tx_gpio;
+    int lora_uart_rx_gpio;
+    uint32_t lora_uart_baud; /* 0 -> 115200 */
+    int lora_spi_mosi_gpio;
+    int lora_spi_miso_gpio;
+    int lora_spi_sclk_gpio;
+    int lora_spi_cs_gpio;
+    uint32_t lora_spi_clock_hz; /* 0 -> 1000000 */
 } popopx_hal_esp32_config;
 
 typedef struct popopx_hal_esp32 popopx_hal_esp32;
 
 typedef void (*popopx_hal_esp32_rx_cb)(void *ctx, const uint8_t *frame,
                                        size_t len);
+typedef void (*popopx_hal_esp32_rx_link_cb)(void *ctx, uint8_t link,
+                                            const uint8_t *frame, size_t len);
+typedef void (*popopx_hal_esp32_lora_rx_cb)(void *ctx, const uint8_t *frame,
+                                            size_t len);
 typedef void (*popopx_hal_esp32_smp_ack_cb)(void *ctx, uint16_t status,
                                             const char *shared_msg_id);
 
@@ -93,6 +118,22 @@ int popopx_hal_esp32_wifi_connect(popopx_hal_esp32 *handle, const char *ssid,
  * valid only for the duration of the callback. */
 void popopx_hal_esp32_set_rx_callback(popopx_hal_esp32 *handle,
                                       popopx_hal_esp32_rx_cb cb, void *ctx);
+/* Link-aware GATT RX callback; runs on the BLE RX worker task and takes
+ * precedence over the legacy callback. link is 0..3 (matching the active
+ * mask bit) and frame is valid only during the callback. */
+void popopx_hal_esp32_set_rx_link_callback(popopx_hal_esp32 *handle,
+                                           popopx_hal_esp32_rx_link_cb cb,
+                                           void *ctx);
+/* Registers the asynchronous LoRa RX callback; frame is one validated PLB1
+ * frame and is valid only during the callback. */
+void popopx_hal_esp32_set_lora_rx_cb(popopx_hal_esp32 *handle,
+                                     popopx_hal_esp32_lora_rx_cb cb,
+                                     void *ctx);
+/* Active BLE link bitmask (bit N corresponds to link N). */
+uint32_t popopx_hal_esp32_ble_link_mask(const popopx_hal_esp32 *handle);
+/* Send one opaque notification to a single active BLE link. */
+int popopx_hal_esp32_ble_send_link(popopx_hal_esp32 *handle, uint8_t link,
+                                   const uint8_t *data, size_t len);
 /* Registers the SMP ACK/downlink callback invoked by the background TLS
  * worker after a response frame's header and CRC32 have been validated.
  * Applications typically forward status == 0 ACKs to

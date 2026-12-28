@@ -9,6 +9,7 @@
 
 #include "internal.h"
 #include "popopx/pecs_crypto.h"
+#include "popopx/popopx_lora_bridge.h"
 
 static const uint8_t k_magic[4] = {'P', 'P', 'X', 'Q'};
 
@@ -94,6 +95,25 @@ void popopx_transport_router_config_default(popopx_transport_router_config *cfg)
     cfg->hop_ttl = 5u;
     cfg->mtu = 512u;
     cfg->fragment_payload_bytes = 0;
+    cfg->offline_fallback = 0u;
+}
+
+static int router_offline_ble_enabled(const popopx_transport_router *r)
+{
+    return r->cfg.offline_fallback == 0u ||
+           (r->cfg.offline_fallback & POPOPX_OFFLINE_FALLBACK_BLE) != 0u;
+}
+
+static int router_offline_lora_enabled(const popopx_transport_router *r)
+{
+    return (r->cfg.offline_fallback & POPOPX_OFFLINE_FALLBACK_LORA) != 0u;
+}
+
+static int router_lora_available(const popopx_transport_router *r)
+{
+    if (!r->hal.ops || !r->hal.ops->lora_send || !r->hal.ops->lora_ready)
+        return 0;
+    return r->hal.ops->lora_ready(r->hal.ctx) != 0;
 }
 
 static void normalize_config(const popopx_transport_router_config *in,
@@ -119,6 +139,8 @@ static void normalize_config(const popopx_transport_router_config *in,
         out->hop_ttl = 5u;
     if (out->hop_ttl > POPOPX_MESH_HOP_TTL_MAX)
         out->hop_ttl = POPOPX_MESH_HOP_TTL_MAX;
+    out->offline_fallback &=
+        (uint8_t)(POPOPX_OFFLINE_FALLBACK_BLE | POPOPX_OFFLINE_FALLBACK_LORA);
     if (!out->mtu)
         out->mtu = 512u;
     if (out->mtu < 44u)
@@ -303,7 +325,7 @@ static size_t serialize_outbox(const popopx_transport_router *r, uint8_t *out,
         if (fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
             payload_len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
             return 0;
-        rec_flags = (uint8_t)(rec->flags & 0x03u);
+        rec_flags = (uint8_t)(rec->flags & (0x03u | POPOPX_OUTBOX_FLAG_LORA_SENT));
         if (rec->has_public_route) {
             if (!is_public_bridge_mode(rec->smp_mode) ||
                 rec->relay_address_len == 0u ||
@@ -486,7 +508,7 @@ static int load_outbox(popopx_transport_router *r)
                       (size_t)r->io_scratch[pos + 1u];
         pos += 2u;
         if (rec->status > POPOPX_OUTBOX_DELIVERED ||
-            (flags & (uint8_t)~0x07u) != 0 ||
+            (flags & (uint8_t)~(0x07u | POPOPX_OUTBOX_FLAG_LORA_SENT)) != 0 ||
             fp_len > POPOPX_ROUTER_MAX_RECIPIENT_FP ||
             payload_len > POPOPX_ROUTER_MAX_PAYLOAD_BYTES)
             return POPOPX_ROUTER_ERR_FORMAT;
@@ -567,8 +589,14 @@ static int load_outbox(popopx_transport_router *r)
         bytes_to_hex(rec->id, 16, rec->id_hex);
         if (rec->status == POPOPX_OUTBOX_BLE_SENT)
             rec->flags |= POPOPX_OUTBOX_FLAG_BLE_SENT;
-        if (rec->status == POPOPX_OUTBOX_BRIDGED)
+        if (rec->status == POPOPX_OUTBOX_BRIDGED &&
+            (rec->flags & POPOPX_OUTBOX_FLAG_LORA_SENT) == 0u)
             rec->flags |= POPOPX_OUTBOX_FLAG_SMP_SENT;
+        if ((rec->flags & POPOPX_OUTBOX_FLAG_LORA_SENT) != 0u) {
+            rec->has_lora_sent = 1;
+            rec->has_lora_attempt = 1;
+            rec->lora_tx_count = 1u;
+        }
     }
     for (i = 0; i < (size_t)route_count; i++) {
         popopx_contact_route *route = &r->contact_routes[i];
@@ -975,6 +1003,44 @@ static int route_try_ble(popopx_transport_router *r, popopx_outbox_record *rec,
     return 1;
 }
 
+static int route_try_lora(popopx_transport_router *r,
+                          popopx_outbox_record *rec, uint64_t now_mono)
+{
+    size_t json_len = 0;
+    size_t frame_len = 0;
+    uint8_t old_status;
+    uint8_t old_flags;
+    int rc;
+
+    rec->has_lora_attempt = 1;
+    rec->last_lora_attempt_ms = now_mono;
+    if (!router_lora_available(r))
+        return 0;
+    rc = build_envelope(r, rec, r->env_scratch, sizeof(r->env_scratch),
+                        &json_len);
+    if (rc != POPOPX_ROUTER_OK)
+        return 0;
+    rc = popopx_lora_frame_encode(POPOPX_LORA_TYPE_MESSAGE, r->env_scratch,
+                                  json_len, r->frame_scratch,
+                                  sizeof(r->frame_scratch), &frame_len);
+    if (rc != POPOPX_LORA_OK)
+        return 0;
+    rc = popopx_hal_lora_send(&r->hal, r->frame_scratch, frame_len);
+    if (rc != POPOPX_HAL_OK)
+        return 0;
+    old_status = rec->status;
+    old_flags = rec->flags;
+    rec->flags |= POPOPX_OUTBOX_FLAG_LORA_SENT;
+    rec->has_lora_sent = 1;
+    rec->last_lora_ms = now_mono;
+    rec->lora_tx_count++;
+    rec->status = POPOPX_OUTBOX_BRIDGED;
+    if (old_status != rec->status || old_flags != rec->flags)
+        persist_outbox(r);
+    notify_status(r, rec, old_status);
+    return 1;
+}
+
 /* ---- Incoming ACK/message handling ------------------------------------- */
 
 static int ack_by_argument(popopx_transport_router *r, const char *arg, size_t arg_len)
@@ -1039,10 +1105,34 @@ static int send_ble_ack(popopx_transport_router *r, const uint8_t sender_id[8],
     return rc == POPOPX_HAL_OK;
 }
 
-static int handle_envelope(popopx_transport_router *r, const popopx_mesh_envelope *env,
-                           const uint8_t sender_id[8], int has_recipient,
-                           const uint8_t recipient_id[8],
-                           popopx_transport_router_source source, uint64_t now_mono)
+static int send_lora_ack(popopx_transport_router *r, const char *id,
+                         size_t id_len)
+{
+    char ack_id[POPOPX_LORA_MAX_ID + 1u];
+    uint8_t frame[POPOPX_LORA_MAX_FRAME];
+    size_t frame_len = 0;
+    int rc;
+
+    if (!id || id_len == 0u || id_len > POPOPX_LORA_MAX_ID)
+        return 0;
+    if (!router_lora_available(r))
+        return 0;
+    memcpy(ack_id, id, id_len);
+    ack_id[id_len] = '\0';
+    rc = popopx_lora_encode_ack(ack_id, frame, sizeof(frame), &frame_len);
+    if (rc != POPOPX_LORA_OK)
+        return 0;
+    rc = popopx_hal_lora_send(&r->hal, frame, frame_len);
+    return rc == POPOPX_HAL_OK;
+}
+
+static int handle_envelope_ex(popopx_transport_router *r,
+                              const popopx_mesh_envelope *env,
+                              const uint8_t sender_id[8], int has_recipient,
+                              const uint8_t recipient_id[8],
+                              popopx_transport_router_source source,
+                              uint64_t now_mono,
+                              const char *bridge_ack_id, size_t bridge_ack_len)
 {
     uint64_t now_wall = popopx_hal_wall_time_ms(&r->hal);
     uint8_t sender_copy[8];
@@ -1096,9 +1186,315 @@ static int handle_envelope(popopx_transport_router *r, const popopx_mesh_envelop
         msg.sent_at = env->sent_at;
         r->cb.on_message(r->cb_ctx, &msg);
     }
-    if (source == POPOPX_ROUTER_SOURCE_BLE)
-        (void)send_ble_ack(r, sender_copy, id_copy, id_copy_len, now_wall);
+    if (source == POPOPX_ROUTER_SOURCE_BLE) {
+        if (bridge_ack_id && bridge_ack_len > 0u)
+            (void)send_ble_ack(r, sender_copy, bridge_ack_id, bridge_ack_len,
+                               now_wall);
+        else
+            (void)send_ble_ack(r, sender_copy, id_copy, id_copy_len,
+                               now_wall);
+    } else if (source == POPOPX_ROUTER_SOURCE_LORA) {
+        const char *ack_id = id_copy;
+        size_t ack_len = id_copy_len;
+        if (bridge_ack_id && bridge_ack_len > 0u) {
+            ack_id = bridge_ack_id;
+            ack_len = bridge_ack_len;
+        }
+        (void)send_lora_ack(r, ack_id, ack_len);
+        if (router_ble_available(r))
+            (void)send_ble_ack(r, sender_copy, ack_id, ack_len, now_wall);
+    }
     return POPOPX_ROUTER_OK;
+}
+
+static int handle_envelope(popopx_transport_router *r,
+                           const popopx_mesh_envelope *env,
+                           const uint8_t sender_id[8], int has_recipient,
+                           const uint8_t recipient_id[8],
+                           popopx_transport_router_source source,
+                           uint64_t now_mono)
+{
+    return handle_envelope_ex(r, env, sender_id, has_recipient, recipient_id,
+                              source, now_mono, NULL, 0u);
+}
+
+/* ---- Phone-native MESH_BRIDGE (0x42) inbound --------------------------- */
+
+static int rjson_is_ws(uint8_t c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static void rjson_skip_ws(const uint8_t *j, size_t len, size_t *pos)
+{
+    while (*pos < len && rjson_is_ws(j[*pos]))
+        (*pos)++;
+}
+
+static int rjson_hex4(const uint8_t *j, size_t len, size_t pos,
+                      uint32_t *out)
+{
+    size_t i;
+    uint32_t v = 0;
+    if (pos + 4u > len)
+        return -1;
+    for (i = 0; i < 4u; i++) {
+        int h = ascii_hex_val(j[pos + i]);
+        if (h < 0)
+            return -1;
+        v = (v << 4) | (uint32_t)h;
+    }
+    *out = v;
+    return 0;
+}
+
+/* Parses and unescapes one JSON string starting at *pos (which must point at
+ * the opening quote). Output is capped at cap-1 bytes plus NUL. */
+static int rjson_string(const uint8_t *j, size_t len, size_t *pos,
+                        char *out, size_t cap, size_t *out_len)
+{
+    size_t p = *pos;
+    size_t o = 0;
+    if (p >= len || j[p] != '"')
+        return -1;
+    p++;
+    while (p < len) {
+        uint8_t c = j[p++];
+        if (c == '"') {
+            if (out) {
+                if (o >= cap)
+                    return -1;
+                out[o] = '\0';
+            }
+            if (out_len)
+                *out_len = o;
+            *pos = p;
+            return 0;
+        }
+        if (c < 0x20u)
+            return -1;
+        if (c == '\\') {
+            uint8_t e;
+            if (p >= len)
+                return -1;
+            e = j[p++];
+            switch (e) {
+            case '"': c = '"'; break;
+            case '\\': c = '\\'; break;
+            case '/': c = '/'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (rjson_hex4(j, len, p, &cp) != 0)
+                    return -1;
+                p += 4u;
+                /* Bridge fields are ASCII; reject non-ASCII/surrogates. */
+                if (cp == 0u || cp > 0x7Fu)
+                    return -1;
+                c = (uint8_t)cp;
+                break;
+            }
+            default:
+                return -1;
+            }
+        }
+        if (out) {
+            if (o + 1u >= cap)
+                return -1;
+            out[o] = (char)c;
+        }
+        o++;
+    }
+    return -1;
+}
+
+static int rjson_skip_value(const uint8_t *j, size_t len, size_t *pos,
+                            int depth)
+{
+    size_t p;
+    uint8_t c;
+    if (depth > 16)
+        return -1;
+    rjson_skip_ws(j, len, pos);
+    p = *pos;
+    if (p >= len)
+        return -1;
+    c = j[p];
+    if (c == '"') {
+        return rjson_string(j, len, pos, NULL, 0u, NULL);
+    }
+    if (c == '{' || c == '[') {
+        uint8_t close = c == '{' ? '}' : ']';
+        p++;
+        *pos = p;
+        rjson_skip_ws(j, len, pos);
+        if (*pos < len && j[*pos] == close) {
+            (*pos)++;
+            return 0;
+        }
+        for (;;) {
+            if (c == '{') {
+                rjson_skip_ws(j, len, pos);
+                if (rjson_string(j, len, pos, NULL, 0u, NULL) != 0)
+                    return -1;
+                rjson_skip_ws(j, len, pos);
+                if (*pos >= len || j[*pos] != ':')
+                    return -1;
+                (*pos)++;
+            }
+            if (rjson_skip_value(j, len, pos, depth + 1) != 0)
+                return -1;
+            rjson_skip_ws(j, len, pos);
+            if (*pos >= len)
+                return -1;
+            if (j[*pos] == ',') {
+                (*pos)++;
+                continue;
+            }
+            if (j[*pos] == close) {
+                (*pos)++;
+                return 0;
+            }
+            return -1;
+        }
+    }
+    /* number / true / false / null: scan until delimiter */
+    while (p < len && j[p] != ',' && j[p] != '}' && j[p] != ']' &&
+           !rjson_is_ws(j[p]))
+        p++;
+    if (p == *pos)
+        return -1;
+    *pos = p;
+    return 0;
+}
+
+/* Returns 1 when the top-level string field was found, 0 when absent, and a
+ * negative value when the JSON object is malformed or the value overflows. */
+static int rjson_top_string(const uint8_t *j, size_t len, const char *key,
+                            char *out, size_t cap, size_t *out_len)
+{
+    size_t pos = 0;
+    size_t key_len = strlen(key);
+
+    if (out && cap > 0u)
+        out[0] = '\0';
+    rjson_skip_ws(j, len, &pos);
+    if (pos >= len || j[pos] != '{')
+        return -1;
+    pos++;
+    rjson_skip_ws(j, len, &pos);
+    if (pos < len && j[pos] == '}')
+        return 0;
+    for (;;) {
+        char kbuf[48];
+        size_t klen = 0;
+        rjson_skip_ws(j, len, &pos);
+        if (rjson_string(j, len, &pos, kbuf, sizeof(kbuf), &klen) != 0)
+            return -1;
+        rjson_skip_ws(j, len, &pos);
+        if (pos >= len || j[pos] != ':')
+            return -1;
+        pos++;
+        rjson_skip_ws(j, len, &pos);
+        if (klen == key_len && memcmp(kbuf, key, key_len) == 0) {
+            if (rjson_string(j, len, &pos, out, cap, out_len) != 0)
+                return -1;
+            return 1;
+        }
+        if (rjson_skip_value(j, len, &pos, 1) != 0)
+            return -1;
+        rjson_skip_ws(j, len, &pos);
+        if (pos >= len)
+            return -1;
+        if (j[pos] == ',') {
+            pos++;
+            continue;
+        }
+        if (j[pos] == '}')
+            return 0;
+        return -1;
+    }
+}
+
+static int handle_mesh_bridge(popopx_transport_router *r,
+                              const popopx_mesh_packet *pkt,
+                              uint64_t now_mono)
+{
+    popopx_mesh_envelope *env = &r->env_work_in;
+    char raw_id[POPOPX_MESH_ENVELOPE_ID_MAX + 1u];
+    char norm_id[POPOPX_SMP_BRIDGE_NATIVE_MAX_MESSAGE_ID + 1u];
+    size_t raw_id_len = 0;
+    size_t norm_id_len = 0;
+    size_t b64_len = 0;
+    size_t cipher_len = 0;
+    size_t plain_len = 0;
+    uint64_t now_wall;
+    int rc;
+
+    if (router_key_is_zero(r->cfg.node_private_key))
+        return POPOPX_ROUTER_ERR_FORMAT;
+    if (rjson_top_string(pkt->payload, pkt->payload_length, "message_id",
+                         raw_id, sizeof(raw_id), &raw_id_len) != 1)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    if (raw_id_len == 0u || raw_id_len > POPOPX_MESH_ENVELOPE_ID_MAX)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    raw_id[raw_id_len] = '\0';
+    if (rjson_top_string(pkt->payload, pkt->payload_length, "ciphertext",
+                         (char *)r->env_scratch, sizeof(r->env_scratch),
+                         &b64_len) != 1)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    if (popopx_mesh_base64_decode((const char *)r->env_scratch, b64_len,
+                                  r->bridge_cipher, sizeof(r->bridge_cipher),
+                                  &cipher_len) != POPOPX_MESH_OK)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    if (popopx_smp_bridge_native_normalize_message_id(raw_id, norm_id,
+                                                       &norm_id_len) !=
+        POPOPX_SMP_BRIDGE_OK)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    rc = popopx_smp_bridge_native_open(r->cfg.node_private_key,
+                                       r->bridge_cipher, cipher_len, norm_id,
+                                       r->bridge_sender_pub, r->bridge_plain,
+                                       sizeof(r->bridge_plain) - 1u,
+                                       &plain_len);
+    if (rc != POPOPX_SMP_BRIDGE_OK) {
+        popopx_wipe(r->bridge_plain, sizeof(r->bridge_plain));
+        return POPOPX_ROUTER_ERR_FORMAT;
+    }
+    r->bridge_plain[plain_len] = '\0';
+    now_wall = popopx_hal_wall_time_ms(&r->hal);
+    if (now_wall == 0u)
+        now_wall = now_mono;
+    if (popopx_mesh_envelope_decode(r->bridge_plain, plain_len, env) ==
+        POPOPX_MESH_OK) {
+        rc = handle_envelope_ex(r, env, pkt->sender_id, pkt->has_recipient,
+                                pkt->recipient_id, POPOPX_ROUTER_SOURCE_BLE,
+                                now_mono, norm_id, norm_id_len);
+    } else {
+        if (plain_len > sizeof(env->body)) {
+            popopx_wipe(r->bridge_plain, sizeof(r->bridge_plain));
+            return POPOPX_ROUTER_ERR_FORMAT;
+        }
+        popopx_mesh_envelope_init(env);
+        memcpy(env->id, norm_id, norm_id_len);
+        env->id[norm_id_len] = '\0';
+        env->id_len = norm_id_len;
+        env->sent_at = now_wall;
+        env->kind = POPOPX_MESH_ENVELOPE_TEXT;
+        env->hop_ttl = (int32_t)r->cfg.hop_ttl;
+        if (plain_len > 0u)
+            memcpy(env->body, r->bridge_plain, plain_len);
+        env->body_len = plain_len;
+        rc = handle_envelope_ex(r, env, pkt->sender_id, pkt->has_recipient,
+                                pkt->recipient_id, POPOPX_ROUTER_SOURCE_BLE,
+                                now_mono, norm_id, norm_id_len);
+    }
+    popopx_wipe(r->bridge_plain, sizeof(r->bridge_plain));
+    popopx_wipe(r->bridge_cipher, sizeof(r->bridge_cipher));
+    return rc;
 }
 
 static int dispatch_packet(popopx_transport_router *r, const popopx_mesh_packet *pkt,
@@ -1116,6 +1512,8 @@ static int dispatch_packet(popopx_transport_router *r, const popopx_mesh_packet 
                                pkt->recipient_id,
                                POPOPX_ROUTER_SOURCE_BLE, now_mono);
     }
+    if (pkt->type == POPOPX_MESH_TYPE_MESH_BRIDGE)
+        return handle_mesh_bridge(r, pkt, now_mono);
     if (pkt->type == POPOPX_MESH_TYPE_DELIVERY_ACK ||
         pkt->type == POPOPX_MESH_TYPE_BRIDGED_ACK) {
         popopx_mesh_control_frame cf;
@@ -1216,10 +1614,18 @@ static int send_message_internal(popopx_transport_router *router,
     (void)persist_outbox(router);
     online = popopx_hal_smp_online(&router->hal);
     if (online && (rec->has_recipient || rec->has_public_route)) {
-        if (!route_try_smp(router, rec, now_mono))
-            (void)route_try_ble(router, rec, now_mono);
+        if (!route_try_smp(router, rec, now_mono)) {
+            if (!route_try_ble(router, rec, now_mono) &&
+                router_offline_lora_enabled(router))
+                (void)route_try_lora(router, rec, now_mono);
+        }
     } else {
-        (void)route_try_ble(router, rec, now_mono);
+        int sent = 0;
+        if (router_offline_ble_enabled(router))
+            sent = route_try_ble(router, rec, now_mono);
+        if (!sent && router_offline_lora_enabled(router))
+            sent = route_try_lora(router, rec, now_mono);
+        (void)sent;
     }
     return POPOPX_ROUTER_OK;
 }
@@ -1378,6 +1784,41 @@ int popopx_transport_router_on_smp_data(popopx_transport_router *router, const u
                            POPOPX_ROUTER_SOURCE_SMP, now_mono);
 }
 
+int popopx_transport_router_on_lora_frame(popopx_transport_router *router,
+                                          const uint8_t *frame, size_t len)
+{
+    uint8_t type = 0;
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0;
+    uint64_t now_mono;
+    uint8_t zero_id[8] = {0};
+    int rc;
+
+    if (!router || !frame || len == 0)
+        return POPOPX_ROUTER_ERR_ARG;
+    rc = popopx_lora_frame_decode(frame, len, &type, &payload, &payload_len);
+    if (rc != POPOPX_LORA_OK)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    now_mono = popopx_hal_time_ms(&router->hal);
+    if (type == POPOPX_LORA_TYPE_ACK) {
+        char id[POPOPX_LORA_MAX_ID + 1u];
+        size_t id_len = 0;
+        if (popopx_lora_decode_ack(payload, payload_len, id, &id_len) !=
+            POPOPX_LORA_OK)
+            return POPOPX_ROUTER_ERR_FORMAT;
+        if (ack_by_argument(router, id, id_len))
+            return POPOPX_ROUTER_OK;
+        return POPOPX_ROUTER_ERR_NOT_FOUND;
+    }
+    if (type != POPOPX_LORA_TYPE_MESSAGE)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    if (popopx_mesh_envelope_decode(payload, payload_len,
+                                    &router->env_work_in) != POPOPX_MESH_OK)
+        return POPOPX_ROUTER_ERR_FORMAT;
+    return handle_envelope(router, &router->env_work_in, zero_id, 0, zero_id,
+                           POPOPX_ROUTER_SOURCE_LORA, now_mono);
+}
+
 int popopx_transport_router_on_smp_ack(popopx_transport_router *router, const char *shared_msg_id)
 {
     size_t len;
@@ -1441,15 +1882,44 @@ void popopx_transport_router_tick(popopx_transport_router *router)
             if (!(rec->flags & POPOPX_OUTBOX_FLAG_BLE_SENT))
                 want_ble = 1;
         } else {
-            if (!(rec->flags & POPOPX_OUTBOX_FLAG_BLE_SENT))
+            int lora_preferred = router_offline_lora_enabled(router) &&
+                                 router_lora_available(router) &&
+                                 !(router_offline_ble_enabled(router) &&
+                                   router_ble_available(router));
+            if (lora_preferred) {
+                if (!(rec->flags & POPOPX_OUTBOX_FLAG_LORA_SENT) &&
+                    (!rec->has_lora_attempt ||
+                     now - rec->last_lora_attempt_ms >=
+                         router->cfg.ble_retry_interval_ms))
+                    (void)route_try_lora(router, rec, now);
+                continue;
+            }
+            if (router_offline_ble_enabled(router) &&
+                !(rec->flags & POPOPX_OUTBOX_FLAG_BLE_SENT) &&
+                !(rec->flags & POPOPX_OUTBOX_FLAG_LORA_SENT))
                 want_ble = 1;
         }
         ble_attempt_due = !rec->has_ble_attempt ||
                           now - rec->last_ble_attempt_ms >=
                               router->cfg.ble_retry_interval_ms;
         if (!(rec->flags & POPOPX_OUTBOX_FLAG_BLE_SENT)) {
-            if (want_ble && ble_attempt_due)
-                (void)route_try_ble(router, rec, now);
+            if (router_offline_lora_enabled(router) &&
+                (rec->flags & POPOPX_OUTBOX_FLAG_LORA_SENT) != 0u) {
+                if (router_offline_ble_enabled(router) &&
+                    router_ble_available(router) && ble_attempt_due &&
+                    !online)
+                    (void)route_try_ble(router, rec, now);
+                continue;
+            }
+            if (want_ble && ble_attempt_due) {
+                if (!route_try_ble(router, rec, now) &&
+                    router_offline_lora_enabled(router) &&
+                    !online && router_lora_available(router) &&
+                    (!rec->has_lora_attempt ||
+                     now - rec->last_lora_attempt_ms >=
+                         router->cfg.ble_retry_interval_ms))
+                    (void)route_try_lora(router, rec, now);
+            }
         } else {
             uint32_t max_tx = 1u + router->cfg.ble_max_retries;
             if (now - rec->last_ble_ms >=

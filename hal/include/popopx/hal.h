@@ -74,6 +74,12 @@ typedef struct popopx_hal_ops {
                                   const char *queue_id,
                                   const char *message_id,
                                   const uint8_t *data, size_t len);
+    /* Optional external LoRa (Meshtastic UART/SPI bridge) fallback transport.
+     * lora_ready returns 1 when the bridge node is attached and ready;
+     * lora_send writes one popopx_lora_bridge frame. Appended last so
+     * positional initializers keep working. */
+    int (*lora_ready)(void *ctx);
+    int (*lora_send)(void *ctx, const uint8_t *data, size_t len);
 } popopx_hal_ops;
 
 typedef struct popopx_hal {
@@ -181,6 +187,21 @@ static inline int popopx_hal_smp_send_public_native(
     return hal->ops->smp_send_public_native(
         hal->ctx, recipient_fp, relay_address, recipient_key, queue_id,
         message_id, data, len);
+}
+
+static inline int popopx_hal_lora_ready(const popopx_hal *hal)
+{
+    if (!hal || !hal->ops || !hal->ops->lora_ready)
+        return 0;
+    return hal->ops->lora_ready(hal->ctx) != 0;
+}
+
+static inline int popopx_hal_lora_send(const popopx_hal *hal,
+                                       const uint8_t *data, size_t len)
+{
+    if (!hal || !hal->ops || !hal->ops->lora_send)
+        return POPOPX_HAL_ERR_UNSUPPORTED;
+    return hal->ops->lora_send(hal->ctx, data, len);
 }
 
 #ifdef __cplusplus

@@ -5,6 +5,7 @@
  */
 #include "popopx/hal_esp32.h"
 
+#include "popopx/popopx_lora_bridge.h"
 #include "popopx/smp_frame.h"
 
 #include "sdkconfig.h"
@@ -24,6 +25,8 @@
 #include "esp_random.h"
 #include "esp_sntp.h"
 #include "esp_timer.h"
+#include "driver/spi_master.h"
+#include "driver/uart.h"
 #include "nvs.h"
 
 #include "freertos/FreeRTOS.h"
@@ -37,6 +40,7 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/net_sockets.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 
@@ -68,6 +72,8 @@ void ble_store_config_init(void);
 #define ESP32_BLE_RX_WORKER_POLL_MS 20u
 #define ESP32_SNTP_RETRY_MS 5000u
 #define ESP32_SNTP_SERVER "pool.ntp.org"
+#define ESP32_LORA_RX_TASK_STACK 6144u
+#define ESP32_LORA_STOP_TIMEOUT_MS 3000u
 
 static const char *TAG = "popopx-hal";
 
@@ -80,6 +86,7 @@ typedef struct esp32_smp_job {
 typedef struct esp32_ble_rx_slot {
     uint8_t data[POPOPX_HAL_ESP32_MAX_BLE_FRAME];
     size_t len;
+    uint8_t link;
 } esp32_ble_rx_slot;
 #endif
 
@@ -99,6 +106,8 @@ struct popopx_hal_esp32 {
     uint64_t sntp_last_start_ms;
     popopx_hal_esp32_rx_cb rx_cb;
     void *rx_ctx;
+    popopx_hal_esp32_rx_link_cb rx_link_cb;
+    void *rx_link_ctx;
     popopx_hal_esp32_smp_ack_cb smp_ack_cb;
     void *smp_ack_ctx;
     QueueHandle_t smp_queue;
@@ -107,8 +116,8 @@ struct popopx_hal_esp32 {
     volatile int smp_stopping;
 #if POPOPX_ESP32_NIMBLE
     uint16_t notify_val;
-    uint16_t conn_handle;
-    volatile int connected;
+    uint16_t conn_handle[POPOPX_HAL_ESP32_MAX_BLE_LINKS];
+    uint8_t link_mask;
     SemaphoreHandle_t ble_tx_lock;
     SemaphoreHandle_t ble_rx_done_sem;
     QueueHandle_t ble_rx_free_q;
@@ -118,6 +127,18 @@ struct popopx_hal_esp32 {
     volatile int ble_rx_stopping;
     volatile uint32_t ble_rx_drops;
 #endif
+    int lora_started;
+    uint8_t lora_transport;
+    spi_device_handle_t lora_spi_dev;
+    int lora_spi_bus_owned;
+    SemaphoreHandle_t lora_tx_lock;
+    SemaphoreHandle_t lora_done_sem;
+    TaskHandle_t lora_rx_task;
+    volatile int lora_stopping;
+    popopx_hal_esp32_lora_rx_cb lora_rx_cb;
+    void *lora_rx_ctx;
+    uint8_t lora_parse_buf[POPOPX_HAL_ESP32_LORA_FRAME_MAX];
+    size_t lora_parse_len;
 };
 
 static void esp32_lock(popopx_hal_esp32 *h)
@@ -155,14 +176,31 @@ static int gatt_access(uint16_t conn, uint16_t attr,
     popopx_hal_esp32 *h = g_ble_instance;
     uint16_t got;
     esp32_ble_rx_slot *slot = NULL;
+    uint8_t link = 0;
+    int link_found = 0;
+    unsigned i;
 
-    (void)conn;
     (void)attr;
     (void)arg;
     if (!h || !ctxt)
         return BLE_ATT_ERR_UNLIKELY;
+    /* External unauthorized BLE reads must never return configuration. */
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR)
+        return BLE_ATT_ERR_READ_NOT_PERMITTED;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
-        return 0;
+        return BLE_ATT_ERR_UNLIKELY;
+    esp32_lock(h);
+    for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++) {
+        if ((h->link_mask & (1u << i)) != 0u &&
+            h->conn_handle[i] == conn) {
+            link = (uint8_t)i;
+            link_found = 1;
+            break;
+        }
+    }
+    esp32_unlock(h);
+    if (!link_found)
+        return BLE_ATT_ERR_UNLIKELY;
     got = OS_MBUF_PKTLEN(ctxt->om);
     if (got == 0 || got > POPOPX_HAL_ESP32_MAX_BLE_FRAME)
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -178,6 +216,7 @@ static int gatt_access(uint16_t conn, uint16_t attr,
         return BLE_ATT_ERR_UNLIKELY;
     }
     slot->len = got;
+    slot->link = link;
     if (xQueueSend(h->ble_rx_ready_q, &slot, 0) != pdTRUE) {
         h->ble_rx_drops++;
         (void)xQueueSend(h->ble_rx_free_q, &slot, 0);
@@ -221,14 +260,32 @@ static void gatt_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
 
 static int gap_event(struct ble_gap_event *event, void *arg);
 
+static uint8_t active_link_count_locked(const popopx_hal_esp32 *h)
+{
+    uint8_t count = 0;
+    unsigned i;
+    for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++) {
+        if ((h->link_mask & (1u << i)) != 0u)
+            count++;
+    }
+    return count;
+}
+
 static void start_advertising(popopx_hal_esp32 *h)
 {
     struct ble_hs_adv_fields fields;
     struct ble_hs_adv_fields rsp;
     static const char *full_name = "POPOPX-RELAY";
     static const char *short_name = "POPOPX";
+    uint8_t active;
 
-    (void)h;
+    if (!h)
+        return;
+    esp32_lock(h);
+    active = active_link_count_locked(h);
+    esp32_unlock(h);
+    if (active >= POPOPX_HAL_ESP32_MAX_BLE_LINKS)
+        return;
     ble_svc_gap_device_name_set(full_name);
     memset(&fields, 0, sizeof(fields));
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -254,61 +311,87 @@ static void start_advertising(popopx_hal_esp32 *h)
 static int gap_event(struct ble_gap_event *event, void *arg)
 {
     popopx_hal_esp32 *h = (popopx_hal_esp32 *)arg;
-    int disconnected = 0;
+    unsigned i;
 
     if (!h || !event)
         return 0;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT: {
         int reject = 0;
+        uint8_t link = 0;
+        uint8_t active = 0;
         if (event->connect.status != 0) {
             start_advertising(h);
             return 0;
         }
         esp32_lock(h);
-        if (h->connected) {
-            reject = 1;
-        } else {
-            h->conn_handle = event->connect.conn_handle;
-            h->connected = 1;
+        for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++) {
+            if ((h->link_mask & (1u << i)) == 0u) {
+                link = (uint8_t)i;
+                h->conn_handle[i] = event->connect.conn_handle;
+                h->link_mask |= (uint8_t)(1u << i);
+                break;
+            }
         }
+        if (i >= POPOPX_HAL_ESP32_MAX_BLE_LINKS)
+            reject = 1;
+        active = active_link_count_locked(h);
         esp32_unlock(h);
         if (reject) {
-            ESP_LOGW(TAG, "ble reject second connection conn=%u",
+            ESP_LOGW(TAG, "ble reject connection (all %u links busy) conn=%u",
+                     (unsigned)POPOPX_HAL_ESP32_MAX_BLE_LINKS,
                      (unsigned)event->connect.conn_handle);
             (void)ble_gap_terminate(event->connect.conn_handle,
                                     BLE_ERR_CONN_LIMIT);
-        } else {
+            return 0;
+        }
+        {
             struct ble_gap_conn_desc desc;
             if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0)
                 ESP_LOGI(TAG,
-                         "ble connected conn=%u peer=%02x:%02x:%02x:%02x:%02x:%02x",
+                         "ble connected conn=%u link=%u peer=%02x:%02x:%02x:%02x:%02x:%02x",
                          (unsigned)event->connect.conn_handle,
+                         (unsigned)link,
                          desc.peer_ota_addr.val[5], desc.peer_ota_addr.val[4],
                          desc.peer_ota_addr.val[3], desc.peer_ota_addr.val[2],
                          desc.peer_ota_addr.val[1], desc.peer_ota_addr.val[0]);
             else
-                ESP_LOGI(TAG, "ble connected conn=%u",
-                         (unsigned)event->connect.conn_handle);
+                ESP_LOGI(TAG, "ble connected conn=%u link=%u",
+                         (unsigned)event->connect.conn_handle,
+                         (unsigned)link);
+        }
+        if (active < POPOPX_HAL_ESP32_MAX_BLE_LINKS)
+            start_advertising(h);
+        return 0;
+    }
+    case BLE_GAP_EVENT_DISCONNECT: {
+        int disconnected = 0;
+        uint8_t link = 0;
+        uint8_t active = 0;
+        esp32_lock(h);
+        for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++) {
+            if ((h->link_mask & (1u << i)) != 0u &&
+                h->conn_handle[i] ==
+                    event->disconnect.conn.conn_handle) {
+                h->link_mask &= (uint8_t)~(1u << i);
+                h->conn_handle[i] = 0;
+                link = (uint8_t)i;
+                disconnected = 1;
+                break;
+            }
+        }
+        active = active_link_count_locked(h);
+        esp32_unlock(h);
+        if (disconnected) {
+            ESP_LOGW(TAG, "ble disconnected conn=%u link=%u reason=%u",
+                     (unsigned)event->disconnect.conn.conn_handle,
+                     (unsigned)link,
+                     (unsigned)event->disconnect.reason);
+            if (active < POPOPX_HAL_ESP32_MAX_BLE_LINKS)
+                start_advertising(h);
         }
         return 0;
     }
-    case BLE_GAP_EVENT_DISCONNECT:
-        esp32_lock(h);
-        if (h->connected &&
-            event->disconnect.conn.conn_handle == h->conn_handle) {
-            h->connected = 0;
-            h->conn_handle = 0;
-            disconnected = 1;
-        }
-        esp32_unlock(h);
-        if (disconnected) {
-            ESP_LOGW(TAG, "ble disconnected conn=%u reason=%u",
-                     (unsigned)event->disconnect.conn.conn_handle,
-                     (unsigned)event->disconnect.reason);
-            start_advertising(h);
-        }
-        return 0;
     case BLE_GAP_EVENT_ADV_COMPLETE:
         start_advertising(h);
         return 0;
@@ -357,14 +440,23 @@ static void esp32_ble_rx_worker_task(void *arg)
             slot) {
             popopx_hal_esp32_rx_cb cb;
             void *ctx;
+            popopx_hal_esp32_rx_link_cb link_cb;
+            void *link_ctx;
+            uint8_t link = slot->link;
             size_t len = slot->len;
 
             esp32_lock(h);
             cb = h->rx_cb;
             ctx = h->rx_ctx;
+            link_cb = h->rx_link_cb;
+            link_ctx = h->rx_link_ctx;
             esp32_unlock(h);
-            if (cb && !h->ble_rx_stopping)
-                cb(ctx, slot->data, len);
+            if (!h->ble_rx_stopping) {
+                if (link_cb)
+                    link_cb(link_ctx, link, slot->data, len);
+                else if (cb)
+                    cb(ctx, slot->data, len);
+            }
             if (h->ble_rx_free_q)
                 (void)xQueueSend(h->ble_rx_free_q, &slot, 0);
         }
@@ -467,6 +559,8 @@ static void esp32_ble_rx_deinit(popopx_hal_esp32 *h)
 #endif /* POPOPX_ESP32_NIMBLE */
 
 static void esp32_smp_worker_task(void *arg);
+static int esp32_lora_start(popopx_hal_esp32 *h);
+static void esp32_lora_stop(popopx_hal_esp32 *h);
 
 static int esp32_bounded_strlen(const char *s, size_t max_len,
                                 size_t *out_len)
@@ -495,6 +589,16 @@ void popopx_hal_esp32_config_default(popopx_hal_esp32_config *cfg)
     cfg->smp_read_timeout_ms = POPOPX_HAL_ESP32_DEFAULT_SMP_READ_TIMEOUT_MS;
     cfg->smp_write_timeout_ms =
         POPOPX_HAL_ESP32_DEFAULT_SMP_WRITE_TIMEOUT_MS;
+    cfg->lora_transport = POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE;
+    cfg->lora_uart_port = 1;
+    cfg->lora_uart_tx_gpio = -1;
+    cfg->lora_uart_rx_gpio = -1;
+    cfg->lora_uart_baud = 115200;
+    cfg->lora_spi_mosi_gpio = -1;
+    cfg->lora_spi_miso_gpio = -1;
+    cfg->lora_spi_sclk_gpio = -1;
+    cfg->lora_spi_cs_gpio = -1;
+    cfg->lora_spi_clock_hz = 1000000;
 }
 
 popopx_hal_esp32 *popopx_hal_esp32_new(const popopx_hal_esp32_config *cfg)
@@ -524,6 +628,16 @@ popopx_hal_esp32 *popopx_hal_esp32_new(const popopx_hal_esp32_config *cfg)
         if (!h->cfg.smp_write_timeout_ms)
             h->cfg.smp_write_timeout_ms =
                 POPOPX_HAL_ESP32_DEFAULT_SMP_WRITE_TIMEOUT_MS;
+        if (!h->cfg.lora_uart_baud)
+            h->cfg.lora_uart_baud = 115200;
+        if (!h->cfg.lora_spi_clock_hz)
+            h->cfg.lora_spi_clock_hz = 1000000;
+        if (h->cfg.lora_uart_port > 2u)
+            h->cfg.lora_uart_port = 1;
+        if (h->cfg.lora_transport >
+            POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI)
+            h->cfg.lora_transport =
+                POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE;
     }
     h->cfg.smp_ca_pem = NULL;
     if (in_ca && in_ca[0] != '\0') {
@@ -615,6 +729,7 @@ void popopx_hal_esp32_delete(popopx_hal_esp32 *handle)
 #if POPOPX_ESP32_NIMBLE
     esp32_ble_rx_deinit(handle);
 #endif
+    esp32_lora_stop(handle);
     if (handle->sntp_inited) {
         esp_netif_sntp_deinit();
         handle->sntp_inited = 0;
@@ -634,6 +749,47 @@ void popopx_hal_esp32_set_rx_callback(popopx_hal_esp32 *handle,
     handle->rx_cb = cb;
     handle->rx_ctx = ctx;
     esp32_unlock(handle);
+}
+
+void popopx_hal_esp32_set_rx_link_callback(popopx_hal_esp32 *handle,
+                                           popopx_hal_esp32_rx_link_cb cb,
+                                           void *ctx)
+{
+    if (!handle)
+        return;
+    esp32_lock(handle);
+    handle->rx_link_cb = cb;
+    handle->rx_link_ctx = ctx;
+    esp32_unlock(handle);
+}
+
+void popopx_hal_esp32_set_lora_rx_cb(popopx_hal_esp32 *handle,
+                                     popopx_hal_esp32_lora_rx_cb cb,
+                                     void *ctx)
+{
+    if (!handle)
+        return;
+    esp32_lock(handle);
+    handle->lora_rx_cb = cb;
+    handle->lora_rx_ctx = ctx;
+    esp32_unlock(handle);
+}
+
+uint32_t popopx_hal_esp32_ble_link_mask(const popopx_hal_esp32 *handle)
+{
+#if POPOPX_ESP32_NIMBLE
+    popopx_hal_esp32 *h = (popopx_hal_esp32 *)handle;
+    uint32_t mask;
+    if (!h)
+        return 0u;
+    esp32_lock(h);
+    mask = (uint32_t)h->link_mask;
+    esp32_unlock(h);
+    return mask;
+#else
+    (void)handle;
+    return 0u;
+#endif
 }
 
 void popopx_hal_esp32_set_smp_ack_cb(popopx_hal_esp32 *handle,
@@ -695,10 +851,19 @@ int popopx_hal_esp32_start_ble(popopx_hal_esp32 *handle)
 
 int popopx_hal_esp32_start(popopx_hal_esp32 *handle)
 {
+    int rc;
     if (!handle)
         return POPOPX_HAL_ERR_ARG;
-    if (handle->cfg.enable_ble)
-        return popopx_hal_esp32_start_ble(handle);
+    if (handle->cfg.enable_ble) {
+        rc = popopx_hal_esp32_start_ble(handle);
+        if (rc != POPOPX_HAL_OK)
+            return rc;
+    }
+    if (handle->cfg.lora_enable) {
+        rc = esp32_lora_start(handle);
+        if (rc != POPOPX_HAL_OK)
+            return rc;
+    }
     return POPOPX_HAL_OK;
 }
 
@@ -1176,8 +1341,7 @@ static void esp32_smp_tls_exchange(popopx_hal_esp32 *h, const char *host,
                (uint64_t)write_ms;
     connect_deadline = start + (uint64_t)connect_ms;
     if (esp32_tcp_connect(host, port, connect_deadline, &fd) != 0) {
-        ESP_LOGW(TAG, "smp tcp connect failed: host=%s port=%u", host,
-                 (unsigned)port);
+        ESP_LOGW(TAG, "smp tcp connect failed");
         return;
     }
     t = (esp32_smp_tls *)calloc(1, sizeof(*t));
@@ -1285,6 +1449,7 @@ cleanup:
     if (t->fd >= 0)
         close(t->fd);
     esp32_smp_tls_destroy(t);
+    mbedtls_platform_zeroize(ack_buf, sizeof(ack_buf));
 }
 
 static void esp32_smp_process_frame(popopx_hal_esp32 *h, const uint8_t *frame,
@@ -1298,29 +1463,30 @@ static void esp32_smp_process_frame(popopx_hal_esp32 *h, const uint8_t *frame,
     uint32_t stored_crc;
     int ret;
 
+    memset(host, 0, sizeof(host));
     if (!h || !frame)
         return;
     ret = popopx_smp_header_decode(frame, len, &hdr);
     if (ret != POPOPX_SMP_OK) {
         ESP_LOGW(TAG, "smp frame header invalid: %d", ret);
-        return;
+        goto cleanup;
     }
     expected_len = popopx_smp_header_frame_len(&hdr);
     if (expected_len != len) {
         ESP_LOGW(TAG, "smp frame length mismatch: %u != %u",
                  (unsigned)expected_len, (unsigned)len);
-        return;
+        goto cleanup;
     }
     stored_crc = esp32_read_be32(frame + len - POPOPX_SMP_CRC_LEN);
     if (stored_crc != popopx_smp_crc32(frame, len - POPOPX_SMP_CRC_LEN)) {
         ESP_LOGW(TAG, "smp frame crc mismatch");
-        return;
+        goto cleanup;
     }
     default_port = h->cfg.smp_port ? h->cfg.smp_port : ESP32_SMP_DEFAULT_PORT;
     if (hdr.msg_type == POPOPX_SMP_MSG_TYPE_SEND_ENVELOPE) {
         if (h->cfg.smp_host[0] == '\0') {
             ESP_LOGW(TAG, "smp gateway host not configured");
-            return;
+            goto cleanup;
         }
         snprintf(host, sizeof(host), "%s", h->cfg.smp_host);
         port = default_port;
@@ -1329,27 +1495,32 @@ static void esp32_smp_process_frame(popopx_hal_esp32 *h, const uint8_t *frame,
             (popopx_smp_public_bridge_frame *)calloc(1, sizeof(*pub));
         if (!pub) {
             ESP_LOGW(TAG, "smp public frame allocation failed");
-            return;
+            goto cleanup;
         }
         ret = popopx_smp_decode_public_bridge_frame(frame, len, pub);
         if (ret != POPOPX_SMP_OK) {
             ESP_LOGW(TAG, "smp public frame decode failed: %d", ret);
+            mbedtls_platform_zeroize(pub, sizeof(*pub));
             free(pub);
-            return;
+            goto cleanup;
         }
         ret = esp32_parse_relay_address(pub->relay_address, default_port,
                                         host, sizeof(host), &port);
+        mbedtls_platform_zeroize(pub, sizeof(*pub));
         free(pub);
         if (ret != 0) {
             ESP_LOGW(TAG, "smp public relay address invalid");
-            return;
+            goto cleanup;
         }
     } else {
         ESP_LOGW(TAG, "smp unsupported msg_type=0x%02x",
                  (unsigned)hdr.msg_type);
-        return;
+        goto cleanup;
     }
     esp32_smp_tls_exchange(h, host, port, frame, len);
+
+cleanup:
+    mbedtls_platform_zeroize(host, sizeof(host));
 }
 
 static void esp32_smp_worker_task(void *arg)
@@ -1452,6 +1623,7 @@ static int esp32_smp_send_public(void *ctx, const char *recipient_fp,
     int rc;
 
     (void)recipient_fp;
+    memset(&target, 0, sizeof(target));
     if (!h)
         return POPOPX_HAL_ERR_ARG;
     if (!h->cfg.smp_allow_insecure && !h->ca_pem_copy)
@@ -1465,21 +1637,27 @@ static int esp32_smp_send_public(void *ctx, const char *recipient_fp,
         uint16_t port_check;
         uint16_t default_port = h->cfg.smp_port ? h->cfg.smp_port
                                                 : ESP32_SMP_DEFAULT_PORT;
-        if (esp32_parse_relay_address(relay_address, default_port, host_check,
-                                      sizeof(host_check),
-                                      &port_check) != 0)
+        int parse_rc = esp32_parse_relay_address(
+            relay_address, default_port, host_check, sizeof(host_check),
+            &port_check);
+        mbedtls_platform_zeroize(host_check, sizeof(host_check));
+        if (parse_rc != 0)
             return POPOPX_HAL_ERR_ARG;
     }
     target.relay_address = relay_address;
     memcpy(target.recipient_key, recipient_key, sizeof(target.recipient_key));
     target.queue_id = queue_id;
     frame = (uint8_t *)malloc(ESP32_SMP_FRAME_MAX);
-    if (!frame)
+    if (!frame) {
+        mbedtls_platform_zeroize(&target, sizeof(target));
         return POPOPX_HAL_ERR_IO;
+    }
     rc = popopx_smp_encode_public_bridge_frame(&target, data, len, frame,
                                                ESP32_SMP_FRAME_MAX,
                                                &frame_len);
+    mbedtls_platform_zeroize(&target, sizeof(target));
     if (rc != POPOPX_SMP_OK) {
+        mbedtls_platform_zeroize(frame, ESP32_SMP_FRAME_MAX);
         free(frame);
         return esp32_smp_rc_to_hal(rc);
     }
@@ -1500,6 +1678,7 @@ static int esp32_smp_send_public_native(void *ctx, const char *recipient_fp,
     int rc;
 
     (void)recipient_fp;
+    memset(&target, 0, sizeof(target));
     if (!h)
         return POPOPX_HAL_ERR_ARG;
     if (!h->cfg.smp_allow_insecure && !h->ca_pem_copy)
@@ -1525,12 +1704,13 @@ static int esp32_smp_send_public_native(void *ctx, const char *recipient_fp,
         uint16_t port_check;
         uint16_t default_port = h->cfg.smp_port ? h->cfg.smp_port
                                                 : ESP32_SMP_DEFAULT_PORT;
-        if (esp32_parse_relay_address(relay_address, default_port, host_check,
-                                      sizeof(host_check),
-                                      &port_check) != 0)
+        int parse_rc = esp32_parse_relay_address(
+            relay_address, default_port, host_check, sizeof(host_check),
+            &port_check);
+        mbedtls_platform_zeroize(host_check, sizeof(host_check));
+        if (parse_rc != 0)
             return POPOPX_HAL_ERR_ARG;
     }
-    memset(&target, 0, sizeof(target));
     target.relay_address = relay_address;
     memcpy(target.recipient_key, recipient_key, sizeof(target.recipient_key));
     target.queue_id = queue_id;
@@ -1538,12 +1718,16 @@ static int esp32_smp_send_public_native(void *ctx, const char *recipient_fp,
     target.sender_private_key = h->cfg.bridge_sender_private_key;
     target.message_id = message_id;
     frame = (uint8_t *)malloc(ESP32_SMP_FRAME_MAX);
-    if (!frame)
+    if (!frame) {
+        mbedtls_platform_zeroize(&target, sizeof(target));
         return POPOPX_HAL_ERR_IO;
+    }
     rc = popopx_smp_encode_public_bridge_frame(&target, data, len, frame,
                                                ESP32_SMP_FRAME_MAX,
                                                &frame_len);
+    mbedtls_platform_zeroize(&target, sizeof(target));
     if (rc != POPOPX_SMP_OK) {
+        mbedtls_platform_zeroize(frame, ESP32_SMP_FRAME_MAX);
         free(frame);
         return esp32_smp_rc_to_hal(rc);
     }
@@ -1558,7 +1742,7 @@ static int esp32_ble_ready(void *ctx)
     if (!h)
         return 0;
     esp32_lock(h);
-    ready = h->connected && h->notify_val != 0;
+    ready = h->link_mask != 0u && h->notify_val != 0u;
     esp32_unlock(h);
     return ready;
 #else
@@ -1567,52 +1751,448 @@ static int esp32_ble_ready(void *ctx)
 #endif
 }
 
+#if POPOPX_ESP32_NIMBLE
+static int esp32_ble_notify_one(uint16_t conn_handle, uint16_t notify_val,
+                                const uint8_t *data, size_t len)
+{
+    struct os_mbuf *om;
+    uint16_t mtu;
+    int rc;
+
+    mtu = ble_att_mtu(conn_handle);
+    if (mtu <= 3u || len > (size_t)(mtu - 3u))
+        return POPOPX_HAL_ERR_BUFFER;
+    if (len > 0xFFFFu)
+        return POPOPX_HAL_ERR_BUFFER;
+    om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
+    if (!om)
+        return POPOPX_HAL_ERR_IO;
+    rc = ble_gatts_notify_custom(conn_handle, notify_val, om);
+    if (rc != 0)
+        return POPOPX_HAL_ERR_IO;
+    return POPOPX_HAL_OK;
+}
+#endif
+
 static int esp32_ble_send(void *ctx, const uint8_t *data, size_t len)
 {
 #if POPOPX_ESP32_NIMBLE
     popopx_hal_esp32 *h = (popopx_hal_esp32 *)ctx;
-    struct os_mbuf *om;
-    uint16_t conn_handle = 0;
-    uint16_t notify_val = 0;
-    uint16_t mtu;
-    int active = 0;
-    int rc;
+    uint16_t handles[POPOPX_HAL_ESP32_MAX_BLE_LINKS];
+    uint8_t mask;
+    uint16_t notify_val;
+    unsigned i;
+    int sent = 0;
+    int last_err = POPOPX_HAL_ERR_IO;
 
     if (!h || !data || len == 0)
         return POPOPX_HAL_ERR_UNSUPPORTED;
     esp32_lock(h);
-    if (h->connected && h->notify_val != 0) {
-        conn_handle = h->conn_handle;
-        notify_val = h->notify_val;
-        active = 1;
-    }
+    mask = h->link_mask;
+    notify_val = h->notify_val;
+    for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++)
+        handles[i] = h->conn_handle[i];
     esp32_unlock(h);
-    if (!active)
+    if (mask == 0u || notify_val == 0u)
         return POPOPX_HAL_ERR_UNSUPPORTED;
     if (!h->ble_tx_lock)
         return POPOPX_HAL_ERR_IO;
-    mtu = ble_att_mtu(conn_handle);
-    if (mtu <= 3 || len > (size_t)(mtu - 3))
-        return POPOPX_HAL_ERR_BUFFER;
-    if (len > 0xFFFFu)
-        return POPOPX_HAL_ERR_BUFFER;
     (void)xSemaphoreTake(h->ble_tx_lock, portMAX_DELAY);
-    om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
-    if (!om) {
-        (void)xSemaphoreGive(h->ble_tx_lock);
-        return POPOPX_HAL_ERR_IO;
+    for (i = 0; i < POPOPX_HAL_ESP32_MAX_BLE_LINKS; i++) {
+        int rc;
+        if ((mask & (uint8_t)(1u << i)) == 0u)
+            continue;
+        rc = esp32_ble_notify_one(handles[i], notify_val, data, len);
+        if (rc == POPOPX_HAL_OK)
+            sent++;
+        else
+            last_err = rc;
     }
-    rc = ble_gatts_notify_custom(conn_handle, notify_val, om);
     (void)xSemaphoreGive(h->ble_tx_lock);
-    if (rc != 0)
-        return POPOPX_HAL_ERR_IO;
-    return POPOPX_HAL_OK;
+    if (sent > 0)
+        return POPOPX_HAL_OK;
+    return last_err;
 #else
     (void)ctx;
     (void)data;
     (void)len;
     return POPOPX_HAL_ERR_UNSUPPORTED;
 #endif
+}
+
+int popopx_hal_esp32_ble_send_link(popopx_hal_esp32 *h, uint8_t link,
+                                   const uint8_t *data, size_t len)
+{
+#if POPOPX_ESP32_NIMBLE
+    uint16_t conn_handle = 0;
+    uint16_t notify_val = 0;
+    int active = 0;
+    int rc;
+
+    if (!h || !data || len == 0)
+        return POPOPX_HAL_ERR_ARG;
+    if (link >= POPOPX_HAL_ESP32_MAX_BLE_LINKS)
+        return POPOPX_HAL_ERR_NOT_FOUND;
+    esp32_lock(h);
+    if ((h->link_mask & (uint8_t)(1u << link)) != 0u &&
+        h->notify_val != 0u) {
+        conn_handle = h->conn_handle[link];
+        notify_val = h->notify_val;
+        active = 1;
+    }
+    esp32_unlock(h);
+    if (!active)
+        return POPOPX_HAL_ERR_NOT_FOUND;
+    if (!h->ble_tx_lock)
+        return POPOPX_HAL_ERR_IO;
+    (void)xSemaphoreTake(h->ble_tx_lock, portMAX_DELAY);
+    rc = esp32_ble_notify_one(conn_handle, notify_val, data, len);
+    (void)xSemaphoreGive(h->ble_tx_lock);
+    return rc;
+#else
+    (void)h;
+    (void)link;
+    (void)data;
+    (void)len;
+    return POPOPX_HAL_ERR_UNSUPPORTED;
+#endif
+}
+
+static void esp32_lora_process_buffer(popopx_hal_esp32 *h)
+{
+    size_t drop = 0;
+
+    while (h->lora_parse_len - drop >= 4u) {
+        uint8_t *p = h->lora_parse_buf + drop;
+        size_t avail = h->lora_parse_len - drop;
+
+        if (memcmp(p, "PLB1", 4u) != 0) {
+            size_t k = 1;
+            while (k + 4u <= avail &&
+                   memcmp(p + k, "PLB1", 4u) != 0)
+                k++;
+            if (k + 4u <= avail)
+                drop += k;
+            else
+                drop += (avail > 3u) ? (avail - 3u) : 0u;
+            continue;
+        }
+        if (avail < POPOPX_LORA_HEADER_LEN)
+            break;
+        {
+            uint16_t plen =
+                (uint16_t)(((uint16_t)p[5] << 8) | (uint16_t)p[6]);
+            size_t total;
+            uint8_t type = 0;
+            const uint8_t *payload = NULL;
+            size_t payload_len = 0;
+
+            if (plen > POPOPX_LORA_MAX_PAYLOAD) {
+                drop += 1u;
+                continue;
+            }
+            total = POPOPX_LORA_OVERHEAD + (size_t)plen;
+            if (avail < total)
+                break;
+            if (popopx_lora_frame_decode(p, total, &type, &payload,
+                                         &payload_len) == POPOPX_LORA_OK) {
+                popopx_hal_esp32_lora_rx_cb cb;
+                void *ctx;
+
+                (void)type;
+                (void)payload;
+                (void)payload_len;
+                esp32_lock(h);
+                cb = h->lora_rx_cb;
+                ctx = h->lora_rx_ctx;
+                esp32_unlock(h);
+                if (cb && !h->lora_stopping)
+                    cb(ctx, p, total);
+                drop += total;
+            } else {
+                drop += 1u;
+            }
+        }
+    }
+    if (drop > 0u && drop <= h->lora_parse_len) {
+        size_t remain = h->lora_parse_len - drop;
+        if (remain > 0u)
+            memmove(h->lora_parse_buf, h->lora_parse_buf + drop, remain);
+        h->lora_parse_len = remain;
+    }
+}
+
+static void esp32_lora_parse_bytes(popopx_hal_esp32 *h, const uint8_t *data,
+                                   size_t len)
+{
+    size_t off = 0;
+
+    while (off < len) {
+        size_t room;
+        size_t take;
+
+        if (h->lora_parse_len == sizeof(h->lora_parse_buf)) {
+            memmove(h->lora_parse_buf, h->lora_parse_buf + 1u,
+                    h->lora_parse_len - 1u);
+            h->lora_parse_len--;
+        }
+        room = sizeof(h->lora_parse_buf) - h->lora_parse_len;
+        take = len - off;
+        if (take > room)
+            take = room;
+        memcpy(h->lora_parse_buf + h->lora_parse_len, data + off, take);
+        h->lora_parse_len += take;
+        off += take;
+        esp32_lora_process_buffer(h);
+    }
+}
+
+static void esp32_lora_rx_task(void *arg)
+{
+    popopx_hal_esp32 *h = (popopx_hal_esp32 *)arg;
+
+    for (;;) {
+        if (h->lora_stopping)
+            break;
+        if (h->lora_transport == POPOPX_HAL_ESP32_LORA_TRANSPORT_UART) {
+            uint8_t buf[64];
+            int n = uart_read_bytes((uart_port_t)h->cfg.lora_uart_port, buf,
+                                    sizeof(buf), pdMS_TO_TICKS(20));
+            if (n > 0)
+                esp32_lora_parse_bytes(h, buf, (size_t)n);
+        } else if (h->lora_transport ==
+                       POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI &&
+                   h->lora_spi_dev) {
+            uint8_t dummy[32];
+            uint8_t rx[32];
+            spi_transaction_t t;
+
+            memset(dummy, 0, sizeof(dummy));
+            memset(rx, 0, sizeof(rx));
+            memset(&t, 0, sizeof(t));
+            t.length = sizeof(dummy) * 8u;
+            t.rxlength = sizeof(rx) * 8u;
+            t.tx_buffer = dummy;
+            t.rx_buffer = rx;
+            if (spi_device_polling_transmit(h->lora_spi_dev, &t) == ESP_OK)
+                esp32_lora_parse_bytes(h, rx, sizeof(rx));
+            vTaskDelay(pdMS_TO_TICKS(5));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+    if (h->lora_done_sem)
+        (void)xSemaphoreGive(h->lora_done_sem);
+    vTaskDelete(NULL);
+}
+
+static void esp32_lora_release_hw(popopx_hal_esp32 *h)
+{
+    if (h->lora_transport == POPOPX_HAL_ESP32_LORA_TRANSPORT_UART) {
+        (void)uart_driver_delete((uart_port_t)h->cfg.lora_uart_port);
+    } else if (h->lora_transport ==
+               POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI) {
+        if (h->lora_spi_dev) {
+            (void)spi_bus_remove_device(h->lora_spi_dev);
+            h->lora_spi_dev = NULL;
+        }
+        if (h->lora_spi_bus_owned) {
+            (void)spi_bus_free(SPI2_HOST);
+            h->lora_spi_bus_owned = 0;
+        }
+    }
+    h->lora_transport = POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE;
+}
+
+static int esp32_lora_start(popopx_hal_esp32 *h)
+{
+    if (!h)
+        return POPOPX_HAL_ERR_ARG;
+    if (!h->cfg.lora_enable)
+        return POPOPX_HAL_OK;
+    if (h->lora_started)
+        return POPOPX_HAL_OK;
+    h->lora_stopping = 0;
+    h->lora_parse_len = 0;
+    if (h->cfg.lora_transport == POPOPX_HAL_ESP32_LORA_TRANSPORT_UART) {
+        uart_port_t port = (uart_port_t)h->cfg.lora_uart_port;
+        uart_config_t uc;
+        esp_err_t err;
+        int tx = h->cfg.lora_uart_tx_gpio;
+        int rx = h->cfg.lora_uart_rx_gpio;
+
+        if (tx < -1)
+            tx = -1;
+        if (rx < -1)
+            rx = -1;
+        err = uart_driver_install(port, 512, 512, 0, NULL, 0);
+        if (err != ESP_OK)
+            return POPOPX_HAL_ERR_IO;
+        memset(&uc, 0, sizeof(uc));
+        uc.baud_rate = (int)h->cfg.lora_uart_baud;
+        uc.data_bits = UART_DATA_8_BITS;
+        uc.parity = UART_PARITY_DISABLE;
+        uc.stop_bits = UART_STOP_BITS_1;
+        uc.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+        uc.source_clk = UART_SCLK_DEFAULT;
+        err = uart_param_config(port, &uc);
+        if (err == ESP_OK)
+            err = uart_set_pin(port, tx, rx, UART_PIN_NO_CHANGE,
+                               UART_PIN_NO_CHANGE);
+        if (err != ESP_OK) {
+            (void)uart_driver_delete(port);
+            return POPOPX_HAL_ERR_IO;
+        }
+        h->lora_transport = POPOPX_HAL_ESP32_LORA_TRANSPORT_UART;
+    } else if (h->cfg.lora_transport ==
+               POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI) {
+        spi_bus_config_t bus;
+        spi_device_interface_config_t dev;
+        esp_err_t err;
+
+        if (h->cfg.lora_spi_sclk_gpio < 0 ||
+            h->cfg.lora_spi_mosi_gpio < 0 ||
+            h->cfg.lora_spi_miso_gpio < 0)
+            return POPOPX_HAL_ERR_ARG;
+        memset(&bus, 0, sizeof(bus));
+        bus.mosi_io_num = h->cfg.lora_spi_mosi_gpio;
+        bus.miso_io_num = h->cfg.lora_spi_miso_gpio;
+        bus.sclk_io_num = h->cfg.lora_spi_sclk_gpio;
+        bus.quadwp_io_num = -1;
+        bus.quadhd_io_num = -1;
+        bus.max_transfer_sz = (int)POPOPX_HAL_ESP32_LORA_FRAME_MAX;
+        err = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+        if (err == ESP_OK)
+            h->lora_spi_bus_owned = 1;
+        else if (err != ESP_ERR_INVALID_STATE)
+            return POPOPX_HAL_ERR_IO;
+        memset(&dev, 0, sizeof(dev));
+        dev.clock_speed_hz = (int)h->cfg.lora_spi_clock_hz;
+        dev.mode = 0;
+        dev.spics_io_num = h->cfg.lora_spi_cs_gpio;
+        dev.queue_size = 1;
+        err = spi_bus_add_device(SPI2_HOST, &dev, &h->lora_spi_dev);
+        if (err != ESP_OK) {
+            if (h->lora_spi_bus_owned) {
+                (void)spi_bus_free(SPI2_HOST);
+                h->lora_spi_bus_owned = 0;
+            }
+            return POPOPX_HAL_ERR_IO;
+        }
+        h->lora_transport = POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI;
+    } else {
+        return POPOPX_HAL_ERR_UNSUPPORTED;
+    }
+    if (!h->lora_tx_lock)
+        h->lora_tx_lock = xSemaphoreCreateMutex();
+    if (!h->lora_done_sem)
+        h->lora_done_sem = xSemaphoreCreateBinary();
+    if (!h->lora_tx_lock || !h->lora_done_sem)
+        goto fail;
+    if (xTaskCreate(esp32_lora_rx_task, "popopx_lora",
+                    ESP32_LORA_RX_TASK_STACK, h, 5,
+                    &h->lora_rx_task) != pdPASS) {
+        h->lora_rx_task = NULL;
+        goto fail;
+    }
+    h->lora_started = 1;
+    ESP_LOGI(TAG, "lora bridge started transport=%s",
+             h->lora_transport == POPOPX_HAL_ESP32_LORA_TRANSPORT_UART
+                 ? "uart"
+                 : "spi");
+    return POPOPX_HAL_OK;
+
+fail:
+    esp32_lora_stop(h);
+    return POPOPX_HAL_ERR_IO;
+}
+
+static void esp32_lora_stop(popopx_hal_esp32 *h)
+{
+    if (!h)
+        return;
+    h->lora_stopping = 1;
+    if (h->lora_rx_task) {
+        if (h->lora_done_sem) {
+            if (xSemaphoreTake(h->lora_done_sem,
+                               pdMS_TO_TICKS(ESP32_LORA_STOP_TIMEOUT_MS)) !=
+                pdTRUE)
+                vTaskDelete(h->lora_rx_task);
+        } else {
+            vTaskDelete(h->lora_rx_task);
+        }
+        h->lora_rx_task = NULL;
+    }
+    if (h->lora_done_sem) {
+        vSemaphoreDelete(h->lora_done_sem);
+        h->lora_done_sem = NULL;
+    }
+    if (h->lora_tx_lock) {
+        vSemaphoreDelete(h->lora_tx_lock);
+        h->lora_tx_lock = NULL;
+    }
+    if (h->lora_transport != POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE)
+        esp32_lora_release_hw(h);
+    mbedtls_platform_zeroize(h->lora_parse_buf, sizeof(h->lora_parse_buf));
+    h->lora_parse_len = 0;
+    h->lora_started = 0;
+}
+
+static int esp32_lora_ready(void *ctx)
+{
+    popopx_hal_esp32 *h = (popopx_hal_esp32 *)ctx;
+    return h && h->lora_started &&
+           h->lora_transport != POPOPX_HAL_ESP32_LORA_TRANSPORT_NONE;
+}
+
+static int esp32_lora_send(void *ctx, const uint8_t *data, size_t len)
+{
+    popopx_hal_esp32 *h = (popopx_hal_esp32 *)ctx;
+    uint8_t type = 0;
+    const uint8_t *payload = NULL;
+    size_t payload_len = 0;
+    int rc = POPOPX_HAL_ERR_IO;
+
+    if (!h || (!data && len > 0))
+        return POPOPX_HAL_ERR_ARG;
+    if (len == 0)
+        return POPOPX_HAL_ERR_ARG;
+    if (!esp32_lora_ready(ctx))
+        return POPOPX_HAL_ERR_UNSUPPORTED;
+    if (len > POPOPX_HAL_ESP32_LORA_FRAME_MAX)
+        return POPOPX_HAL_ERR_BUFFER;
+    if (popopx_lora_frame_decode(data, len, &type, &payload,
+                                 &payload_len) != POPOPX_LORA_OK)
+        return POPOPX_HAL_ERR_ARG;
+    (void)type;
+    (void)payload;
+    (void)payload_len;
+    if (!h->lora_tx_lock)
+        return POPOPX_HAL_ERR_IO;
+    (void)xSemaphoreTake(h->lora_tx_lock, portMAX_DELAY);
+    if (h->lora_transport == POPOPX_HAL_ESP32_LORA_TRANSPORT_UART) {
+        int written =
+            uart_write_bytes((uart_port_t)h->cfg.lora_uart_port, data, len);
+        if (written == (int)len &&
+            uart_wait_tx_done((uart_port_t)h->cfg.lora_uart_port,
+                              pdMS_TO_TICKS(200)) == ESP_OK)
+            rc = POPOPX_HAL_OK;
+    } else if (h->lora_transport ==
+                   POPOPX_HAL_ESP32_LORA_TRANSPORT_SPI &&
+               h->lora_spi_dev) {
+        uint8_t tx[POPOPX_HAL_ESP32_LORA_FRAME_MAX];
+        spi_transaction_t t;
+
+        memcpy(tx, data, len);
+        memset(&t, 0, sizeof(t));
+        t.length = len * 8u;
+        t.tx_buffer = tx;
+        if (spi_device_polling_transmit(h->lora_spi_dev, &t) == ESP_OK)
+            rc = POPOPX_HAL_OK;
+        mbedtls_platform_zeroize(tx, sizeof(tx));
+    }
+    (void)xSemaphoreGive(h->lora_tx_lock);
+    return rc;
 }
 
 static int esp32_storage_read(void *ctx, const char *key, uint8_t *buf,
@@ -1760,6 +2340,8 @@ static const popopx_hal_ops g_esp32_ops = {
     esp32_log,
     esp32_smp_send_public,
     esp32_smp_send_public_native,
+    esp32_lora_ready,
+    esp32_lora_send,
 };
 
 int popopx_hal_esp32_bind(popopx_hal *hal, popopx_hal_esp32 *handle)

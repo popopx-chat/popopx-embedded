@@ -24,6 +24,7 @@ function(popopx_add_dual_test name)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../dual/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../hal/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../hal/stm32"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../hal/esp32/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
     target_link_libraries(${name} PRIVATE popopx_dual)
@@ -37,3 +38,6 @@ popopx_add_dual_test(test_dedup_relay)
 popopx_add_dual_test(test_router)
 popopx_add_dual_test(test_smp_frame)
 popopx_add_dual_test(test_stm32_hal)
+popopx_add_dual_test(test_secure_vault)
+popopx_add_dual_test(test_pairing)
+popopx_add_dual_test(test_ble_relay_lora)

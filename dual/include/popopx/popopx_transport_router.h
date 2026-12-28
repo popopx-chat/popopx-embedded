@@ -58,6 +58,11 @@ typedef enum popopx_outbox_status {
 #define POPOPX_OUTBOX_FLAG_BLE_SENT 0x01u
 #define POPOPX_OUTBOX_FLAG_SMP_SENT 0x02u
 #define POPOPX_OUTBOX_FLAG_SMP_ROUTE 0x04u
+#define POPOPX_OUTBOX_FLAG_LORA_SENT 0x08u
+
+/* Offline fallback transport selection bits (0 defaults to BLE only). */
+#define POPOPX_OFFLINE_FALLBACK_BLE 0x01u
+#define POPOPX_OFFLINE_FALLBACK_LORA 0x02u
 
 typedef enum popopx_smp_route_mode {
     POPOPX_SMP_MODE_GATEWAY_V1 = 0x01,
@@ -124,6 +129,11 @@ typedef struct popopx_outbox_record {
     uint8_t has_smp_sent;
     uint8_t has_ble_attempt;
     uint8_t has_ble_sent;
+    uint64_t last_lora_attempt_ms;
+    uint64_t last_lora_ms;
+    uint8_t has_lora_attempt;
+    uint8_t has_lora_sent;
+    uint32_t lora_tx_count;
 } popopx_outbox_record;
 
 typedef struct popopx_transport_router_config {
@@ -141,11 +151,19 @@ typedef struct popopx_transport_router_config {
     uint16_t fragment_payload_bytes;
     /* Local 8-byte Mesh peer ID. All zero selects "POPOPX01". */
     uint8_t sender_id[8];
+    /* Static X25519 private key used to open inbound phone-native 61-byte
+     * MESH_BRIDGE carriers (0x42). All zero disables native inbound
+     * unsealing; legacy JSON MESSAGE envelopes remain supported. */
+    uint8_t node_private_key[POPOPX_SMP_BRIDGE_KEY_LEN];
+    /* Offline fallback transports (POPOPX_OFFLINE_FALLBACK_*). 0 keeps the
+     * legacy BLE-only downgrade behavior. */
+    uint8_t offline_fallback;
 } popopx_transport_router_config;
 
 typedef enum popopx_transport_router_source {
     POPOPX_ROUTER_SOURCE_BLE = 0,
-    POPOPX_ROUTER_SOURCE_SMP = 1
+    POPOPX_ROUTER_SOURCE_SMP = 1,
+    POPOPX_ROUTER_SOURCE_LORA = 2
 } popopx_transport_router_source;
 
 typedef struct popopx_transport_router_message {
@@ -197,6 +215,10 @@ typedef struct popopx_transport_router {
     popopx_mesh_packet packet_work;
     popopx_mesh_packet fragment_work;
     uint8_t fragment_payload[POPOPX_ROUTER_MAX_MTU + 4u];
+    /* Workspaces for phone-native 61-byte MESH_BRIDGE inbound carriers. */
+    uint8_t bridge_cipher[POPOPX_SMP_BRIDGE_NATIVE_MAX_CIPHERTEXT];
+    uint8_t bridge_plain[POPOPX_SMP_BRIDGE_NATIVE_MAX_PLAINTEXT + 1u];
+    uint8_t bridge_sender_pub[POPOPX_SMP_BRIDGE_KEY_LEN];
 } popopx_transport_router;
 
 void popopx_transport_router_config_default(popopx_transport_router_config *cfg);
@@ -256,6 +278,11 @@ int popopx_transport_router_on_ble_frame(popopx_transport_router *router, const 
 /* Ingest one decrypted SMP envelope JSON payload. */
 int popopx_transport_router_on_smp_data(popopx_transport_router *router, const uint8_t *data,
                               size_t len);
+/* Ingest one popopx_lora_bridge frame (MESSAGE envelope or ACK) received from
+ * the external LoRa bridge. Inbound messages are acknowledged over LoRa and,
+ * when a BLE link is available, with a 0x33 BRIDGED_ACK as well. */
+int popopx_transport_router_on_lora_frame(popopx_transport_router *router,
+                                          const uint8_t *frame, size_t len);
 /* SMP acknowledgement for a queued shared_msg_id (hex string). A late
  * duplicate ACK for an already delivered id (including one whose outbox
  * record was cleared or reclaimed) is idempotent and returns OK. */

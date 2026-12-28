@@ -49,7 +49,15 @@ add_library(popopx_dual STATIC
     src/popopx_relay.c
     src/popopx_smp_frame.c
     src/popopx_smp_bridge_crypto.c
+    src/popopx_lora_bridge.c
+    src/popopx_ble_relay.c
+    src/popopx_node_pairing.c
+    ${POPOPX_EMBEDDED_ROOT}/hal/esp32/popopx_secure_vault.c
+    ${POPOPX_EMBEDDED_ROOT}/core/chacha20poly1305.c
+    ${POPOPX_EMBEDDED_ROOT}/core/curve25519.c
+    ${POPOPX_EMBEDDED_ROOT}/core/ed25519.c
     ${POPOPX_EMBEDDED_ROOT}/core/sha256.c
+    ${POPOPX_EMBEDDED_ROOT}/core/sha512.c
     ${POPOPX_EMBEDDED_ROOT}/core/hmac.c
     ${POPOPX_EMBEDDED_ROOT}/core/pal.c
     ${POPOPX_EMBEDDED_ROOT}/core/crc32.c
@@ -59,6 +67,7 @@ target_include_directories(popopx_dual
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${POPOPX_EMBEDDED_ROOT}/hal/include
+        ${POPOPX_EMBEDDED_ROOT}/hal/esp32/include
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${POPOPX_EMBEDDED_ROOT}/include

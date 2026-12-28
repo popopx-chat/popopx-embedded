@@ -23,6 +23,11 @@ extern "C" {
 #define MOCK_MAX_SMP_PUBLIC_FRAMES 8u
 #define MOCK_SMP_PUBLIC_DATA_MAX 2048u
 #define MOCK_MAX_SMP_NATIVE_FRAMES 8u
+#define MOCK_MAX_LORA_FRAMES 16u
+#define MOCK_LORA_FRAME_MAX 512u
+#define MOCK_MAX_STORAGE_SLOTS 4u
+#define MOCK_STORAGE_SLOT_KEY_MAX 64u
+#define MOCK_STORAGE_SLOT_MAX 4608u
 
 typedef struct mock_frame {
     uint8_t data[MOCK_SMP_FRAME_MAX];
@@ -54,6 +59,19 @@ typedef struct mock_native_frame {
     char message_id[129];
 } mock_native_frame;
 
+typedef struct mock_lora_frame {
+    uint8_t data[MOCK_LORA_FRAME_MAX];
+    size_t len;
+} mock_lora_frame;
+
+typedef struct mock_storage_slot {
+    uint8_t used;
+    char key[MOCK_STORAGE_SLOT_KEY_MAX];
+    uint8_t data[MOCK_STORAGE_SLOT_MAX];
+    size_t len;
+    uint8_t present;
+} mock_storage_slot;
+
 typedef struct mock_hal {
     popopx_hal hal;
     popopx_hal_ops ops;
@@ -82,20 +100,29 @@ typedef struct mock_hal {
     size_t smp_frame_count;
     mock_ble_frame ble_frames[MOCK_MAX_BLE_FRAMES];
     size_t ble_frame_count;
+    int lora_ready;
+    int lora_fail;
+    int lora_calls;
+    int lora_ok_count;
+    mock_lora_frame lora_frames[MOCK_MAX_LORA_FRAMES];
+    size_t lora_frame_count;
     uint8_t storage[MOCK_STORAGE_MAX];
     size_t storage_len;
     int storage_present;
     int storage_fail_read;
     int storage_fail_write;
     int storage_writes;
+    mock_storage_slot storage_slots[MOCK_MAX_STORAGE_SLOTS];
     int random_fail;
     uint32_t rand_state;
 } mock_hal;
 
+void mock_hal_install_pal(void);
 void mock_hal_init(mock_hal *m, popopx_hal *hal);
 void mock_hal_clear_transmissions(mock_hal *m);
 void mock_hal_advance(mock_hal *m, uint64_t delta_ms);
 void mock_hal_clear_storage(mock_hal *m);
+mock_storage_slot *mock_hal_find_storage_slot(mock_hal *m, const char *key);
 
 #ifdef __cplusplus
 }

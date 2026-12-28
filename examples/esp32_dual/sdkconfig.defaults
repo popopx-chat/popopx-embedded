@@ -21,10 +21,18 @@ CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=512
 # Router RX is delivered asynchronously off the NimBLE host task, but keep
 # generous host stack headroom for NimBLE + logging (>2048 words/8192 B).
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=16384
+
+# Encrypted NVS (HMAC eFuse-derived AES-XTS keys when pre-provisioned; the
+# firmware never burns an eFuse key at runtime and falls back to the software
+# ChaCha20-Poly1305 vault record when the HMAC key is absent).
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5
 
 # Public bridge seal/open (X25519 + HKDF-SHA256 + ChaCha20-Poly1305),
 # including the phone-native 61-byte carrier adapter.
