@@ -49,6 +49,7 @@ idf_component_register(
         "${POPOPX_ROOT}/include"
     PRIV_REQUIRES
         bt
+        efuse
         esp_driver_spi
         esp_driver_uart
         esp_event

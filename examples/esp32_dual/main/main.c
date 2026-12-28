@@ -42,6 +42,7 @@
 #include "nvs_flash.h"
 #if defined(CONFIG_NVS_ENCRYPTION) && \
     defined(CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC)
+#include "esp_efuse.h"
 #include "nvs_sec_provider.h"
 #endif
 
@@ -481,20 +482,21 @@ static void vault_bringup(void)
     if (rc == POPOPX_VAULT_OK) {
         g.vault_ready = 1;
         ESP_LOGI(TAG,
-                 "VAULT loaded encrypted_partition=%d has_smp=%d has_xftp=%d "
-                 "has_node_key=%d",
-                 g.vault_encrypted, g.vault.record.has_smp ? 1 : 0,
+                 "VAULT loaded hw_nvs_enc=%d vault_sw_enc=%d has_smp=%d "
+                 "has_xftp=%d has_node_key=%d",
+                 g.vault_encrypted, g.vault_encrypted ? 0 : 1,
+                 g.vault.record.has_smp ? 1 : 0,
                  g.vault.record.has_xftp ? 1 : 0,
                  g.vault.record.has_node_key ? 1 : 0);
     } else if (rc == POPOPX_VAULT_ERR_NOT_FOUND) {
         g.vault_ready = 1;
-        ESP_LOGI(TAG, "VAULT empty encrypted_partition=%d",
-                 g.vault_encrypted);
+        ESP_LOGI(TAG, "VAULT empty hw_nvs_enc=%d vault_sw_enc=%d",
+                 g.vault_encrypted, g.vault_encrypted ? 0 : 1);
     } else {
         ESP_LOGW(TAG,
-                 "VAULT load rejected rc=%d encrypted_partition=%d "
+                 "VAULT load rejected rc=%d hw_nvs_enc=%d vault_sw_enc=%d "
                  "(record left unavailable)",
-                 rc, g.vault_encrypted);
+                 rc, g.vault_encrypted, g.vault_encrypted ? 0 : 1);
         g.vault_ready = 0;
     }
 }
@@ -1008,13 +1010,32 @@ static unsigned pair_store_friend_count(const popopx_pair_store *store)
     return n;
 }
 
+#if defined(CONFIG_NVS_ENCRYPTION) && \
+    defined(CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC)
+static int hmac_efuse_key_ready(void)
+{
+    unsigned key_id = (unsigned)CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID;
+    esp_efuse_block_t block;
+
+    if (key_id >= (unsigned)(EFUSE_BLK_KEY_MAX - EFUSE_BLK_KEY0))
+        return 0;
+    block = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + (esp_efuse_block_t)key_id);
+    return esp_efuse_get_key_purpose(block) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP;
+}
+#endif
+
 static void nvs_bringup(void)
 {
     esp_err_t err = ESP_FAIL;
 
 #if defined(CONFIG_NVS_ENCRYPTION) && \
     defined(CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC)
-    {
+    if (!hmac_efuse_key_ready()) {
+        ESP_LOGW(TAG,
+                 "NVS nvs hardware encryption unavailable (HMAC eFuse key ID "
+                 "%d not provisioned); hw_nvs_enc=0 using plain partition",
+                 (int)CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID);
+    } else {
         nvs_sec_config_hmac_t scheme_cfg = NVS_SEC_PROVIDER_CFG_HMAC_DEFAULT();
         nvs_sec_scheme_t *scheme = NULL;
         nvs_sec_cfg_t cfg;
@@ -1036,7 +1057,7 @@ static void nvs_bringup(void)
                 (void)nvs_sec_provider_deregister(scheme);
         }
         if (err == ESP_OK) {
-            ESP_LOGI(TAG, "NVS nvs encrypted partition ready");
+            ESP_LOGI(TAG, "NVS nvs encrypted partition ready (hw_nvs_enc=1)");
             return;
         }
         ESP_LOGW(TAG,
@@ -1054,7 +1075,7 @@ static void nvs_bringup(void)
         ESP_LOGE(TAG, "NVS plain partition init failed: %s",
                  esp_err_to_name(err));
     else
-        ESP_LOGI(TAG, "NVS plain partition ready");
+        ESP_LOGI(TAG, "NVS plain partition ready (hw_nvs_enc=0)");
 }
 
 /* ---- Router / HAL callbacks (invoked while g.mu is held) --------------- */

@@ -212,14 +212,17 @@ external LoRa bridge stays disabled until `POPOPX_TEST_LORA_ENABLE` /
 NVS encryption and HMAC options are actually selected.
 
 1. **Check vault and redaction.** Boot logs report `VAULT loaded
-   encrypted_partition=<0|1> has_smp=... has_xftp=... has_node_key=...` or
-   `VAULT empty`, plus lengths/flags only for `ROUTE apply`. No log line
-   prints a host, IP, port, queue id, key, or friend secret. A BLE GATT READ
-   returns `BLE_ATT_ERR_READ_NOT_PERMITTED`. With a pre-provisioned HMAC
-   eFuse key (ID 5) the `vault` partition runs as encrypted NVS; without it
-   the firmware logs the software-fallback warning and stores the
-   ChaCha20-Poly1305 record in plain NVS with a device-derived key. A tampered
-   record logs `VAULT load rejected` and is not used.
+   hw_nvs_enc=<0|1> vault_sw_enc=<0|1> has_smp=... has_xftp=...
+   has_node_key=...` or `VAULT empty hw_nvs_enc=<0|1> vault_sw_enc=<0|1>`,
+   plus lengths/flags only for `ROUTE apply`. No log line prints a host, IP,
+   port, queue id, key, or friend secret. A BLE GATT READ returns
+   `BLE_ATT_ERR_READ_NOT_PERMITTED`. With a pre-provisioned HMAC eFuse key
+   (ID 5) the `vault` partition runs as encrypted NVS
+   (`hw_nvs_enc=1 vault_sw_enc=0`); without it the firmware logs an
+   INFO/WARN fallback line with `hw_nvs_enc=0 vault_sw_enc=1` (no ambiguous
+   `ERROR`) and stores the ChaCha20-Poly1305 record in plain NVS with a
+   device-derived key, so configuration data remains ChaCha20-Poly1305
+   encrypted. A tampered record logs `VAULT load rejected` and is not used.
 2. **Pair by QR.** Once SNTP supplies wall-clock time, the console prints
    `PAIR_QR node_id=... code=... ttl_ms=... uri="popopx://pair?v=1&p=..."`.
    The QR expires after the TTL and is regenerated (throttled to one attempt
@@ -253,6 +256,46 @@ NVS encryption and HMAC options are actually selected.
    status line report activity. Host tests live in `tests/dual/`:
    `test_secure_vault`, `test_pairing`, and `test_ble_relay_lora` (nine dual
    tests in total).
+
+### Production eFuse provisioning for hardware NVS encryption
+
+Development boards boot with `hw_nvs_enc=0 vault_sw_enc=1`: the vault record
+is still protected by ChaCha20-Poly1305, but the NVS partition itself is not
+hardware-encrypted. Production boards should burn the HMAC eFuse key before
+first boot:
+
+1. On a trusted host, generate a 32-byte HMAC key outside the repository and
+   keep it in the manufacturing secret store:
+   ```
+   mkdir -p "$HOME/popopx-provisioning" && chmod 700 "$HOME/popopx-provisioning"
+   openssl rand -out "$HOME/popopx-provisioning/hmac_key_id5.bin" 32
+   chmod 600 "$HOME/popopx-provisioning/hmac_key_id5.bin"
+   ```
+   Never commit this file or print its contents in logs. The key cannot be
+   read back or changed after burning, and losing it makes the encrypted NVS
+   partition unrecoverable.
+2. Build the `examples/esp32_dual` project with `set-target esp32s3` as shown
+   above, then burn the key into `BLOCK_KEY5` with purpose `HMAC_UP`, matching
+   `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5` in `sdkconfig.defaults`:
+   ```
+   idf.py -p /dev/cu.usbmodemXXXX efuse-burn-key \
+     BLOCK_KEY5 "$HOME/popopx-provisioning/hmac_key_id5.bin" HMAC_UP
+   ```
+   Omit `--no-protect-key` and `--show-sensitive-info`; by default the key
+   block is read/write-protected. Verify with
+   `idf.py -p /dev/cu.usbmodemXXXX efuse-summary` that `BLOCK_KEY5` has
+   purpose `HMAC_UP`.
+3. Erase any plain-NVS state left by previous development boots, then flash
+   and monitor:
+   ```
+   idf.py -p /dev/cu.usbmodemXXXX erase-flash
+   idf.py -p /dev/cu.usbmodemXXXX flash monitor
+   ```
+   A provisioned board boots with
+   `I (...) popopx-vault: hardware NVS ready; hw_nvs_enc=1 vault_sw_enc=0`
+   and `VAULT ... hw_nvs_enc=1 vault_sw_enc=0`, and no plain-NVS fallback
+   warning. The firmware never calls `nvs_flash_generate_keys_v2()` or burns
+   an eFuse key at runtime; key provisioning is a manufacturing step.
 
 ## Troubleshooting
 

@@ -19,6 +19,7 @@
 #include "popopx/pecs_crypto.h"
 
 #if defined(CONFIG_NVS_ENCRYPTION) && defined(CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC)
+#include "esp_efuse.h"
 #include "nvs_sec_provider.h"
 #define POPOPX_ESP32_NVS_HMAC 1
 #else
@@ -29,9 +30,7 @@
 #define VAULT_NVS_KEY_BLOB "vk"
 #define VAULT_NVS_SALT "salt"
 
-#if POPOPX_ESP32_NVS_HMAC
 static const char *TAG = "popopx-vault";
-#endif
 
 static int vault_nvs_rc(esp_err_t err)
 {
@@ -116,6 +115,19 @@ static int vault_esp32_device_key(void *ctx, uint8_t key[POPOPX_VAULT_KEY_LEN])
     return POPOPX_VAULT_OK;
 }
 
+#if POPOPX_ESP32_NVS_HMAC
+static int vault_hmac_key_ready(void)
+{
+    unsigned key_id = (unsigned)CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID;
+    esp_efuse_block_t block;
+
+    if (key_id >= (unsigned)(EFUSE_BLK_KEY_MAX - EFUSE_BLK_KEY0))
+        return 0;
+    block = (esp_efuse_block_t)(EFUSE_BLK_KEY0 + (esp_efuse_block_t)key_id);
+    return esp_efuse_get_key_purpose(block) == ESP_EFUSE_KEY_PURPOSE_HMAC_UP;
+}
+#endif
+
 static int vault_try_secure_init(const char *partition)
 {
 #if POPOPX_ESP32_NVS_HMAC
@@ -124,10 +136,25 @@ static int vault_try_secure_init(const char *partition)
     nvs_sec_cfg_t cfg;
     esp_err_t err;
 
+    if (!vault_hmac_key_ready()) {
+        ESP_LOGW(TAG,
+                 "hardware NVS unavailable (HMAC eFuse key ID %d not "
+                 "provisioned with HMAC_UP purpose); hw_nvs_enc=0 "
+                 "vault_sw_enc=1 (configuration remains ChaCha20-Poly1305 "
+                 "encrypted)",
+                 (int)CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID);
+        return 0;
+    }
     memset(&cfg, 0, sizeof(cfg));
     err = nvs_sec_provider_register_hmac(&scheme_cfg, &scheme);
-    if (err != ESP_OK)
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG,
+                 "hardware NVS unavailable (provider register: %s); "
+                 "hw_nvs_enc=0 vault_sw_enc=1 (configuration remains "
+                 "ChaCha20-Poly1305 encrypted)",
+                 esp_err_to_name(err));
         return 0;
+    }
     /* Only use the encrypted NVS path when the HMAC eFuse key is already
      * provisioned. Never call nvs_flash_generate_keys_v2() here: on HMAC
      * devices it irreversibly burns an eFuse key, which is a manufacturing
@@ -143,13 +170,21 @@ static int vault_try_secure_init(const char *partition)
     mbedtls_platform_zeroize(&cfg, sizeof(cfg));
     if (scheme)
         (void)nvs_sec_provider_deregister(scheme);
-    if (err == ESP_OK)
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "hardware NVS ready; hw_nvs_enc=1 vault_sw_enc=0");
         return 1;
-    ESP_LOGW(TAG, "encrypted NVS init unavailable (%s); using software fallback",
+    }
+    ESP_LOGW(TAG,
+             "hardware NVS init failed (%s); hw_nvs_enc=0 vault_sw_enc=1 "
+             "(configuration remains ChaCha20-Poly1305 encrypted)",
              esp_err_to_name(err));
     return 0;
 #else
     (void)partition;
+    ESP_LOGW(TAG,
+             "hardware NVS unavailable (HMAC scheme not enabled); "
+             "hw_nvs_enc=0 vault_sw_enc=1 (configuration remains "
+             "ChaCha20-Poly1305 encrypted)");
     return 0;
 #endif
 }

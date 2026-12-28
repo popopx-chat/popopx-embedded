@@ -21,9 +21,9 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "${POPOPX_DUAL_ROOT}/include"
                      "${POPOPX_ROOT}/include"
                      "${POPOPX_ROOT}/core"
-    PRIV_REQUIRES nvs_flash nvs_sec_provider esp_timer esp_netif mbedtls esp_wifi
-                  esp_event esp_hw_support esp_driver_uart esp_driver_spi
-                  lwip freertos
+    PRIV_REQUIRES nvs_flash nvs_sec_provider efuse esp_timer esp_netif
+                  mbedtls esp_wifi esp_event esp_hw_support esp_driver_uart
+                  esp_driver_spi lwip freertos
 )
 
 if(CONFIG_BT_ENABLED)

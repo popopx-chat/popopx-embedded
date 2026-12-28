@@ -62,7 +62,7 @@ idf.py -p /dev/ttyUSB0 flash monitor
   Write Without Response / Notify）。主广播包携带 Service UUID 与短名
   `POPOPX`，scan response / GAP 名为完整 `POPOPX-RELAY`。
 - **异步 GATT RX：** `gatt_access()` 不在 NimBLE host 任务上调用应用回调；
-  它把 mbuf 只拷贝一次写入 4 个预分配的 2048 字节槽位之一，并把槽指针放入
+  它把 mbuf 只拷贝一次写入 8 个预分配的 2048 字节槽位之一，并把槽指针放入
   就绪队列，由专用 `popopx_ble_rx` Worker（栈 32768 字节）投递回调。NimBLE
   host 栈固定为 16384 字节，双模示例同时固化
   `CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384` 以承载启动阶段的节点密钥加载；
@@ -110,11 +110,13 @@ Bring-up 固件同时编入安全存储与离线转发栈：
   `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y` 且存在预烧录 HMAC eFuse 密钥
   （`CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5`）时，分区以加密 NVS 初始化（由
   HMAC eFuse 密钥派生 AES-XTS 密钥），随机 32 字节 `vk` 保存在该加密分区
-  内用于保护记录。固件通过 `nvs_flash_read_security_cfg_v2()` 读取既有安全
+  内用于保护记录，启动日志报告 `hw_nvs_enc=1 vault_sw_enc=0`。固件通过
+  `nvs_flash_read_security_cfg_v2()` 读取既有安全
   配置，绝不在运行时调用 `nvs_flash_generate_keys_v2()` 或烧录 eFuse 密钥。
   若 HMAC 密钥不存在（例如未预置的开发板），后端回退到普通 NVS `vault`
-  分区，并以工厂 MAC 与随机设备 `salt` 经 HMAC-SHA256 派生 AEAD 密钥；这是
-  软件级兜底，不是硬件信任根。
+  分区，以 WARN 日志报告 `hw_nvs_enc=0 vault_sw_enc=1`，并以工厂 MAC 与随机
+  设备 `salt` 经 HMAC-SHA256 派生 AEAD 密钥；保险库记录本身仍由
+  ChaCha20-Poly1305 加密，但这是软件级兜底，不是硬件信任根。
 - **禁止明文泄露：** 串口日志仅打印标志、长度、错误码与公开标识符，保险库
   字段绝不进入 `ESP_LOG*`。BLE GATT 特征只支持 Write/Notify：READ 请求以
   `BLE_ATT_ERR_READ_NOT_PERMITTED` 拒绝，任何 BLE 接口都无法查询服务器

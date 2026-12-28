@@ -66,7 +66,7 @@ runs the BLE GATT and optional Wi-Fi/SMP modes.
   carries the service UUID and short name `POPOPX`; the scan response/GAP name
   is `POPOPX-RELAY`.
 - **Async GATT RX:** `gatt_access()` never invokes application code on the
-  NimBLE host task. It copies the mbuf once into one of four preallocated
+  NimBLE host task. It copies the mbuf once into one of eight preallocated
   2048-byte slots and enqueues the slot pointer; a dedicated `popopx_ble_rx`
   worker (32768-byte stack) delivers callbacks. The NimBLE host stack is
   configured to 16384 bytes and the dual-mode example pins
@@ -121,13 +121,16 @@ The bring-up firmware also includes the security and offline-forwarding stack:
   pre-provisioned HMAC eFuse key (`CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5`), the
   partition is initialized as encrypted NVS (AES-XTS keys derived from the
   HMAC eFuse key) and a random 32-byte `vk` key stored inside it protects the
-  record. The firmware reads the existing security config via
+  record; boot logs report `hw_nvs_enc=1 vault_sw_enc=0`. The firmware reads
+  the existing security config via
   `nvs_flash_read_security_cfg_v2()` and never calls
   `nvs_flash_generate_keys_v2()` or burns an eFuse key at runtime. If the HMAC
   key is absent (for example an un-provisioned development board), the
-  backend falls back to a plain NVS partition `vault` and derives the AEAD key
-  from the factory MAC and a random per-device `salt` with HMAC-SHA256; this
-  is a software-level fallback, not a hardware root of trust.
+  backend falls back to a plain NVS partition `vault`, logs
+  `hw_nvs_enc=0 vault_sw_enc=1` at WARN level, and derives the AEAD key from
+  the factory MAC and a random per-device `salt` with HMAC-SHA256; the vault
+  record itself remains ChaCha20-Poly1305 encrypted, but this is a
+  software-level fallback, not a hardware root of trust.
 - **No secret disclosure:** serial logs print only flags, lengths, error codes
   and public identifiers; vault fields are never formatted into `ESP_LOG*`.
   The BLE GATT characteristic is write/notify-only: a READ request is rejected

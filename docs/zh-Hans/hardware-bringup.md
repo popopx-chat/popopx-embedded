@@ -186,12 +186,15 @@ POPOPX_LOCAL_CFG_H=/tmp/local_bringup_config.h \
 NVS 加密与 HMAC 选项不会生效。
 
 1. **检查保险库与脱敏。** 启动日志只报告 `VAULT loaded
-   encrypted_partition=<0|1> has_smp=... has_xftp=... has_node_key=...`
-   或 `VAULT empty`，以及 `ROUTE apply` 的长度/标志；任何日志行都不会打印
-   主机、IP、端口、队列名、密钥或好友秘密。BLE GATT READ 返回
+   hw_nvs_enc=<0|1> vault_sw_enc=<0|1> has_smp=... has_xftp=...
+   has_node_key=...` 或 `VAULT empty hw_nvs_enc=<0|1> vault_sw_enc=<0|1>`，
+   以及 `ROUTE apply` 的长度/标志；任何日志行都不会打印主机、IP、端口、
+   队列名、密钥或好友秘密。BLE GATT READ 返回
    `BLE_ATT_ERR_READ_NOT_PERMITTED`。预烧录 HMAC eFuse 密钥（ID 5）时，
-   `vault` 分区以加密 NVS 运行；否则固件打印软件回退告警，并用设备派生
-   密钥把 ChaCha20-Poly1305 记录存进普通 NVS。被篡改的记录会打印
+   `vault` 分区以加密 NVS 运行（`hw_nvs_enc=1 vault_sw_enc=0`）；否则固件
+   打印带 `hw_nvs_enc=0 vault_sw_enc=1` 的 INFO/WARN 回退说明（不会出现
+   易产生歧义的 `ERROR`），并用设备派生密钥把 ChaCha20-Poly1305 记录存进
+   普通 NVS，配置数据仍受 ChaCha20-Poly1305 加密保护。被篡改的记录会打印
    `VAULT load rejected` 且不会被使用。
 2. **二维码配对。** SNTP 取得墙钟时间后，控制台打印
    `PAIR_QR node_id=... code=... ttl_ms=... uri="popopx://pair?v=1&p=..."`。
@@ -220,6 +223,41 @@ NVS 加密与 HMAC 选项不会生效。
    标为 `DELIVERED`。`LORA_RX len=... router_rc=...` 与最终状态行会报告
    活动。宿主机测试位于 `tests/dual/`：`test_secure_vault`、
    `test_pairing` 与 `test_ble_relay_lora`（双模测试共 9 个）。
+
+### 量产烧录 eFuse 启用硬件 NVS 加密
+
+开发板启动时显示 `hw_nvs_enc=0 vault_sw_enc=1`：保险库记录仍由
+ChaCha20-Poly1305 保护，但 NVS 分区本身未启用硬件加密。量产板应在首次启动
+前烧录 HMAC eFuse 密钥：
+
+1. 在可信主机上于仓库外生成 32 字节 HMAC 密钥，并存入量产密钥保管设施：
+   ```
+   mkdir -p "$HOME/popopx-provisioning" && chmod 700 "$HOME/popopx-provisioning"
+   openssl rand -out "$HOME/popopx-provisioning/hmac_key_id5.bin" 32
+   chmod 600 "$HOME/popopx-provisioning/hmac_key_id5.bin"
+   ```
+   切勿提交该文件或在日志中打印其内容。密钥烧录后不可回读或更改；一旦丢失，
+   加密 NVS 分区将无法恢复。
+2. 按上文以 `set-target esp32s3` 构建 `examples/esp32_dual`，然后将密钥烧录到
+   `BLOCK_KEY5`，用途为 `HMAC_UP`，与 `sdkconfig.defaults` 中的
+   `CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=5` 对应：
+   ```
+   idf.py -p /dev/cu.usbmodemXXXX efuse-burn-key \
+     BLOCK_KEY5 "$HOME/popopx-provisioning/hmac_key_id5.bin" HMAC_UP
+   ```
+   不要传入 `--no-protect-key` 或 `--show-sensitive-info`；默认会对密钥块启用
+   读写保护。用 `idf.py -p /dev/cu.usbmodemXXXX efuse-summary` 确认
+   `BLOCK_KEY5` 的用途为 `HMAC_UP`。
+3. 擦除此前开发启动遗留的普通 NVS 状态，再烧录并监控：
+   ```
+   idf.py -p /dev/cu.usbmodemXXXX erase-flash
+   idf.py -p /dev/cu.usbmodemXXXX flash monitor
+   ```
+   已烧录密钥的板卡启动时应看到
+   `I (...) popopx-vault: hardware NVS ready; hw_nvs_enc=1 vault_sw_enc=0`
+   与 `VAULT ... hw_nvs_enc=1 vault_sw_enc=0`，且没有普通 NVS 回退告警。
+   固件绝不在运行时调用 `nvs_flash_generate_keys_v2()` 或烧录 eFuse 密钥；
+   密钥准备是量产步骤。
 
 ## 故障排查
 
