@@ -88,6 +88,10 @@ typedef struct bringup_state {
     volatile int echo_pending_valid;
     int echo_sent_once;
     int echo_count;
+    char forward_pending[POPOPX_ROUTER_MAX_PAYLOAD_BYTES];
+    volatile size_t forward_pending_len;
+    volatile int forward_pending_valid;
+    volatile uint32_t ble_forward_ok;
     lat_entry lat[LAT_CAP];
     int mode1_ok;
     int mode2_ok;
@@ -264,6 +268,12 @@ static void router_on_message(void *ctx, const popopx_transport_router_message *
              (int)msg->id_len, msg->id, (unsigned)msg->payload_len, body);
     if (msg->source == POPOPX_ROUTER_SOURCE_BLE) {
         g.ble_rx_msgs++;
+        if (g.has_public_route && !g.forward_pending_valid &&
+            msg->payload_len <= sizeof(g.forward_pending)) {
+            memcpy(g.forward_pending, msg->payload, msg->payload_len);
+            g.forward_pending_len = msg->payload_len;
+            g.forward_pending_valid = 1;
+        }
         if (strncmp(body, "ping-", 5) == 0) {
             g.ble_ping_seen++;
             if (!g.echo_sent_once && !g.echo_pending_valid) {
@@ -351,6 +361,25 @@ static void pump_tick(void)
 static void service_pending_echo(void)
 {
     xSemaphoreTake(g.mu, portMAX_DELAY);
+    if (g.forward_pending_valid) {
+        uint8_t id[16];
+        char hex[33] = "-";
+        size_t flen = g.forward_pending_len;
+        int rc;
+
+        g.forward_pending_valid = 0;
+        rc = popopx_send_message(g.router, POPOPX_TEST_SMP_RECIPIENT_FP,
+                                 (const uint8_t *)g.forward_pending, flen, id);
+        if (rc == POPOPX_ROUTER_OK) {
+            hex32(id, hex);
+            g.ble_forward_ok++;
+        }
+        ESP_LOGI(TAG,
+                 "BLE_FWD queued rc=%d id=%s len=%u route=%s",
+                 rc, hex, (unsigned)flen,
+                 g.native_carrier ? "PUBLIC_BRIDGE_NATIVE_V1"
+                                  : "PUBLIC_BRIDGE_V2");
+    }
     if (g.echo_pending_valid) {
         char payload[POPOPX_ROUTER_MAX_PAYLOAD_BYTES];
         uint8_t id[16];
@@ -884,7 +913,7 @@ static void heartbeat_loop(void)
                  "internal_min=%u ble_rx_frames=%u ble_rx_msgs=%u "
                  "smp_ack_ok=%u smp_ack_bad=%u delivered=%u outbox=%u "
                  "ble_ready=%d smp_online=%d wall_ms=%" PRIu64
-                 " rx_drops=%u",
+                 " rx_drops=%u ble_fwd=%u",
                  mono_ms(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -895,7 +924,8 @@ static void heartbeat_loop(void)
                  popopx_hal_ble_ready(&g.hal),
                  popopx_hal_smp_online(&g.hal),
                  popopx_hal_wall_time_ms(&g.hal),
-                 (unsigned)popopx_hal_esp32_ble_rx_drops(g.hal32));
+                 (unsigned)popopx_hal_esp32_ble_rx_drops(g.hal32),
+                 (unsigned)g.ble_forward_ok);
     }
 }
 
@@ -914,10 +944,11 @@ static void control_task(void *arg)
     ESP_LOGI(TAG,
              "SUMMARY mode1_smp_ack=%d mode2_ble=%d bp_immediate_fallback=%d "
              "bp_delivered=%d mode3_delivered=%d/%d ble_rx_frames=%u "
-             "smp_ack_ok=%u smp_ack_bad=%u",
+             "smp_ack_ok=%u smp_ack_bad=%u ble_fwd=%u",
              g.mode1_ok, g.mode2_ok, g.bp_fallback_hits, g.bp_delivered,
              g.mode3_delivered, g.mode3_rounds, (unsigned)g.ble_rx_frames,
-             (unsigned)g.smp_ack_ok, (unsigned)g.smp_ack_bad);
+             (unsigned)g.smp_ack_ok, (unsigned)g.smp_ack_bad,
+             (unsigned)g.ble_forward_ok);
     heartbeat_loop();
     vTaskDelete(NULL);
 }
