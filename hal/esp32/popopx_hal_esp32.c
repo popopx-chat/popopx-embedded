@@ -1146,7 +1146,15 @@ static int esp32_tls_handshake(esp32_smp_tls *t, uint64_t deadline,
                 return -1;
             continue;
         }
-        ESP_LOGW(TAG, "smp tls handshake failed: %d", ret);
+        if (ret == MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG || ret == -0x262e) {
+            ESP_LOGW(TAG,
+                     "smp tls handshake failed: %d: TLS cert uses "
+                     "unsupported signature alg (e.g. Ed448); use ECDSA "
+                     "P-256 or RSA",
+                     ret);
+        } else {
+            ESP_LOGW(TAG, "smp tls handshake failed: %d", ret);
+        }
         return -1;
     }
 }

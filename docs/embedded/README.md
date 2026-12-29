@@ -12,14 +12,16 @@ ring FIFO**; each layer has a different owner, capacity and overflow behaviour:
 | Layer | Structure | Capacity | On full | Owner |
 | --- | --- | --- | --- | --- |
 | SMP uplink | FreeRTOS worker queue (`POPOPX_HAL_ESP32_SMP_QUEUE_DEPTH`) | **4 jobs** (`frame ptr + len`) | `xQueueSend(..., 0)` fails; `smp_send*` returns `POPOPX_HAL_ERR_BUFFER`; router immediately falls back to BLE with zero delay | ESP32 HAL SMP worker task (`popopx_smp`, stack 8192) |
-| Persistent retry state | Router outbox (`POPOPX_ROUTER_OUTBOX_CAPACITY`) | **8 records** | New send returns `POPOPX_ROUTER_ERR_FULL`; completed `DELIVERED` slots are reclaimed first | `popopx_transport_router` (RAM + NVS blob) |
+| Persistent retry state | Router outbox (`POPOPX_ROUTER_OUTBOX_CAPACITY`) | **32 records** | Completed `DELIVERED` slots are reclaimed first; otherwise the oldest undelivered/timed-out retry record is evicted, so a valid new send is never rejected with `POPOPX_ROUTER_ERR_FULL` (worst-case NVS blob ≤ 62976 bytes) | `popopx_transport_router` (RAM + NVS blob) |
 | Inbound dedup | Deduplicator (`POPOPX_DEDUP_CAPACITY`) | **256 slots** circular replacement | Oldest slot is evicted by ring replacement; not a delivery queue | Router receive path, keyed by normalized `shared_msg_id` |
 | BLE GATT RX (ESP32) | Preallocated slot pool + ready queue (`POPOPX_HAL_ESP32_BLE_RX_QUEUE_DEPTH`) | **8 slots × 2048 bytes** | `gatt_access()` returns `BLE_ATT_ERR_INSUFFICIENT_RES`, increments `ble_rx_drops`; no blocking on the NimBLE host task | ESP32 HAL `popopx_ble_rx` worker (stack 32768) |
 
 Rules that follow from the model:
 
 - The SMP worker queue is a temporary transmission handoff (depth 4), not the
-  durable queue. Durability and retry live in the router outbox (8 records) plus
+  durable queue. Durability and retry live in the router outbox (32 records, with
+  delivered-first and oldest-undelivered eviction so backlog never blocks new
+  sends) plus
   the 256-slot dedup ring; do not describe the combined path as a ring FIFO.
 - `smp_send` / `smp_send_public` / `smp_send_public_native` never block for the
   network. They encode a frame, enqueue one owned job, and return. Queue-full or

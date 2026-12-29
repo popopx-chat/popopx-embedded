@@ -520,6 +520,7 @@ static int load_outbox(popopx_transport_router *r)
         pos += 8u;
         rec->sent_at_wall_ms = px_ld64be(r->io_scratch + pos);
         pos += 8u;
+        rec->enqueue_seq = ++r->outbox_seq;
         rec_end = pos + (size_t)fp_len + payload_len;
         if (rec_end > body_end)
             return POPOPX_ROUTER_ERR_FORMAT;
@@ -788,6 +789,8 @@ static int delivered_id_is_recent(const popopx_transport_router *r,
 static popopx_outbox_record *find_free_or_delivered(popopx_transport_router *r)
 {
     size_t i;
+    size_t oldest = POPOPX_ROUTER_OUTBOX_CAPACITY;
+
     for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
         if (!r->outbox[i].used)
             return &r->outbox[i];
@@ -798,6 +801,27 @@ static popopx_outbox_record *find_free_or_delivered(popopx_transport_router *r)
             memset(&r->outbox[i], 0, sizeof(r->outbox[i]));
             return &r->outbox[i];
         }
+    }
+    /* Still full: evict the oldest undelivered / timing-out retry record so
+     * new traffic is never blocked by an unreachable network backlog. */
+    for (i = 0; i < POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
+        const popopx_outbox_record *rec = &r->outbox[i];
+        const popopx_outbox_record *old;
+        if (!rec->used || rec->status == POPOPX_OUTBOX_DELIVERED)
+            continue;
+        if (oldest == POPOPX_ROUTER_OUTBOX_CAPACITY) {
+            oldest = i;
+            continue;
+        }
+        old = &r->outbox[oldest];
+        if (rec->sent_at_wall_ms < old->sent_at_wall_ms ||
+            (rec->sent_at_wall_ms == old->sent_at_wall_ms &&
+             rec->enqueue_seq < old->enqueue_seq))
+            oldest = i;
+    }
+    if (oldest < POPOPX_ROUTER_OUTBOX_CAPACITY) {
+        memset(&r->outbox[oldest], 0, sizeof(r->outbox[oldest]));
+        return &r->outbox[oldest];
     }
     return NULL;
 }
@@ -1539,6 +1563,7 @@ static int send_message_internal(popopx_transport_router *router,
 {
     popopx_outbox_record *rec;
     popopx_contact_route effective;
+    uint8_t new_id[16];
     size_t fp_len = 0;
     uint64_t now_mono;
     uint64_t now_wall;
@@ -1569,15 +1594,18 @@ static int send_message_internal(popopx_transport_router *router,
                 effective = router->contact_routes[idx];
         }
     }
-    rec = find_free_or_delivered(router);
-    if (!rec)
-        return POPOPX_ROUTER_ERR_FULL;
     old_fallback = router->fallback_counter;
-    if (!generate_shared_id(router, rec->id)) {
-        memset(rec, 0, sizeof(*rec));
+    if (!generate_shared_id(router, new_id)) {
         router->fallback_counter = old_fallback;
         return POPOPX_ROUTER_ERR_FORMAT;
     }
+    rec = find_free_or_delivered(router);
+    if (!rec) {
+        router->fallback_counter = old_fallback;
+        return POPOPX_ROUTER_ERR_FULL;
+    }
+    memcpy(rec->id, new_id, 16);
+    rec->enqueue_seq = ++router->outbox_seq;
     now_mono = popopx_hal_time_ms(&router->hal);
     now_wall = popopx_hal_wall_time_ms(&router->hal);
     if (now_wall == 0)

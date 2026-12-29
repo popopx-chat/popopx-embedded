@@ -70,7 +70,11 @@ idf.py -p /dev/ttyUSB0 flash monitor
   `CONFIG_MBEDTLS_CHACHAPOLY_C`、`CONFIG_MBEDTLS_CHACHA20_C`、
   `CONFIG_MBEDTLS_POLY1305_C`、`CONFIG_MBEDTLS_HKDF_C`。
 - **队列背压：** SMP Worker 任务队列深度 4（满时 `ERR_BUFFER` 并立即降级
-  BLE），路由器持久 outbox 8 条记录，去重器为 256 槽环形数组；这不是单一
+  BLE），路由器持久 outbox 为 32 条记录（满载优先回收 `DELIVERED` 槽，
+  仍满则驱逐最旧的未送达/超时重试记录，新消息不会因积压而失败），去重器为
+  256 槽环形数组；示例的 `partitions.csv` 将 `nvs` 扩为 92 KiB
+  （`0x9000`–`0x20000`），并把 `otadata`/`phy_init` 移到 `vault`
+  （`0x620000`）之后，以容纳最坏 62976 字节的 outbox blob。这不是单一
   “环形 FIFO”，详见 `docs/embedded/README.md` 与
   `docs/reports/DUAL_MODE_TRANSPORT_ARCHITECTURE.md`。
 - **ACK 与时间：** 收到 BLE 消息后回发裸 0x33 `BRIDGED_ACK:<id>` 帧；匹配的

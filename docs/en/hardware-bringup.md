@@ -257,6 +257,20 @@ NVS encryption and HMAC options are actually selected.
    `test_secure_vault`, `test_pairing`, and `test_ble_relay_lora` (nine dual
    tests in total).
 
+### TLS certificate requirements
+
+The ESP32-S3 SMP TLS client in `hal/esp32/popopx_hal_esp32.c` uses mbedTLS
+and requires certificate verification unless `POPOPX_TEST_SMP_ALLOW_INSECURE`
+is enabled. The SMP server certificate, and any CA pinned through
+`POPOPX_TEST_SMP_CA_PEM`, must use **ECDSA P-256 (prime256v1)** or
+**RSA-2048** keys and signatures. Do not use Ed448 or another signature
+algorithm that mbedTLS is not built with. When mbedTLS reports
+`MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG` (`-0x262e` / `-9774`), the handshake
+fails and the HAL logs the explicit hint
+`smp tls handshake failed: -9774: TLS cert uses unsupported signature alg (e.g. Ed448); use ECDSA P-256 or RSA`.
+Inspect a certificate's public key and signature algorithm with
+`openssl x509 -in server.crt -noout -text`.
+
 ### Production eFuse provisioning for hardware NVS encryption
 
 Development boards boot with `hw_nvs_enc=0 vault_sw_enc=1`: the vault record

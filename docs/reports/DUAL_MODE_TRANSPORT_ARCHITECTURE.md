@@ -192,7 +192,7 @@ const char *popopx_transport_router_status_name(uint8_t status);
 
 容量与默认值：
 
-- Outbox 容量 8 条，单条 payload 最大 512 字节，recipient_fp 最大 64 字节，relay_address 最大 512 字节，queue_id 最大 512 字节，联系人路由 8 条，存储 blob 上限 `POPOPX_ROUTER_STORAGE_MAX = 22528` 字节。
+- Outbox 容量 32 条，单条 payload 最大 512 字节，recipient_fp 最大 64 字节，relay_address 最大 512 字节，queue_id 最大 512 字节，联系人路由 8 条，存储 blob 上限 `POPOPX_ROUTER_STORAGE_MAX = 62976` 字节。
 - 默认配置：`smp_ack_timeout_ms=3000`、`ble_ack_timeout_ms=5000`、`smp_retry_interval_ms=3000`、`ble_retry_interval_ms=5000`、`ble_max_retries=2`、`hop_ttl=5`、`mtu=512`、`fragment_payload_bytes=0`（归一化为 `mtu - 30 = 482`）、`sender_id` 全零（归一化为 `"POPOPX01"`）、`dedup_max_age_ms=0`（交由去重器取 7 天默认）。
 - 归一化：SMP/BLE 的 ACK 超时与重试间隔为 0 取默认；`hop_ttl` clamp 1..7（0→5）；`mtu` clamp 44..1024（0→512）；分片预算为 0 或 `<= 13` 时取 `mtu - 30`，再限制不超过 `mtu - 30`；全零 `sender_id` 取 `"POPOPX01"`；`ble_max_retries` 仅由 `config_default`/NULL 配置赋予 2，显式传入零结构时保留 0。
 - 本轮修复：`cfg == NULL` 时此前提前返回导致 `fragment_payload_bytes` 仍为 0，超过 MTU 的消息分片失败；现统一走完整归一化，默认 NULL 配置下 512 字节 payload 可正确切成 2 片。
@@ -217,7 +217,7 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 `popopx_send_message` / `popopx_send_message_with_route`：
 
 1. 参数校验：空 router、payload 长度 > 512、非空长度但 payload 为 NULL、recipient 超长、公共路由字段非法（空 relay、全零 recipient_key、queue 超长、无效 mode、GATEWAY_V1 携带 relay/queue 等）均报 `ERR_ARG`；0 长度 + NULL payload 为合法空消息。
-2. 在 outbox 找空槽；没有空槽时驱逐第一条 `DELIVERED` 记录；仍无槽返回 `ERR_FULL`。
+2. 在 outbox 找空槽；没有空槽时优先回收第一条 `DELIVERED` 记录；仍满则驱逐最旧的未送达/超时重试记录腾出槽位（按 `sent_at_wall_ms` 比较，相同时间戳用运行期入队序号打破平局）；有效新消息不会因队列满返回 `ERR_FULL`。
 3. 生成 128-bit `shared_msg_id`：优先后端随机数，失败或碰撞时退化为 `SHA256(wall, mono, counter, attempt)` 混合，最多尝试 16 次。
 4. recipient_fp 若为 16 位 hex 直接解析成 8 字节 recipient_id，否则取 `SHA256(fp)` 前 8 字节；空 recipient 为广播。
 5. 以 `PENDING` 持久化 outbox 后再路由；只要入队成功即返回 OK，即时发送失败交给 `tick` 重试。
@@ -248,15 +248,15 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
 
 ### 4.6 Outbox 与联系人路由持久化格式
 
-- 存储 key：`"popopx.outbox"`，最大 22528 字节（最坏 8 条带公共路由记录 + 8 条联系人路由 + 12 字节头/CRC = 22412，向上取整）。
+- 存储 key：`"popopx.outbox"`，最大 62976 字节（最坏 32 条带公共路由记录 + 8 条联系人路由 + 12 字节头/CRC = 32×1674 + 8×1126 + 12 = 62588，向上取整到 512 字节边界）。
 - Header 8 字节：magic `"PPXQ"`(4) || version(1)=1 || outbox record count(1) || contact route count(1, 0..8) || reserved(1)=0。
 - 每条 outbox 记录前缀同旧格式：`status(1) || flags(1) || fp_len(1) || payload_len(u16 BE) || id(16) || recipient_id(8) || sent_at_wall_ms(u64 BE) || recipient_fp || payload`；仅当 flags 含 `0x04 (SMP_ROUTE)` 时追加公共路由扩展：`mode(1)=0x02 || relay_len(u16 BE) || relay_address || recipient_key[32] || queue_len(u16 BE) || queue_id`。
 - 联系人路由依次序列化：`fp_len(1) || mode(1) || relay_len(u16 BE) || queue_len(u16 BE) || recipient_fp || relay_address || recipient_key[32] || queue_id`。
 - 尾部：`CRC32`（大端，覆盖之前全部字节）。
-- 加载校验：magic、version、count <= 8、route_count <= 8、reserved 为 0、CRC、字段长度范围、mode 合法、公共路由 relay 非空且无内嵌 NUL、recipient_key 非零、queue_id 无内嵌 NUL、恰好消费到 CRC 前；`NOT_FOUND`/`UNSUPPORTED` 视为空队列；IO 错误返回 `ERR_STORAGE`；格式或 CRC 错误返回 `ERR_FORMAT` 且 `init` 清空 outbox。
+- 加载校验：magic、version、count <= 32、route_count <= 8、reserved 为 0、CRC、字段长度范围、mode 合法、公共路由 relay 非空且无内嵌 NUL、recipient_key 非零、queue_id 无内嵌 NUL、恰好消费到 CRC 前；`NOT_FOUND`/`UNSUPPORTED` 视为空队列；IO 错误返回 `ERR_STORAGE`；格式或 CRC 错误返回 `ERR_FORMAT` 且 `init` 清空 outbox。
 - 兼容性：旧版 blob 的字节 6 为 0（`git show HEAD` 旧格式 reserved 字段为 0），因此旧持久化数据无需迁移即可加载（route_count=0、记录 flags 不含 `0x04` 时不解析扩展）。
 - 重启后依据保存的 status 重建 flags（`BLE_SENT→BLE_SENT`，`BRIDGED→SMP_SENT`），公共路由字段与联系人路由从 blob 恢复，运行时调度字段含重试次数清零；写失败记录 `last_persist_error`（`UNSUPPORTED` 不记错），不阻塞入队与发送。
-- `set_route` / `clear_route` 成功后会立即持久化；outbox 满（8 条联系人路由已满）返回 `ERR_FULL`，清除不存在路由返回 `ERR_NOT_FOUND`。
+- `set_route` / `clear_route` 成功后会立即持久化；联系人路由表满（8 条）返回 `ERR_FULL`（outbox 满载不返回），清除不存在路由返回 `ERR_NOT_FOUND`。
 
 ### 4.7 查询与维护
 
@@ -356,7 +356,7 @@ PENDING ──SMP 接受──> BRIDGED ──任何 ACK──> DELIVERED
   - 记录格式：`"PPXS"(4 BE magic) || key_len(1) || payload_len(4 BE) || key || payload`。
   - 限制：key 非空且 `<= 64` 字节，区域 `< 16384` 返回 `ERR_BUFFER`，记录总长超过 8192 返回 `ERR_BUFFER`。
   - 读取：magic 不匹配、key 不匹配、零 key_len、超槽长均返回 `NOT_FOUND`；输出容量不足返回 `ERR_BUFFER` 且不改写既有 payload；Flash IO 错误原样传播。
-  - 写入：同槽按 key 覆盖（同槽不同 key 会相互覆盖，这是双槽简化存储的明确取舍；outbox blob 最大 22528 字节，超过 8192 单槽上限时会返回 `ERR_BUFFER`，板级若需完整持久化需扩大槽位或更换存储）；写入是无 A/B 双副本事务的单槽顺序写，掉电原子性由板级 Flash 驱动或后续扩展负责。
+  - 写入：同槽按 key 覆盖（同槽不同 key 会相互覆盖，这是双槽简化存储的明确取舍；outbox blob 最大 62976 字节，超过 8192 单槽上限时会返回 `ERR_BUFFER`，板级若需完整持久化需扩大槽位或更换存储）；写入是无 A/B 双副本事务的单槽顺序写，掉电原子性由板级 Flash 驱动或后续扩展负责。
 - `hal/stm32/CMakeLists.txt` 以 `-Wall -Wextra -Wpedantic -Werror` 构建独立静态库；宿主测试直接编译该源文件，已验证其 portable C 属性。
 - `popopx_hal_stm32_bind` 未提供板级 `log` 回调（`NULL`），其余能力均映射到注入表。
 
@@ -421,7 +421,7 @@ ctest --test-dir build/dual-tests-asan-final --output-on-failure
 4. **SMP 传输适配**：PXSM `0x01` 目的地为 `cfg.smp_host`，`0x02` 目的地为解析后的 `relay_address`；`relay_address` 解析支持 `smp://host[:port][/path]` 或裸 `host[:port][/path]`，只进行 host/port 语法校验，不验证路径语义。实际生产 Relay 若要求不同 URI 语义需在 ESP32 适配层扩展。
 5. **BLE GATT/MTU 边界**：已对齐手机单特征 `B7C1D4E2`（Write/Write-No-Rsp/Notify）与 Service UUID；旧版独立 TX 特征 `C8E3F6B4` 不再存在，依赖它的旧中心需改订 `B7C1D4E2`。主 ADV 中的短名 `POPOPX` 与 scan response/GAP 的 `POPOPX-RELAY` 共同作为节点标识；`ble_send` 以 `ble_att_mtu - 3` 为单帧硬上限，router 默认 `mtu=512` 在协商 MTU 较小时会产生 `ERR_BUFFER`，上层需按实际 MTU 调整 `cfg.mtu` 或分片预算。
 6. **入站重组上限**：router 使用 `POPOPX_MESH_DEFAULT_MAX_REASSEMBLED_BYTES = 2048`；超过 2048 字节的重组流会被拒绝，与需求中的 `<= 2048 B` 边界一致。
-7. **STM32 能力与 Flash 存储取舍**：STM32 不提供 `smp_send_public` / `smp_send_public_native`（返回 `ERR_UNSUPPORTED`，路由器会降级 BLE）；双槽按 FNV-1a 哈希选槽，同槽不同 key 会覆盖；单槽上限 8192 字节，小于 outbox 最大存储 blob 22528 字节，完整 outbox 持久化需板级扩展存储区；单槽写入无 A/B 提交与 CRC 包装（outbox blob 自身已有 CRC），对掉电原子性有要求的板级实现应在 `flash_write` 驱动层或后续引入 A/B 日志区。
-8. **Outbox 容量**：8 条定长槽，满时驱逐现有 `DELIVERED` 记录，若无 `DELIVERED` 返回 `ERR_FULL`；最坏 8 条 512 字节 payload + 64 字节收件人 + 公共路由字段 + 8 条联系人路由压缩在 22528 字节存储上限内。
+7. **STM32 能力与 Flash 存储取舍**：STM32 不提供 `smp_send_public` / `smp_send_public_native`（返回 `ERR_UNSUPPORTED`，路由器会降级 BLE）；双槽按 FNV-1a 哈希选槽，同槽不同 key 会覆盖；单槽上限 8192 字节，小于 outbox 最大存储 blob 62976 字节，完整 outbox 持久化需板级扩展存储区；单槽写入无 A/B 提交与 CRC 包装（outbox blob 自身已有 CRC），对掉电原子性有要求的板级实现应在 `flash_write` 驱动层或后续引入 A/B 日志区。
+8. **Outbox 容量**：32 条定长槽，满时优先回收 `DELIVERED` 记录，仍满则驱逐最旧的未送达/超时重试记录（相同时间戳按运行期入队顺序），有效新消息不会返回 `ERR_FULL`；最坏 32 条 512 字节 payload + 64 字节收件人 + 公共路由字段 + 8 条联系人路由压缩在 62976 字节存储上限内（精确 62588 字节）。ESP32 双模示例将 `nvs` 分区扩至 92 KiB 并把 `otadata`/`phy_init` 移到 `vault` 之后以容纳完整 blob；STM32 单槽 8192 字节限制仍适用。
 9. **配置默认值**：`ble_max_retries` 在显式传入全零结构时归一化为 0（仅首次发送、不重试），而 `cfg == NULL` 或 `config_default` 下为 2；调用方应使用 `config_default` 后按需覆盖。
 10. **文档门禁**：本报告位于 `docs/reports/`，不参与 `docs/en` 与 `docs/zh-Hans` 双语页集合检查；队列背压摘要另见 `docs/embedded/README.md` 与 ESP32 平台页。

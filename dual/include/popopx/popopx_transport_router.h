@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define POPOPX_ROUTER_OUTBOX_CAPACITY 8u
+#define POPOPX_ROUTER_OUTBOX_CAPACITY 32u
 #define POPOPX_ROUTER_ACK_HISTORY_CAPACITY 32u
 #define POPOPX_ROUTER_MAX_PAYLOAD_BYTES 512u
 #define POPOPX_ROUTER_MAX_RECIPIENT_FP 64u
@@ -31,10 +31,10 @@ extern "C" {
 #define POPOPX_ROUTER_MAX_QUEUE_ID 512u
 #define POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY 8u
 #define POPOPX_ROUTER_STORAGE_KEY "popopx.outbox"
-/* Worst case: 8 records (37 + 64 + 512 + 1061 route bytes each = 1674) +
+/* Worst case: 32 records (37 + 64 + 512 + 1061 route bytes each = 1674) +
  * 8 contact routes (6 + 64 + 512 + 32 + 512 = 1126 each) + 12 header/CRC =
- * 22412; rounded up. */
-#define POPOPX_ROUTER_STORAGE_MAX 22528u
+ * 62588; rounded up to a 512-byte boundary. */
+#define POPOPX_ROUTER_STORAGE_MAX 62976u
 
 #define POPOPX_ROUTER_OK 0
 #define POPOPX_ROUTER_ERR_ARG (-1)
@@ -134,6 +134,7 @@ typedef struct popopx_outbox_record {
     uint8_t has_lora_attempt;
     uint8_t has_lora_sent;
     uint32_t lora_tx_count;
+    uint64_t enqueue_seq; /* runtime eviction order, not persisted */
 } popopx_outbox_record;
 
 typedef struct popopx_transport_router_config {
@@ -201,6 +202,7 @@ typedef struct popopx_transport_router {
     popopx_contact_route contact_routes[POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY];
     popopx_mesh_assembler assembler;
     uint32_t fallback_counter;
+    uint64_t outbox_seq;
     int last_persist_error;
     uint8_t reassembly_buf[POPOPX_ROUTER_REASSEMBLY_MAX];
     uint8_t io_scratch[POPOPX_ROUTER_STORAGE_MAX];

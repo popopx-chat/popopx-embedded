@@ -20,7 +20,7 @@
 #define POPOPX_TEST_SMP_RECIPIENT_KEY_HEX ""
 #define POPOPX_TEST_SMP_QUEUE_ID "bringup-queue"
 #define POPOPX_TEST_SMP_SLOW_QUEUE_ID "slow-ack"
-#define POPOPX_TEST_SMP_CA_PEM ""
+#define POPOPX_TEST_SMP_CA_PEM "" /* require ECDSA P-256 (prime256v1) or RSA-2048 certs */
 /* Optional phone-native 61-byte carrier sender static X25519 private key
  * (64 hex chars). Empty keeps the legacy 60-byte carrier route. */
 #define POPOPX_TEST_SMP_SENDER_PRIVATE_KEY_HEX ""

@@ -76,8 +76,13 @@ runs the BLE GATT and optional Wi-Fi/SMP modes.
   `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_POLY1305_C` and
   `CONFIG_MBEDTLS_HKDF_C` enabled for the public bridge carriers.
 - **Queue model:** the SMP worker queue has depth 4 (`ERR_BUFFER` on full ->
-  immediate BLE fallback), the router outbox stores 8 persistent records, and
-  the deduplicator is a 256-slot ring. This is not one ring FIFO; details live in
+  immediate BLE fallback), the router outbox stores 32 persistent records
+  (`DELIVERED` slots are reclaimed first; otherwise the oldest
+  undelivered/timed-out retry record is evicted, so a full backlog never
+  blocks a new send), and the deduplicator is a 256-slot ring. The example's
+  `partitions.csv` grows `nvs` to 92 KiB (`0x9000`–`0x20000`) and places
+  `otadata`/`phy_init` after the `vault` partition at `0x620000` to fit the
+  62976-byte worst-case outbox blob. This is not one ring FIFO; details live in
   `docs/embedded/README.md` and `docs/reports/DUAL_MODE_TRANSPORT_ARCHITECTURE.md`.
 - **ACK and time:** incoming BLE messages are acknowledged with a raw 0x33
   `BRIDGED_ACK:<id>` frame; a matching ACK moves the outbox record to

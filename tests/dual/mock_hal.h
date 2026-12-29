@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "popopx/hal.h"
+#include "popopx/popopx_transport_router.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +20,7 @@ extern "C" {
 #define MOCK_MAX_BLE_FRAMES 64u
 #define MOCK_SMP_FRAME_MAX 8192u
 #define MOCK_BLE_FRAME_MAX 2048u
-#define MOCK_STORAGE_MAX 22528u
+#define MOCK_STORAGE_MAX POPOPX_ROUTER_STORAGE_MAX
 #define MOCK_MAX_SMP_PUBLIC_FRAMES 8u
 #define MOCK_SMP_PUBLIC_DATA_MAX 2048u
 #define MOCK_MAX_SMP_NATIVE_FRAMES 8u

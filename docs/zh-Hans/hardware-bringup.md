@@ -224,6 +224,17 @@ NVS 加密与 HMAC 选项不会生效。
    活动。宿主机测试位于 `tests/dual/`：`test_secure_vault`、
    `test_pairing` 与 `test_ble_relay_lora`（双模测试共 9 个）。
 
+### TLS 证书要求
+
+`hal/esp32/popopx_hal_esp32.c` 中的 ESP32-S3 SMP TLS 客户端使用 mbedTLS，
+在未开启 `POPOPX_TEST_SMP_ALLOW_INSECURE` 时强制校验证书。SMP 服务器证书
+以及通过 `POPOPX_TEST_SMP_CA_PEM` 固定的 CA 必须使用 **ECDSA P-256
+(prime256v1)** 或 **RSA-2048** 密钥与签名算法；不要使用 Ed448 等未编入
+mbedTLS 的签名算法。遇到不支持的签名算法时握手失败，HAL 会输出明确诊断：
+`smp tls handshake failed: -9774: TLS cert uses unsupported signature alg (e.g. Ed448); use ECDSA P-256 or RSA`
+（对应 `MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG`，即 `-0x262e` / `-9774`）。
+可用 `openssl x509 -in server.crt -noout -text` 检查证书的公钥与签名算法。
+
 ### 量产烧录 eFuse 启用硬件 NVS 加密
 
 开发板启动时显示 `hw_nvs_enc=0 vault_sw_enc=1`：保险库记录仍由

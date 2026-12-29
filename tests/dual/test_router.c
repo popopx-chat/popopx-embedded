@@ -924,7 +924,7 @@ static void test_outbox_full_and_eviction(void)
     test_ctx ctx;
     uint8_t ids[POPOPX_ROUTER_OUTBOX_CAPACITY][16];
     uint8_t extra_id[16];
-    char first_hex[33];
+    uint8_t extra2_id[16];
     int i;
     const popopx_outbox_record *rec;
 
@@ -940,73 +940,236 @@ static void test_outbox_full_and_eviction(void)
                                          strlen(payload), ids[i]),
                      POPOPX_ROUTER_OK);
     }
-    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 8);
-    rec = popopx_transport_router_find_id(&r, ids[0]);
-    CHECK_TRUE(rec != NULL);
-    if (rec)
-        memcpy(first_hex, rec->id_hex, 33);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) != NULL);
+
+    /* A full outbox never rejects a valid new message. With no DELIVERED
+     * record it evicts the oldest undelivered slot; equal timestamps fall back
+     * to runtime enqueue order, so repeated overflow stays FIFO. */
     CHECK_EQ_INT(popopx_send_message(&r, NULL, (const uint8_t *)"overflow", 8,
                                      extra_id),
-                 POPOPX_ROUTER_ERR_FULL);
-    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 8);
-    CHECK_EQ_INT(popopx_send_message(&r, NULL, NULL, 513, extra_id),
-                 POPOPX_ROUTER_ERR_ARG);
-    CHECK_EQ_INT(popopx_send_message(NULL, NULL, NULL, 0, extra_id),
-                 POPOPX_ROUTER_ERR_ARG);
-
-    /* Acknowledging the first frees a slot for the next message. */
-    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, first_hex),
                  POPOPX_ROUTER_OK);
-    CHECK_EQ_INT(popopx_transport_router_find_id(&r, ids[0])->status,
-                 POPOPX_OUTBOX_DELIVERED);
-    CHECK_EQ_INT(popopx_send_message(&r, NULL, (const uint8_t *)"after-ack", 9,
-                                     extra_id),
-                 POPOPX_ROUTER_OK);
-    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 8);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
     CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) == NULL);
     CHECK_TRUE(popopx_transport_router_find_id(&r, extra_id) != NULL);
     for (i = 1; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++)
         CHECK_TRUE(popopx_transport_router_find_id(&r, ids[i]) != NULL);
 
-    /* All 8 max-size records still fit the fixed 5120-byte storage blob. */
+    CHECK_EQ_INT(popopx_send_message(&r, NULL, (const uint8_t *)"overflow2", 9,
+                                     extra2_id),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[1]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, extra_id) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, extra2_id) != NULL);
+    for (i = 2; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++)
+        CHECK_TRUE(popopx_transport_router_find_id(&r, ids[i]) != NULL);
+    CHECK_EQ_INT(popopx_send_message(&r, NULL, NULL, 513, extra_id),
+                 POPOPX_ROUTER_ERR_ARG);
+    CHECK_EQ_INT(popopx_send_message(NULL, NULL, NULL, 0, extra_id),
+                 POPOPX_ROUTER_ERR_ARG);
+
+    /* The 32-slot queue persists across restart without the evicted IDs. */
     popopx_transport_router_deinit(&r);
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[1]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, extra2_id) != NULL);
+    rec = popopx_transport_router_find_id(&r, extra2_id);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_U64(rec->payload_len, 9);
+        CHECK_BYTES(rec->payload, "overflow2", 9);
+    }
+    for (i = 2; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++)
+        CHECK_TRUE(popopx_transport_router_find_id(&r, ids[i]) != NULL);
+    popopx_transport_router_deinit(&r);
+}
+
+static void test_outbox_eviction_policy(void)
+{
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r;
+    test_ctx ctx;
+    uint8_t ids[POPOPX_ROUTER_OUTBOX_CAPACITY][16];
+    uint8_t new_delivered[16];
+    uint8_t new_oldest[16];
+    uint8_t new_after_restart[16];
+    char delivered_hex[33];
+    int i;
+    int events_before;
+    uint8_t status_before;
+    const popopx_outbox_record *rec;
+
     mock_hal_init(&m, &hal);
     m.online = 0;
     memset(&ctx, 0, sizeof(ctx));
     CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
                  POPOPX_ROUTER_OK);
-    {
-        uint8_t big[512];
-        char fp[65];
-        memset(big, 'Z', sizeof(big));
-        memset(fp, 'a', 64);
-        fp[64] = '\0';
-        for (i = 0; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
-            big[0] = (uint8_t)('A' + i);
-            CHECK_EQ_INT(popopx_send_message(&r, fp, big, sizeof(big),
-                                             ids[i]),
-                         POPOPX_ROUTER_OK);
-        }
-        CHECK_EQ_U64(popopx_transport_router_outbox_count(&r), 8);
-        CHECK_TRUE(m.storage_len <= POPOPX_ROUTER_STORAGE_MAX);
+    for (i = 0; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
+        char payload[32];
+        mock_hal_advance(&m, 1000);
+        snprintf(payload, sizeof(payload), "aged-%d", i);
+        CHECK_EQ_INT(popopx_send_message(&r, NULL, (const uint8_t *)payload,
+                                         strlen(payload), ids[i]),
+                     POPOPX_ROUTER_OK);
     }
+    rec = popopx_transport_router_find_id(&r, ids[10]);
+    CHECK_TRUE(rec != NULL);
+    if (!rec) {
+        popopx_transport_router_deinit(&r);
+        return;
+    }
+    memcpy(delivered_hex, rec->id_hex, 33);
+    CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_INT(rec->status, POPOPX_OUTBOX_DELIVERED);
+
+    /* DELIVERED slots are reclaimed before evicting older live records. */
+    mock_hal_advance(&m, 1000);
+    CHECK_EQ_INT(popopx_send_message(&r, NULL,
+                                     (const uint8_t *)"reclaim", 7,
+                                     new_delivered),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[10]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_delivered) != NULL);
+    for (i = 0; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
+        if (i != 10)
+            CHECK_TRUE(popopx_transport_router_find_id(&r, ids[i]) != NULL);
+    }
+
+    /* A late ACK for the reclaimed delivered ID must not touch the new slot. */
+    rec = popopx_transport_router_find_id(&r, new_delivered);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        status_before = rec->status;
+        events_before = ctx.status_events;
+        CHECK_EQ_INT(popopx_transport_router_on_smp_ack(&r, delivered_hex),
+                     POPOPX_ROUTER_OK);
+        CHECK_EQ_INT(rec->status, status_before);
+        CHECK_EQ_INT(ctx.status_events, events_before);
+    }
+
+    /* With no DELIVERED records left, the oldest timestamped slot is evicted. */
+    mock_hal_advance(&m, 1000);
+    CHECK_EQ_INT(popopx_send_message(&r, NULL, (const uint8_t *)"evict-oldest",
+                                     12, new_oldest),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[1]) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_delivered) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_oldest) != NULL);
+
+    /* Restart preserves the 32 surviving records and timestamp ordering. */
     popopx_transport_router_deinit(&r);
     memset(&ctx, 0, sizeof(ctx));
-    {
-        popopx_transport_router r2;
-        CHECK_EQ_INT(popopx_transport_router_init(&r2, &hal, NULL, &g_cbs,
-                                                  &ctx),
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[0]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[1]) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_delivered) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_oldest) != NULL);
+    mock_hal_advance(&m, 1000);
+    CHECK_EQ_INT(popopx_send_message(&r, NULL,
+                                     (const uint8_t *)"after-restart", 13,
+                                     new_after_restart),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[1]) == NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, ids[2]) != NULL);
+    CHECK_TRUE(popopx_transport_router_find_id(&r, new_after_restart) != NULL);
+    popopx_transport_router_deinit(&r);
+}
+
+static void test_outbox_max_storage(void)
+{
+    mock_hal m;
+    popopx_hal hal;
+    popopx_transport_router r;
+    test_ctx ctx;
+    uint8_t ids[POPOPX_ROUTER_OUTBOX_CAPACITY][16];
+    uint8_t big[POPOPX_ROUTER_MAX_PAYLOAD_BYTES];
+    char fp[POPOPX_ROUTER_MAX_RECIPIENT_FP + 1];
+    char relay[POPOPX_ROUTER_MAX_RELAY_ADDRESS + 1];
+    char queue[POPOPX_ROUTER_MAX_QUEUE_ID + 1];
+    char route_fp[POPOPX_ROUTER_MAX_RECIPIENT_FP + 1];
+    popopx_router_smp_route route;
+    int i;
+    const popopx_outbox_record *rec;
+
+    mock_hal_init(&m, &hal);
+    m.online = 0;
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    memset(big, 'Z', sizeof(big));
+    memset(fp, 'f', POPOPX_ROUTER_MAX_RECIPIENT_FP);
+    fp[POPOPX_ROUTER_MAX_RECIPIENT_FP] = '\0';
+    memset(relay, 'r', POPOPX_ROUTER_MAX_RELAY_ADDRESS);
+    relay[POPOPX_ROUTER_MAX_RELAY_ADDRESS] = '\0';
+    memset(queue, 'q', POPOPX_ROUTER_MAX_QUEUE_ID);
+    queue[POPOPX_ROUTER_MAX_QUEUE_ID] = '\0';
+    memset(&route, 0, sizeof(route));
+    route.mode = POPOPX_ROUTER_SMP_MODE_PUBLIC_BRIDGE_V2;
+    route.relay_address = relay;
+    memset(route.recipient_key, 0x42, sizeof(route.recipient_key));
+    route.queue_id = queue;
+    for (i = 0; i < (int)POPOPX_ROUTER_OUTBOX_CAPACITY; i++) {
+        big[0] = (uint8_t)(0x10 + i);
+        CHECK_EQ_INT(popopx_send_message_with_route(
+                         &r, fp, &route, big, sizeof(big), ids[i]),
                      POPOPX_ROUTER_OK);
-        CHECK_EQ_U64(popopx_transport_router_outbox_count(&r2), 8);
-        rec = popopx_transport_router_find_id(&r2, ids[7]);
-        CHECK_TRUE(rec != NULL);
-        if (rec) {
-            CHECK_EQ_U64(rec->payload_len, 512);
-            CHECK_EQ_INT(rec->payload[0], 'H');
-            CHECK_EQ_U64(rec->recipient_fp_len, 64);
-        }
-        popopx_transport_router_deinit(&r2);
     }
+    for (i = 0; i < (int)POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++) {
+        memset(route_fp, 'p', POPOPX_ROUTER_MAX_RECIPIENT_FP);
+        route_fp[0] = (char)('a' + i);
+        route_fp[POPOPX_ROUTER_MAX_RECIPIENT_FP] = '\0';
+        CHECK_EQ_INT(popopx_transport_router_set_route(&r, route_fp, &route),
+                     POPOPX_ROUTER_OK);
+    }
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    CHECK_TRUE(m.storage_len <= POPOPX_ROUTER_STORAGE_MAX);
+    CHECK_EQ_U64(m.storage_len, 32u * 1674u + 8u * 1126u + 12u);
+
+    /* The worst-case 32-record + 8-contact-route blob reloads intact. */
+    popopx_transport_router_deinit(&r);
+    memset(&ctx, 0, sizeof(ctx));
+    CHECK_EQ_INT(popopx_transport_router_init(&r, &hal, NULL, &g_cbs, &ctx),
+                 POPOPX_ROUTER_OK);
+    CHECK_EQ_U64(popopx_transport_router_outbox_count(&r),
+                 POPOPX_ROUTER_OUTBOX_CAPACITY);
+    rec = popopx_transport_router_find_id(
+        &r, ids[POPOPX_ROUTER_OUTBOX_CAPACITY - 1u]);
+    CHECK_TRUE(rec != NULL);
+    if (rec) {
+        CHECK_EQ_U64(rec->payload_len, POPOPX_ROUTER_MAX_PAYLOAD_BYTES);
+        CHECK_EQ_INT(rec->payload[0], 0x10 + (int)POPOPX_ROUTER_OUTBOX_CAPACITY - 1);
+        CHECK_EQ_U64(rec->recipient_fp_len, POPOPX_ROUTER_MAX_RECIPIENT_FP);
+        CHECK_EQ_INT(rec->has_public_route, 1);
+        CHECK_EQ_U64(rec->relay_address_len,
+                     POPOPX_ROUTER_MAX_RELAY_ADDRESS);
+        CHECK_EQ_U64(rec->queue_id_len, POPOPX_ROUTER_MAX_QUEUE_ID);
+    }
+    for (i = 0; i < (int)POPOPX_ROUTER_CONTACT_ROUTE_CAPACITY; i++)
+        CHECK_TRUE(r.contact_routes[i].used != 0u);
+    popopx_transport_router_deinit(&r);
 }
 
 
@@ -2464,6 +2627,8 @@ int main(void)
     test_persistence_and_backlog();
     test_smp_timeout_and_storage_errors();
     test_outbox_full_and_eviction();
+    test_outbox_eviction_policy();
+    test_outbox_max_storage();
     test_config_normalization();
     test_public_bridge_routes();
     test_public_route_validation();
